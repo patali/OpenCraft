@@ -1,0 +1,41 @@
+namespace oc.sys
+
+test "macos wall clock returns valid local time" {
+    provide { Native } {
+        provide { WallClock.Live } {
+            let t = oc.actions.WallClock.local_now()
+            assert t.year >= 2024
+            assert t.month >= 1u8 && t.month <= 12u8
+            assert t.day >= 1u8 && t.day <= 31u8
+            assert t.weekday <= 6u8
+            assert t.hour <= 23u8
+            assert t.minute <= 59u8
+            assert t.second <= 59u8
+        }
+    }
+}
+
+test "macos system host safe read-only queries and shell exit codes" {
+    provide { Native } {
+        provide { SystemHost.Live } {
+            // Must not panic or prompt.
+            let _ = oc.actions.SystemHost.can_send_keys()
+            let _ = front_application_bundle_id()
+
+            // Safe output device listing (succeeds on normal Mac, clean SysError on headless host).
+            let devs_res = try { oc.actions.SystemHost.output_devices()? }
+            assert devs_res is .Ok(_) | .Err(_)
+
+            let def_res = try { oc.actions.SystemHost.default_output()? }
+            assert def_res is .Ok(_) | .Err(_)
+
+            // Non-existent app returns NotRunning cleanly without touching any real app.
+            let q = try { oc.actions.SystemHost.quit_application("OpenCraft Test App That Does Not Exist", false)? }
+            assert q is .Err(.NotRunning)
+
+            // Shell command exit codes.
+            assert oc.actions.SystemHost.run_shell_command("true")? == 0
+            assert oc.actions.SystemHost.run_shell_command("exit 7")? == 7
+        }
+    }
+}

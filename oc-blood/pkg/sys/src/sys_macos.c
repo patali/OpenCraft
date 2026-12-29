@@ -1,0 +1,968 @@
+// Minimal macOS native system shim for OpenCraft (`oc.sys`).
+// Uses pure C + explicit typed `objc_msgSend` casts (arm64 ABI safe) + public macOS frameworks.
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <ctype.h>
+#include <time.h>
+#include <unistd.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <pthread.h>
+#include <errno.h>
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <ApplicationServices/ApplicationServices.h>
+#include <CoreAudio/CoreAudio.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
+
+extern char **environ;
+extern void NSBeep(void);
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *pool);
+
+typedef unsigned long NSUInteger;
+typedef long NSInteger;
+
+// Error codes mapped to oc.actions.SysError.
+#define OC_SYS_OK                0
+#define OC_SYS_ERR_NOT_SUPPORTED -1
+#define OC_SYS_ERR_NO_VOLUME     -2
+#define OC_SYS_ERR_NO_INPUT_MUTE -3
+#define OC_SYS_ERR_NOT_RUNNING   -4
+#define OC_SYS_ERR_SLEEP_DENIED  -5
+#define OC_SYS_ERR_IO            -6
+
+// Modifier bitmask passed from Blood (matches active_modifiers order).
+#define MOD_CTRL        (1u << 0)
+#define MOD_RIGHT_CTRL  (1u << 1)
+#define MOD_ALT         (1u << 2)
+#define MOD_RIGHT_ALT   (1u << 3)
+#define MOD_SHIFT       (1u << 4)
+#define MOD_RIGHT_SHIFT (1u << 5)
+#define MOD_CMD         (1u << 6)
+#define MOD_RIGHT_CMD   (1u << 7)
+#define MOD_FN          (1u << 8)
+
+typedef struct {
+    uint32_t bit;
+    uint16_t keycode;
+    uint64_t mask;
+} oc_mod_spec_t;
+
+static const oc_mod_spec_t OC_MODS[9] = {
+    { MOD_CTRL,        0x3B, (1ULL << 18) | 0x01ULL },
+    { MOD_RIGHT_CTRL,  0x3E, (1ULL << 18) | 0x2000ULL },
+    { MOD_ALT,         0x3A, (1ULL << 19) | 0x20ULL },
+    { MOD_RIGHT_ALT,   0x3D, (1ULL << 19) | 0x40ULL },
+    { MOD_SHIFT,       0x38, (1ULL << 17) | 0x02ULL },
+    { MOD_RIGHT_SHIFT, 0x3C, (1ULL << 17) | 0x04ULL },
+    { MOD_CMD,         0x37, (1ULL << 20) | 0x08ULL },
+    { MOD_RIGHT_CMD,   0x36, (1ULL << 20) | 0x10ULL },
+    { MOD_FN,          0x3F, (1ULL << 23) },
+};
+
+static char *dup_cstr(const uint8_t *ptr, size_t len) {
+    char *s = (char *)malloc(len + 1);
+    if (!s) return NULL;
+    if (len > 0 && ptr) memcpy(s, ptr, len);
+    s[len] = '\0';
+    return s;
+}
+
+static size_t cfstr_to_utf8_buf(CFStringRef s, char *out, size_t cap) {
+    if (!s || cap == 0) {
+        if (cap > 0) out[0] = '\0';
+        return 0;
+    }
+    if (!CFStringGetCString(s, out, (CFIndex)cap, kCFStringEncodingUTF8)) {
+        out[0] = '\0';
+        return 0;
+    }
+    return strlen(out);
+}
+
+static int run_wait_cmd(const char *path, char *const argv[]) {
+    pid_t pid = 0;
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    int rc = posix_spawn(&pid, path, &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) return -rc;
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
+}
+
+static int str_eq_ci(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+// --- WallClock ---------------------------------------------------------------
+
+void oc_sys_local_time(int32_t *out7) {
+    if (!out7) return;
+    time_t now = time(NULL);
+    struct tm tm_buf;
+    localtime_r(&now, &tm_buf);
+    out7[0] = tm_buf.tm_year + 1900;
+    out7[1] = tm_buf.tm_mon + 1;
+    out7[2] = tm_buf.tm_mday;
+    out7[3] = tm_buf.tm_wday;
+    out7[4] = tm_buf.tm_hour;
+    out7[5] = tm_buf.tm_min;
+    out7[6] = tm_buf.tm_sec;
+}
+
+// --- Accessibility -----------------------------------------------------------
+
+int32_t oc_sys_can_send_keys(void) {
+    return AXIsProcessTrusted() ? 1 : 0;
+}
+
+void oc_sys_ask_to_send_keys(void) {
+    CFStringRef keys[1] = { CFSTR("AXTrustedCheckOptionPrompt") };
+    CFTypeRef vals[1] = { kCFBooleanTrue };
+    CFDictionaryRef opts = CFDictionaryCreate(
+        kCFAllocatorDefault, (const void **)keys, (const void **)vals, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+    );
+    if (opts) {
+        AXIsProcessTrustedWithOptions(opts);
+        CFRelease(opts);
+    }
+}
+
+// --- Hotkeys (CGEvent) -------------------------------------------------------
+
+static int32_t post_hotkey_edge(uint32_t mod_mask, int32_t keycode, int down) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    if (!src) return OC_SYS_ERR_IO;
+
+    size_t n_mods = 0;
+    oc_mod_spec_t active[9];
+    for (size_t i = 0; i < 9; i++) {
+        if (mod_mask & OC_MODS[i].bit) active[n_mods++] = OC_MODS[i];
+    }
+    if (n_mods == 0 && keycode < 0) {
+        CFRelease(src);
+        return OC_SYS_ERR_NOT_SUPPORTED;
+    }
+
+    if (down) {
+        uint64_t flags = 0;
+        for (size_t i = 0; i < n_mods; i++) {
+            flags |= active[i].mask;
+            CGEventRef ev = CGEventCreateKeyboardEvent(src, active[i].keycode, true);
+            if (ev) {
+                CGEventSetType(ev, kCGEventFlagsChanged);
+                CGEventSetFlags(ev, (CGEventFlags)flags);
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+        if (keycode >= 0) {
+            CGEventRef ev = CGEventCreateKeyboardEvent(src, (CGKeyCode)keycode, true);
+            if (ev) {
+                CGEventSetFlags(ev, (CGEventFlags)flags);
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+    } else {
+        uint64_t flags = 0;
+        for (size_t i = 0; i < n_mods; i++) flags |= active[i].mask;
+        if (keycode >= 0) {
+            CGEventRef ev = CGEventCreateKeyboardEvent(src, (CGKeyCode)keycode, false);
+            if (ev) {
+                CGEventSetFlags(ev, (CGEventFlags)flags);
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+        for (size_t i = n_mods; i > 0; i--) {
+            size_t idx = i - 1;
+            flags &= ~active[idx].mask;
+            CGEventRef ev = CGEventCreateKeyboardEvent(src, active[idx].keycode, false);
+            if (ev) {
+                CGEventSetType(ev, kCGEventFlagsChanged);
+                CGEventSetFlags(ev, (CGEventFlags)flags);
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+    }
+    CFRelease(src);
+    return OC_SYS_OK;
+}
+
+int32_t oc_sys_hotkey_down(uint32_t mod_mask, int32_t keycode) {
+    return post_hotkey_edge(mod_mask, keycode, 1);
+}
+
+int32_t oc_sys_hotkey_up(uint32_t mod_mask, int32_t keycode) {
+    return post_hotkey_edge(mod_mask, keycode, 0);
+}
+
+int32_t oc_sys_hotkey_send(uint32_t mod_mask, int32_t keycode) {
+    int32_t rc = post_hotkey_edge(mod_mask, keycode, 1);
+    if (rc != OC_SYS_OK) return rc;
+    return post_hotkey_edge(mod_mask, keycode, 0);
+}
+
+// --- Text (CGEvent UTF-16 & NSPasteboard) ------------------------------------
+
+int32_t oc_sys_type_text(const uint8_t *utf8, size_t len) {
+    if (!utf8 || len == 0) return OC_SYS_OK;
+    CFStringRef s = CFStringCreateWithBytes(
+        kCFAllocatorDefault, utf8, (CFIndex)len, kCFStringEncodingUTF8, false
+    );
+    if (!s) return OC_SYS_ERR_IO;
+    CFIndex total = CFStringGetLength(s);
+    UniChar *units = (UniChar *)malloc((size_t)(total > 0 ? total : 1) * sizeof(UniChar));
+    if (!units) {
+        CFRelease(s);
+        return OC_SYS_ERR_IO;
+    }
+    CFStringGetCharacters(s, CFRangeMake(0, total), units);
+    CFRelease(s);
+
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    if (!src) {
+        free(units);
+        return OC_SYS_ERR_IO;
+    }
+    CFIndex start = 0;
+    while (start < total) {
+        CFIndex end = start + 20;
+        if (end > total) end = total;
+        if (end < total && units[end] >= 0xDC00 && units[end] < 0xE000) end--;
+        UniCharCount count = (UniCharCount)(end - start);
+        for (int down = 1; down >= 0; down--) {
+            CGEventRef ev = CGEventCreateKeyboardEvent(src, 0, down ? true : false);
+            if (ev) {
+                CGEventSetFlags(ev, kCGEventFlagMaskNonCoalesced);
+                CGEventKeyboardSetUnicodeString(ev, count, units + start);
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+        start = end;
+    }
+    CFRelease(src);
+    free(units);
+    return OC_SYS_OK;
+}
+
+static pthread_mutex_t g_paste_mu = PTHREAD_MUTEX_INITIALIZER;
+
+int32_t oc_sys_paste_text(const uint8_t *utf8, size_t len) {
+    pthread_mutex_lock(&g_paste_mu);
+    void *pool = objc_autoreleasePoolPush();
+
+    typedef id (*msg0_t)(id, SEL);
+    typedef id (*msg1_id_t)(id, SEL, id);
+    typedef NSUInteger (*msg0_u_t)(id, SEL);
+    typedef NSInteger (*msg0_i_t)(id, SEL);
+    typedef id (*msg1_u_t)(id, SEL, NSUInteger);
+    typedef id (*msg1_i_t)(id, SEL, NSInteger);
+    typedef BOOL (*msg2_id_b_t)(id, SEL, id, id);
+    typedef BOOL (*msg1_id_b_t)(id, SEL, id);
+    typedef void (*msg1_id_v_t)(id, SEL, id);
+
+    Class cls_pb = objc_getClass("NSPasteboard");
+    Class cls_arr = objc_getClass("NSMutableArray");
+    Class cls_item = objc_getClass("NSPasteboardItem");
+    id board = ((msg0_t)objc_msgSend)((id)cls_pb, sel_registerName("generalPasteboard"));
+    id saved = ((msg0_t)objc_msgSend)(((msg0_t)objc_msgSend)((id)cls_arr, sel_registerName("alloc")), sel_registerName("init"));
+    id items = ((msg0_t)objc_msgSend)(board, sel_registerName("pasteboardItems"));
+    NSUInteger item_count = items ? ((msg0_u_t)objc_msgSend)(items, sel_registerName("count")) : 0;
+
+    for (NSUInteger i = 0; i < item_count; i++) {
+        id item = ((msg1_u_t)objc_msgSend)(items, sel_registerName("objectAtIndex:"), i);
+        id copy = ((msg0_t)objc_msgSend)(((msg0_t)objc_msgSend)((id)cls_item, sel_registerName("alloc")), sel_registerName("init"));
+        id types = ((msg0_t)objc_msgSend)(item, sel_registerName("types"));
+        NSUInteger tcount = types ? ((msg0_u_t)objc_msgSend)(types, sel_registerName("count")) : 0;
+        for (NSUInteger j = 0; j < tcount; j++) {
+            id kind = ((msg1_u_t)objc_msgSend)(types, sel_registerName("objectAtIndex:"), j);
+            id data = ((msg1_id_t)objc_msgSend)(item, sel_registerName("dataForType:"), kind);
+            if (data) {
+                ((msg2_id_b_t)objc_msgSend)(copy, sel_registerName("setData:forType:"), data, kind);
+            }
+        }
+        ((msg1_id_v_t)objc_msgSend)(saved, sel_registerName("addObject:"), copy);
+        ((void (*)(id, SEL))objc_msgSend)(copy, sel_registerName("release"));
+    }
+
+    CFStringRef val = CFStringCreateWithBytes(
+        kCFAllocatorDefault, utf8 ? utf8 : (const uint8_t *)"", (CFIndex)len, kCFStringEncodingUTF8, false
+    );
+    CFStringRef type = CFSTR("public.utf8-plain-text");
+    ((msg0_i_t)objc_msgSend)(board, sel_registerName("clearContents"));
+    BOOL ok = val ? ((msg2_id_b_t)objc_msgSend)(board, sel_registerName("setString:forType:"), (id)val, (id)type) : NO;
+    if (val) CFRelease(val);
+    NSInteger written = ((msg0_i_t)objc_msgSend)(board, sel_registerName("changeCount"));
+
+    int32_t rc = ok ? oc_sys_hotkey_send(MOD_CMD, 9 /* 'v' */) : OC_SYS_ERR_IO;
+    usleep(300000);
+    NSInteger current = ((msg0_i_t)objc_msgSend)(board, sel_registerName("changeCount"));
+    if (current == written) {
+        ((msg0_i_t)objc_msgSend)(board, sel_registerName("clearContents"));
+        if (item_count > 0) {
+            ((msg1_id_b_t)objc_msgSend)(board, sel_registerName("writeObjects:"), saved);
+        }
+    }
+    ((void (*)(id, SEL))objc_msgSend)(saved, sel_registerName("release"));
+    objc_autoreleasePoolPop(pool);
+    pthread_mutex_unlock(&g_paste_mu);
+    return rc;
+}
+
+// --- Media keys --------------------------------------------------------------
+
+int32_t oc_sys_media_key(int32_t nx_key_type) {
+    void *pool = objc_autoreleasePoolPush();
+    Class cls_ev = objc_getClass("NSEvent");
+    if (!cls_ev) {
+        objc_autoreleasePoolPop(pool);
+        return OC_SYS_ERR_NOT_SUPPORTED;
+    }
+    typedef id (*mk_fn_t)(id, SEL, NSUInteger, CGPoint, NSUInteger, double, NSInteger, id, short, NSInteger, NSInteger);
+    mk_fn_t make_ev = (mk_fn_t)objc_msgSend;
+    SEL sel_make = sel_registerName("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:");
+    SEL sel_cg = sel_registerName("CGEvent");
+    int32_t rc = OC_SYS_OK;
+
+    NSInteger states[2] = { 0xA, 0xB };
+    for (int i = 0; i < 2; i++) {
+        NSInteger st = states[i];
+        NSUInteger flags = (NSUInteger)(st << 8);
+        NSInteger data1 = ((NSInteger)nx_key_type << 16) | (st << 8);
+        id ev = make_ev((id)cls_ev, sel_make, 14, CGPointMake(0, 0), flags, 0.0, 0, NULL, 8, data1, -1);
+        if (!ev) {
+            rc = OC_SYS_ERR_IO;
+            break;
+        }
+        CGEventRef cg = ((CGEventRef (*)(id, SEL))objc_msgSend)(ev, sel_cg);
+        if (!cg) {
+            rc = OC_SYS_ERR_IO;
+            break;
+        }
+        CGEventPost(kCGHIDEventTap, cg);
+    }
+    objc_autoreleasePoolPop(pool);
+    return rc;
+}
+
+// --- Mouse (CGEvent) ---------------------------------------------------------
+
+static void mouse_btn_spec(int32_t btn, CGMouseButton *mb, CGEventType *down, CGEventType *up, CGEventType *drag) {
+    if (btn == 1) {
+        *mb = kCGMouseButtonRight;
+        *down = kCGEventRightMouseDown;
+        *up = kCGEventRightMouseUp;
+        *drag = kCGEventRightMouseDragged;
+    } else if (btn == 2) {
+        *mb = kCGMouseButtonCenter;
+        *down = kCGEventOtherMouseDown;
+        *up = kCGEventOtherMouseUp;
+        *drag = kCGEventOtherMouseDragged;
+    } else {
+        *mb = kCGMouseButtonLeft;
+        *down = kCGEventLeftMouseDown;
+        *up = kCGEventLeftMouseUp;
+        *drag = kCGEventLeftMouseDragged;
+    }
+}
+
+static CGPoint current_mouse_pos(CGEventSourceRef src) {
+    CGEventRef ev = CGEventCreate(src);
+    if (!ev) return CGPointMake(0, 0);
+    CGPoint pt = CGEventGetLocation(ev);
+    CFRelease(ev);
+    return pt;
+}
+
+int32_t oc_sys_mouse_click(int32_t button, int32_t count) {
+    if (count < 1 || count > 2) return OC_SYS_ERR_NOT_SUPPORTED;
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    if (!src) return OC_SYS_ERR_IO;
+    CGPoint pos = current_mouse_pos(src);
+    CGMouseButton mb;
+    CGEventType down, up, drag;
+    mouse_btn_spec(button, &mb, &down, &up, &drag);
+    for (int32_t c = 1; c <= count; c++) {
+        CGEventRef ed = CGEventCreateMouseEvent(src, down, pos, mb);
+        CGEventRef eu = CGEventCreateMouseEvent(src, up, pos, mb);
+        if (ed) {
+            CGEventSetIntegerValueField(ed, kCGMouseEventClickState, c);
+            CGEventPost(kCGHIDEventTap, ed);
+            CFRelease(ed);
+        }
+        if (eu) {
+            CGEventSetIntegerValueField(eu, kCGMouseEventClickState, c);
+            CGEventPost(kCGHIDEventTap, eu);
+            CFRelease(eu);
+        }
+    }
+    CFRelease(src);
+    return OC_SYS_OK;
+}
+
+int32_t oc_sys_mouse_move(int32_t x, int32_t y, int32_t relative) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    if (!src) return OC_SYS_ERR_IO;
+    CGPoint target = CGPointMake((CGFloat)x, (CGFloat)y);
+    if (relative) {
+        CGPoint cur = current_mouse_pos(src);
+        target.x += cur.x;
+        target.y += cur.y;
+    }
+    CGEventRef ev = CGEventCreateMouseEvent(src, kCGEventMouseMoved, target, kCGMouseButtonLeft);
+    if (ev) {
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
+    }
+    CFRelease(src);
+    return OC_SYS_OK;
+}
+
+int32_t oc_sys_mouse_scroll(int32_t x, int32_t y) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    if (!src) return OC_SYS_ERR_IO;
+    CGEventRef ev = CGEventCreateScrollWheelEvent(src, kCGScrollEventUnitLine, 2, y, x);
+    if (ev) {
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
+    }
+    CFRelease(src);
+    return OC_SYS_OK;
+}
+
+int32_t oc_sys_mouse_drag(int32_t button, int32_t x, int32_t y) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    if (!src) return OC_SYS_ERR_IO;
+    CGPoint start = current_mouse_pos(src);
+    CGMouseButton mb;
+    CGEventType down, up, drag;
+    mouse_btn_spec(button, &mb, &down, &up, &drag);
+
+    CGEventRef ed = CGEventCreateMouseEvent(src, down, start, mb);
+    if (ed) { CGEventPost(kCGHIDEventTap, ed); CFRelease(ed); }
+    for (int step = 1; step <= 12; step++) {
+        double f = (double)step / 12.0;
+        CGPoint pt = CGPointMake(start.x + ((double)x - start.x) * f, start.y + ((double)y - start.y) * f);
+        CGEventRef em = CGEventCreateMouseEvent(src, drag, pt, mb);
+        if (em) {
+            usleep(8000);
+            CGEventPost(kCGHIDEventTap, em);
+            CFRelease(em);
+        }
+    }
+    CGEventRef eu = CGEventCreateMouseEvent(src, up, CGPointMake((CGFloat)x, (CGFloat)y), mb);
+    if (eu) { CGEventPost(kCGHIDEventTap, eu); CFRelease(eu); }
+    CFRelease(src);
+    return OC_SYS_OK;
+}
+
+// --- Mac system functions ----------------------------------------------------
+
+int32_t oc_sys_mac_function(int32_t fn_id) {
+    switch (fn_id) {
+        case 0: { // MissionControl
+            char *argv[] = { "/usr/bin/open", "-b", "com.apple.exposelauncher", NULL };
+            return run_wait_cmd("/usr/bin/open", argv) == 0 ? OC_SYS_OK : OC_SYS_ERR_IO;
+        }
+        case 1: return oc_sys_hotkey_send(MOD_SHIFT | MOD_FN, 0 /* a */);
+        case 2: return oc_sys_hotkey_send(MOD_SHIFT | MOD_CMD, 23 /* 5 */);
+        case 3: { // ScreenSaver
+            char *argv[] = { "/usr/bin/open", "-b", "com.apple.ScreenSaver.Engine", NULL };
+            return run_wait_cmd("/usr/bin/open", argv) == 0 ? OC_SYS_OK : OC_SYS_ERR_IO;
+        }
+        case 4: { // Sleep
+            io_connect_t conn = IOPMFindPowerManagement(MACH_PORT_NULL);
+            if (conn == 0) return OC_SYS_ERR_NOT_SUPPORTED;
+            IOReturn r = IOPMSleepSystem(conn);
+            IOServiceClose(conn);
+            if (r == 0) return OC_SYS_OK;
+            if ((uint32_t)r == 0xE00002E2u) return OC_SYS_ERR_SLEEP_DENIED;
+            return (int32_t)r;
+        }
+        case 5: return oc_sys_hotkey_send(MOD_CTRL | MOD_CMD, 12 /* q */);
+        case 6: return oc_sys_hotkey_send(MOD_FN, 103 /* f11 */);
+        default: return OC_SYS_ERR_NOT_SUPPORTED;
+    }
+}
+
+// --- CoreAudio Volume, Mic, and Output Devices -------------------------------
+
+static AudioDeviceID get_default_audio_device(AudioObjectPropertySelector sel) {
+    AudioObjectPropertyAddress addr = { sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioDeviceID dev = 0;
+    UInt32 sz = sizeof(dev);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &sz, &dev) != noErr) {
+        return 0;
+    }
+    return dev;
+}
+
+static int device_has_output_streams(AudioDeviceID dev) {
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyStreamConfiguration,
+        kAudioDevicePropertyScopeOutput,
+        kAudioObjectPropertyElementMain,
+    };
+    UInt32 sz = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &addr, 0, NULL, &sz) != noErr || sz == 0) return 0;
+    AudioBufferList *bl = (AudioBufferList *)malloc(sz);
+    if (!bl) return 0;
+    int has = 0;
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &sz, bl) == noErr) {
+        for (UInt32 i = 0; i < bl->mNumberBuffers; i++) {
+            if (bl->mBuffers[i].mNumberChannels > 0) { has = 1; break; }
+        }
+    }
+    free(bl);
+    return has;
+}
+
+static size_t audio_dev_str_prop(AudioDeviceID dev, AudioObjectPropertySelector sel, char *buf, size_t cap) {
+    AudioObjectPropertyAddress addr = { sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    CFStringRef s = NULL;
+    UInt32 sz = sizeof(s);
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &sz, &s) != noErr || !s) {
+        if (cap > 0) buf[0] = '\0';
+        return 0;
+    }
+    size_t n = cfstr_to_utf8_buf(s, buf, cap);
+    CFRelease(s);
+    return n;
+}
+
+int32_t oc_sys_volume_get(int32_t *out_pair) {
+    if (!out_pair) return OC_SYS_ERR_IO;
+    AudioDeviceID dev = get_default_audio_device(kAudioHardwarePropertyDefaultOutputDevice);
+    if (dev == 0) return OC_SYS_ERR_NO_VOLUME;
+    AudioObjectPropertyAddress vol_addr = { 'vmvc', kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain };
+    if (!AudioObjectHasProperty(dev, &vol_addr)) return OC_SYS_ERR_NO_VOLUME;
+    Float32 vol = 0.0f;
+    UInt32 sz = sizeof(vol);
+    if (AudioObjectGetPropertyData(dev, &vol_addr, 0, NULL, &sz, &vol) != noErr) return OC_SYS_ERR_NO_VOLUME;
+    int32_t lvl = (int32_t)(vol * 100.0f + 0.5f);
+    if (lvl < 0) lvl = 0;
+    if (lvl > 100) lvl = 100;
+    UInt32 muted = 0;
+    AudioObjectPropertyAddress mute_addr = { 'mute', kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain };
+    if (AudioObjectHasProperty(dev, &mute_addr)) {
+        sz = sizeof(muted);
+        AudioObjectGetPropertyData(dev, &mute_addr, 0, NULL, &sz, &muted);
+    }
+    out_pair[0] = lvl;
+    out_pair[1] = muted ? 1 : 0;
+    return OC_SYS_OK;
+}
+
+int32_t oc_sys_volume_set(uint8_t level) {
+    AudioDeviceID dev = get_default_audio_device(kAudioHardwarePropertyDefaultOutputDevice);
+    if (dev == 0) return OC_SYS_ERR_NO_VOLUME;
+    Float32 v = (Float32)(level > 100 ? 100 : level) / 100.0f;
+    AudioObjectPropertyAddress vol_addr = { 'vmvc', kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain };
+    if (!AudioObjectHasProperty(dev, &vol_addr)) return OC_SYS_ERR_NO_VOLUME;
+    return AudioObjectSetPropertyData(dev, &vol_addr, 0, NULL, sizeof(v), &v) == noErr ? OC_SYS_OK : OC_SYS_ERR_IO;
+}
+
+int32_t oc_sys_volume_set_muted(int32_t muted) {
+    AudioDeviceID dev = get_default_audio_device(kAudioHardwarePropertyDefaultOutputDevice);
+    if (dev == 0) return OC_SYS_ERR_NO_VOLUME;
+    UInt32 m = muted ? 1u : 0u;
+    AudioObjectPropertyAddress mute_addr = { 'mute', kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain };
+    if (!AudioObjectHasProperty(dev, &mute_addr)) return OC_SYS_ERR_NO_VOLUME;
+    return AudioObjectSetPropertyData(dev, &mute_addr, 0, NULL, sizeof(m), &m) == noErr ? OC_SYS_OK : OC_SYS_ERR_IO;
+}
+
+int32_t oc_sys_mic_muted_get(int32_t *out_state) {
+    if (!out_state) return OC_SYS_ERR_IO;
+    AudioDeviceID dev = get_default_audio_device(kAudioHardwarePropertyDefaultInputDevice);
+    if (dev == 0) { *out_state = -1; return OC_SYS_OK; }
+    AudioObjectPropertyAddress addr = { 'mute', kAudioDevicePropertyScopeInput, kAudioObjectPropertyElementMain };
+    if (!AudioObjectHasProperty(dev, &addr)) { *out_state = -1; return OC_SYS_OK; }
+    Boolean settable = false;
+    if (AudioObjectIsPropertySettable(dev, &addr, &settable) != noErr || !settable) {
+        *out_state = -1;
+        return OC_SYS_OK;
+    }
+    UInt32 m = 0;
+    UInt32 sz = sizeof(m);
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &sz, &m) != noErr) {
+        *out_state = -1;
+        return OC_SYS_OK;
+    }
+    *out_state = m ? 1 : 0;
+    return OC_SYS_OK;
+}
+
+int32_t oc_sys_mic_muted_set(int32_t muted) {
+    AudioDeviceID dev = get_default_audio_device(kAudioHardwarePropertyDefaultInputDevice);
+    if (dev == 0) return OC_SYS_ERR_NO_INPUT_MUTE;
+    AudioObjectPropertyAddress addr = { 'mute', kAudioDevicePropertyScopeInput, kAudioObjectPropertyElementMain };
+    Boolean settable = false;
+    if (!AudioObjectHasProperty(dev, &addr) || AudioObjectIsPropertySettable(dev, &addr, &settable) != noErr || !settable) {
+        return OC_SYS_ERR_NO_INPUT_MUTE;
+    }
+    UInt32 m = muted ? 1u : 0u;
+    return AudioObjectSetPropertyData(dev, &addr, 0, NULL, sizeof(m), &m) == noErr ? OC_SYS_OK : OC_SYS_ERR_IO;
+}
+
+int64_t oc_sys_output_devices_tsv(uint8_t *buf, size_t cap) {
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    };
+    UInt32 sz = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &addr, 0, NULL, &sz) != noErr || sz == 0) {
+        return 0;
+    }
+    size_t count = sz / sizeof(AudioDeviceID);
+    AudioDeviceID *devs = (AudioDeviceID *)malloc(sz);
+    if (!devs) return -1;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &sz, devs) != noErr) {
+        free(devs);
+        return -1;
+    }
+    size_t pos = 0;
+    char uid[512];
+    char name[512];
+    for (size_t i = 0; i < count; i++) {
+        if (!device_has_output_streams(devs[i])) continue;
+        size_t ul = audio_dev_str_prop(devs[i], kAudioDevicePropertyDeviceUID, uid, sizeof(uid));
+        size_t nl = audio_dev_str_prop(devs[i], kAudioObjectPropertyName, name, sizeof(name));
+        if (ul == 0) continue;
+        if (nl == 0) { memcpy(name, uid, ul + 1); nl = ul; }
+        if (pos + ul + 1 + nl + 1 <= cap) {
+            memcpy(buf + pos, uid, ul); pos += ul;
+            buf[pos++] = '\t';
+            memcpy(buf + pos, name, nl); pos += nl;
+            buf[pos++] = '\n';
+        }
+    }
+    free(devs);
+    return (int64_t)pos;
+}
+
+int64_t oc_sys_default_output_tsv(uint8_t *buf, size_t cap) {
+    AudioDeviceID dev = get_default_audio_device(kAudioHardwarePropertyDefaultOutputDevice);
+    if (dev == 0) return -1;
+    char uid[512];
+    char name[512];
+    size_t ul = audio_dev_str_prop(dev, kAudioDevicePropertyDeviceUID, uid, sizeof(uid));
+    size_t nl = audio_dev_str_prop(dev, kAudioObjectPropertyName, name, sizeof(name));
+    if (ul == 0) return -1;
+    if (nl == 0) { memcpy(name, uid, ul + 1); nl = ul; }
+    if (ul + 1 + nl > cap) return -1;
+    memcpy(buf, uid, ul);
+    buf[ul] = '\t';
+    memcpy(buf + ul + 1, name, nl);
+    return (int64_t)(ul + 1 + nl);
+}
+
+int32_t oc_sys_set_output(const uint8_t *uid_ptr, size_t uid_len) {
+    char *want = dup_cstr(uid_ptr, uid_len);
+    if (!want) return OC_SYS_ERR_IO;
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    };
+    UInt32 sz = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &addr, 0, NULL, &sz) != noErr || sz == 0) {
+        free(want);
+        return OC_SYS_ERR_NO_VOLUME;
+    }
+    size_t count = sz / sizeof(AudioDeviceID);
+    AudioDeviceID *devs = (AudioDeviceID *)malloc(sz);
+    if (!devs) { free(want); return OC_SYS_ERR_IO; }
+    int32_t rc = OC_SYS_ERR_NO_VOLUME;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &sz, devs) == noErr) {
+        char uid[512];
+        for (size_t i = 0; i < count; i++) {
+            audio_dev_str_prop(devs[i], kAudioDevicePropertyDeviceUID, uid, sizeof(uid));
+            if (strcmp(uid, want) == 0) {
+                AudioObjectPropertyAddress def_addr = {
+                    kAudioHardwarePropertyDefaultOutputDevice,
+                    kAudioObjectPropertyScopeGlobal,
+                    kAudioObjectPropertyElementMain,
+                };
+                AudioDeviceID chosen = devs[i];
+                rc = AudioObjectSetPropertyData(kAudioObjectSystemObject, &def_addr, 0, NULL, sizeof(chosen), &chosen) == noErr
+                    ? OC_SYS_OK : OC_SYS_ERR_IO;
+                break;
+            }
+        }
+    }
+    free(devs);
+    free(want);
+    return rc;
+}
+
+// --- Sound playback (AVAudioPlayer) & bell -----------------------------------
+
+static pthread_mutex_t g_sound_mu = PTHREAD_MUTEX_INITIALIZER;
+static id g_players[16];
+static size_t g_player_count = 0;
+
+int32_t oc_sys_play_bell(void) {
+    NSBeep();
+    return OC_SYS_OK;
+}
+
+int32_t oc_sys_play_sound(const uint8_t *file_ptr, size_t file_len, uint8_t volume, const uint8_t *dev_ptr, size_t dev_len) {
+    char *path = dup_cstr(file_ptr, file_len);
+    if (!path) return OC_SYS_ERR_IO;
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        free(path);
+        return OC_SYS_ERR_IO;
+    }
+    void *pool = objc_autoreleasePoolPush();
+    Class cls_url = objc_getClass("NSURL");
+    Class cls_player = objc_getClass("AVAudioPlayer");
+    if (!cls_url || !cls_player) {
+        objc_autoreleasePoolPop(pool);
+        free(path);
+        return OC_SYS_ERR_NOT_SUPPORTED;
+    }
+    CFStringRef cfpath = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
+    free(path);
+    id url = cfpath ? ((id (*)(id, SEL, id))objc_msgSend)((id)cls_url, sel_registerName("fileURLWithPath:"), (id)cfpath) : NULL;
+    if (cfpath) CFRelease(cfpath);
+    if (!url) {
+        objc_autoreleasePoolPop(pool);
+        return OC_SYS_ERR_IO;
+    }
+    id alloc_p = ((id (*)(id, SEL))objc_msgSend)((id)cls_player, sel_registerName("alloc"));
+    id err = NULL;
+    id player = ((id (*)(id, SEL, id, id *))objc_msgSend)(alloc_p, sel_registerName("initWithContentsOfURL:error:"), url, &err);
+    if (!player) {
+        objc_autoreleasePoolPop(pool);
+        return OC_SYS_ERR_IO;
+    }
+    if (dev_ptr && dev_len > 0) {
+        CFStringRef cfdev = CFStringCreateWithBytes(kCFAllocatorDefault, dev_ptr, (CFIndex)dev_len, kCFStringEncodingUTF8, false);
+        if (cfdev) {
+            ((void (*)(id, SEL, id))objc_msgSend)(player, sel_registerName("setCurrentDevice:"), (id)cfdev);
+            CFRelease(cfdev);
+        }
+    }
+    float vol = (float)(volume > 100 ? 100 : volume) / 100.0f;
+    ((void (*)(id, SEL, float))objc_msgSend)(player, sel_registerName("setVolume:"), vol);
+    ((BOOL (*)(id, SEL))objc_msgSend)(player, sel_registerName("prepareToPlay"));
+    BOOL started = ((BOOL (*)(id, SEL))objc_msgSend)(player, sel_registerName("play"));
+    if (!started) {
+        ((void (*)(id, SEL))objc_msgSend)(player, sel_registerName("release"));
+        objc_autoreleasePoolPop(pool);
+        return OC_SYS_ERR_IO;
+    }
+    pthread_mutex_lock(&g_sound_mu);
+    size_t kept = 0;
+    for (size_t i = 0; i < g_player_count; i++) {
+        BOOL playing = ((BOOL (*)(id, SEL))objc_msgSend)(g_players[i], sel_registerName("isPlaying"));
+        if (playing) {
+            g_players[kept++] = g_players[i];
+        } else {
+            ((void (*)(id, SEL))objc_msgSend)(g_players[i], sel_registerName("release"));
+        }
+    }
+    g_player_count = kept;
+    if (g_player_count >= 16) {
+        ((void (*)(id, SEL))objc_msgSend)(g_players[0], sel_registerName("stop"));
+        ((void (*)(id, SEL))objc_msgSend)(g_players[0], sel_registerName("release"));
+        memmove(g_players, g_players + 1, 15 * sizeof(id));
+        g_player_count = 15;
+    }
+    g_players[g_player_count++] = player;
+    pthread_mutex_unlock(&g_sound_mu);
+    objc_autoreleasePoolPop(pool);
+    return OC_SYS_OK;
+}
+
+int32_t oc_sys_stop_sounds(void) {
+    pthread_mutex_lock(&g_sound_mu);
+    void *pool = objc_autoreleasePoolPush();
+    for (size_t i = 0; i < g_player_count; i++) {
+        ((void (*)(id, SEL))objc_msgSend)(g_players[i], sel_registerName("stop"));
+        ((void (*)(id, SEL))objc_msgSend)(g_players[i], sel_registerName("release"));
+        g_players[i] = NULL;
+    }
+    g_player_count = 0;
+    objc_autoreleasePoolPop(pool);
+    pthread_mutex_unlock(&g_sound_mu);
+    return OC_SYS_OK;
+}
+
+// --- Applications, Files, URLs, Shell, Frontmost App -------------------------
+
+int32_t oc_sys_open_application(const uint8_t *app_ptr, size_t app_len, const uint8_t *args_ptr, size_t args_len) {
+    char *app = dup_cstr(app_ptr, app_len);
+    if (!app) return OC_SYS_ERR_IO;
+    char *args_copy = args_len > 0 ? dup_cstr(args_ptr, args_len) : NULL;
+
+    size_t argc = 0;
+    char *argv[68];
+    argv[argc++] = "/usr/bin/open";
+    argv[argc++] = "-a";
+    argv[argc++] = app;
+    if (args_copy && args_copy[0] != '\0') {
+        argv[argc++] = "--args";
+        char *p = args_copy;
+        while (*p && argc < 67) {
+            argv[argc++] = p;
+            while (*p && *p != '\t') p++;
+            if (*p == '\t') { *p = '\0'; p++; }
+        }
+    }
+    argv[argc] = NULL;
+    int rc = run_wait_cmd("/usr/bin/open", argv);
+    free(args_copy);
+    free(app);
+    return rc == 0 ? OC_SYS_OK : OC_SYS_ERR_IO;
+}
+
+int32_t oc_sys_open_file(const uint8_t *path_ptr, size_t path_len) {
+    char *path = dup_cstr(path_ptr, path_len);
+    if (!path) return OC_SYS_ERR_IO;
+    char *argv[] = { "/usr/bin/open", path, NULL };
+    int rc = run_wait_cmd("/usr/bin/open", argv);
+    free(path);
+    return rc == 0 ? OC_SYS_OK : OC_SYS_ERR_IO;
+}
+
+int32_t oc_sys_open_url(const uint8_t *url_ptr, size_t url_len, const uint8_t *app_ptr, size_t app_len) {
+    char *url = dup_cstr(url_ptr, url_len);
+    if (!url) return OC_SYS_ERR_IO;
+    char *app = app_len > 0 ? dup_cstr(app_ptr, app_len) : NULL;
+    int rc;
+    if (app && app[0] != '\0') {
+        char *argv[] = { "/usr/bin/open", "-a", app, url, NULL };
+        rc = run_wait_cmd("/usr/bin/open", argv);
+    } else {
+        char *argv[] = { "/usr/bin/open", url, NULL };
+        rc = run_wait_cmd("/usr/bin/open", argv);
+    }
+    free(app);
+    free(url);
+    return rc == 0 ? OC_SYS_OK : OC_SYS_ERR_IO;
+}
+
+static int app_matches_query(const char *query, const char *name, const char *bid, const char *path) {
+    if (!query || !query[0]) return 0;
+    if (strchr(query, '/')) {
+        char qbuf[1024], pbuf[1024];
+        snprintf(qbuf, sizeof(qbuf), "%s", query);
+        snprintf(pbuf, sizeof(pbuf), "%s", path ? path : "");
+        size_t ql = strlen(qbuf), pl = strlen(pbuf);
+        while (ql > 0 && qbuf[ql - 1] == '/') qbuf[--ql] = '\0';
+        while (pl > 0 && pbuf[pl - 1] == '/') pbuf[--pl] = '\0';
+        return str_eq_ci(qbuf, pbuf);
+    }
+    char short_q[512];
+    snprintf(short_q, sizeof(short_q), "%s", query);
+    size_t sl = strlen(short_q);
+    if (sl > 4 && str_eq_ci(short_q + sl - 4, ".app")) short_q[sl - 4] = '\0';
+    return (name && (str_eq_ci(name, query) || str_eq_ci(name, short_q)))
+        || (bid && (str_eq_ci(bid, query) || str_eq_ci(bid, short_q)));
+}
+
+int32_t oc_sys_quit_application(const uint8_t *q_ptr, size_t q_len, int32_t force) {
+    char *query = dup_cstr(q_ptr, q_len);
+    if (!query) return OC_SYS_ERR_IO;
+    pid_t own = getpid();
+    void *pool = objc_autoreleasePoolPush();
+    Class cls_ws = objc_getClass("NSWorkspace");
+    id ws = ((id (*)(id, SEL))objc_msgSend)((id)cls_ws, sel_registerName("sharedWorkspace"));
+    id all = ((id (*)(id, SEL))objc_msgSend)(ws, sel_registerName("runningApplications"));
+    NSUInteger count = all ? ((NSUInteger (*)(id, SEL))objc_msgSend)(all, sel_registerName("count")) : 0;
+
+    int found = 0, sent = 0;
+    for (NSUInteger i = 0; i < count; i++) {
+        id app = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(all, sel_registerName("objectAtIndex:"), i);
+        NSInteger policy = ((NSInteger (*)(id, SEL))objc_msgSend)(app, sel_registerName("activationPolicy"));
+        pid_t pid = ((pid_t (*)(id, SEL))objc_msgSend)(app, sel_registerName("processIdentifier"));
+        if ((policy != 0 && policy != 1) || pid == own) continue;
+
+        id ns_name = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("localizedName"));
+        id ns_bid = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("bundleIdentifier"));
+        id ns_url = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("bundleURL"));
+        id ns_path = ns_url ? ((id (*)(id, SEL))objc_msgSend)(ns_url, sel_registerName("path")) : NULL;
+        const char *name = ns_name ? ((const char *(*)(id, SEL))objc_msgSend)(ns_name, sel_registerName("UTF8String")) : "";
+        const char *bid = ns_bid ? ((const char *(*)(id, SEL))objc_msgSend)(ns_bid, sel_registerName("UTF8String")) : "";
+        const char *path = ns_path ? ((const char *(*)(id, SEL))objc_msgSend)(ns_path, sel_registerName("UTF8String")) : "";
+
+        if (!app_matches_query(query, name, bid, path)) continue;
+        found = 1;
+        BOOL ok = force
+            ? ((BOOL (*)(id, SEL))objc_msgSend)(app, sel_registerName("forceTerminate"))
+            : ((BOOL (*)(id, SEL))objc_msgSend)(app, sel_registerName("terminate"));
+        if (ok) sent = 1;
+    }
+    objc_autoreleasePoolPop(pool);
+    free(query);
+    if (!found) return OC_SYS_ERR_NOT_RUNNING;
+    return sent ? OC_SYS_OK : OC_SYS_ERR_IO;
+}
+
+int32_t oc_sys_run_shell_command(const uint8_t *cmd_ptr, size_t cmd_len) {
+    char *cmd = dup_cstr(cmd_ptr, cmd_len);
+    if (!cmd) return OC_SYS_ERR_IO;
+    char *argv[] = { "/bin/sh", "-c", cmd, NULL };
+    int rc = run_wait_cmd("/bin/sh", argv);
+    free(cmd);
+    return rc;
+}
+
+void oc_sys_sleep_ms(uint64_t ms) {
+    struct timespec req;
+    req.tv_sec = (time_t)(ms / 1000ULL);
+    req.tv_nsec = (long)((ms % 1000ULL) * 1000000ULL);
+    nanosleep(&req, NULL);
+}
+
+int64_t oc_sys_front_application_tsv(uint8_t *buf, size_t cap) {
+    void *pool = objc_autoreleasePoolPush();
+    Class cls_ws = objc_getClass("NSWorkspace");
+    id ws = ((id (*)(id, SEL))objc_msgSend)((id)cls_ws, sel_registerName("sharedWorkspace"));
+    id app = ws ? ((id (*)(id, SEL))objc_msgSend)(ws, sel_registerName("frontmostApplication")) : NULL;
+    id ns_bid = app ? ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("bundleIdentifier")) : NULL;
+    int64_t written = 0;
+    if (ns_bid) {
+        const char *bid = ((const char *(*)(id, SEL))objc_msgSend)(ns_bid, sel_registerName("UTF8String"));
+        if (bid) {
+            size_t bl = strlen(bid);
+            if (bl <= cap) {
+                memcpy(buf, bid, bl);
+                written = (int64_t)bl;
+            }
+        }
+    }
+    objc_autoreleasePoolPop(pool);
+    return written;
+}

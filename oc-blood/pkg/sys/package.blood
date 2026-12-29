@@ -1,0 +1,25 @@
+Package {
+    name: "oc.sys"
+    caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "oc.core" }
+        Dep { name: "oc.engine", caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio] }
+        Dep { name: "oc.actions", caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio] }
+    ]
+    ffi: Ffi {
+        symbols: ["oc_sys_*"]
+        macos: Link {
+            c_sources: ["src/sys_macos.c"]
+            frameworks: [
+                "ApplicationServices",
+                "CoreGraphics",
+                "CoreAudio",
+                "AudioToolbox",
+                "AVFoundation",
+                "AppKit",
+                "IOKit",
+                "CoreFoundation",
+            ]
+        }
+    }
+}

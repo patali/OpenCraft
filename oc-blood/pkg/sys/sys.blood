@@ -1,0 +1,301 @@
+namespace oc.sys
+
+pub extern service Native {
+    fn local_time(@ptr mut out7: [i32]) -> () = "oc_sys_local_time"
+    fn can_send_keys() -> i32 = "oc_sys_can_send_keys"
+    fn ask_to_send_keys() -> () = "oc_sys_ask_to_send_keys"
+    fn hotkey_send(mod_mask: u32, keycode: i32) -> i32 = "oc_sys_hotkey_send"
+    fn hotkey_down(mod_mask: u32, keycode: i32) -> i32 = "oc_sys_hotkey_down"
+    fn hotkey_up(mod_mask: u32, keycode: i32) -> i32 = "oc_sys_hotkey_up"
+    fn type_text(utf8: [u8]) -> i32 = "oc_sys_type_text"
+    fn paste_text(utf8: [u8]) -> i32 = "oc_sys_paste_text"
+    fn media_key(nx_key_type: i32) -> i32 = "oc_sys_media_key"
+    fn mouse_click(button: i32, count: i32) -> i32 = "oc_sys_mouse_click"
+    fn mouse_move(x: i32, y: i32, relative: i32) -> i32 = "oc_sys_mouse_move"
+    fn mouse_scroll(x: i32, y: i32) -> i32 = "oc_sys_mouse_scroll"
+    fn mouse_drag(button: i32, x: i32, y: i32) -> i32 = "oc_sys_mouse_drag"
+    fn mac_function(fn_id: i32) -> i32 = "oc_sys_mac_function"
+    fn volume_get(@ptr mut out_pair: [i32]) -> i32 = "oc_sys_volume_get"
+    fn volume_set(level: u8) -> i32 = "oc_sys_volume_set"
+    fn volume_set_muted(muted: i32) -> i32 = "oc_sys_volume_set_muted"
+    fn mic_muted_get(@ptr mut out_state: [i32]) -> i32 = "oc_sys_mic_muted_get"
+    fn mic_muted_set(muted: i32) -> i32 = "oc_sys_mic_muted_set"
+    fn output_devices_tsv(mut buf: [u8]) -> i64 = "oc_sys_output_devices_tsv"
+    fn default_output_tsv(mut buf: [u8]) -> i64 = "oc_sys_default_output_tsv"
+    fn set_output(uid: [u8]) -> i32 = "oc_sys_set_output"
+    fn play_bell() -> i32 = "oc_sys_play_bell"
+    fn play_sound(file: [u8], volume: u8, device: [u8]) -> i32 = "oc_sys_play_sound"
+    fn stop_sounds() -> i32 = "oc_sys_stop_sounds"
+    fn open_application(app: [u8], args_tsv: [u8]) -> i32 = "oc_sys_open_application"
+    fn open_file(path: [u8]) -> i32 = "oc_sys_open_file"
+    fn open_url(url: [u8], app: [u8]) -> i32 = "oc_sys_open_url"
+    fn quit_application(query: [u8], force: i32) -> i32 = "oc_sys_quit_application"
+    fn run_shell_command(cmd: [u8]) -> i32 = "oc_sys_run_shell_command"
+    fn sleep_ms(ms: u64) -> () = "oc_sys_sleep_ms"
+    fn front_application_tsv(mut buf: [u8]) -> i64 = "oc_sys_front_application_tsv"
+}
+
+priv fn sys_err(code: i32) -> oc.actions.SysError {
+    match code {
+        -1 => .NotSupported,
+        -2 => .NoVolume,
+        -3 => .NoInputMute,
+        -4 => .NotRunning,
+        -5 => .SleepNotAllowed,
+        _ => .System { code },
+    }
+}
+
+priv fn hotkey_mod_mask(hk: oc.actions.Hotkey) -> u32 {
+    let m: u32 = 0u32
+    if hk.ctrl { m |= 1u32 << 0u32 }
+    if hk.right_ctrl { m |= 1u32 << 1u32 }
+    if hk.alt { m |= 1u32 << 2u32 }
+    if hk.right_alt { m |= 1u32 << 3u32 }
+    if hk.shift { m |= 1u32 << 4u32 }
+    if hk.right_shift { m |= 1u32 << 5u32 }
+    if hk.cmd { m |= 1u32 << 6u32 }
+    if hk.right_cmd { m |= 1u32 << 7u32 }
+    if hk.function { m |= 1u32 << 8u32 }
+    m
+}
+
+priv fn hotkey_keycode(hk: oc.actions.Hotkey) -> i32 fails { oc.actions.SysError } {
+    if hk.key.is_empty() { return -1 }
+    match oc.actions.key_name_to_keycode(hk.key) {
+        .Some(c) => c.to_i32(),
+        .None => fail .NotSupported,
+    }
+}
+
+priv fn media_key_code(k: oc.actions.MediaKey) -> i32 {
+    match k {
+        .VolumeUp => 0,
+        .VolumeDown => 1,
+        .Mute => 7,
+        .PlayPause => 16,
+        .Next => 17,
+        .Previous => 18,
+        .FastForward => 19,
+        .Rewind => 20,
+    }
+}
+
+priv fn mouse_button_code(b: oc.actions.MouseButton) -> i32 {
+    match b {
+        .Left => 0,
+        .Right => 1,
+        .Middle => 2,
+    }
+}
+
+priv fn mac_fn_code(f: oc.actions.MacFunction) -> i32 {
+    match f {
+        .MissionControl => 0,
+        .Launchpad => 1,
+        .Screenshot => 2,
+        .ScreenSaver => 3,
+        .Sleep => 4,
+        .Lock => 5,
+        .ShowDesktop => 6,
+    }
+}
+
+/// Live macOS wall clock implementation.
+pub layer WallClock.Live: oc.actions.WallClock needs { Native } {
+    fn local_now() -> oc.actions.LocalTime {
+        let out: [i32; 7] = [0, 0, 0, 0, 0, 0, 0]
+        Native.local_time(mut out)
+        oc.actions.LocalTime {
+            year: out[0],
+            month: out[1].to_u8(),
+            day: out[2].to_u8(),
+            weekday: out[3].to_u8(),
+            hour: out[4].to_u8(),
+            minute: out[5].to_u8(),
+            second: out[6].to_u8(),
+        }
+    }
+}
+
+/// Live macOS system host implementation backed by `src/sys_macos.c`.
+pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
+    fn can_send_keys() -> bool {
+        Native.can_send_keys() != 0
+    }
+
+    fn ask_to_send_keys() -> () {
+        Native.ask_to_send_keys()
+    }
+
+    fn send_hotkey(hotkey: oc.actions.Hotkey) -> () fails { oc.actions.SysError } {
+        let kc = hotkey_keycode(hotkey)?
+        let rc = Native.hotkey_send(hotkey_mod_mask(hotkey), kc)
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn hotkey_down(hotkey: oc.actions.Hotkey) -> () fails { oc.actions.SysError } {
+        let kc = hotkey_keycode(hotkey)?
+        let rc = Native.hotkey_down(hotkey_mod_mask(hotkey), kc)
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn hotkey_up(hotkey: oc.actions.Hotkey) -> () fails { oc.actions.SysError } {
+        let kc = hotkey_keycode(hotkey)?
+        let rc = Native.hotkey_up(hotkey_mod_mask(hotkey), kc)
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn mouse_event(event: oc.actions.MouseEvent) -> () fails { oc.actions.SysError } {
+        let rc = match event {
+            .Click { button, count } => Native.mouse_click(mouse_button_code(button), count.to_i32()),
+            .Move { x, y, relative } => Native.mouse_move(x, y, if relative { 1 } else { 0 }),
+            .Scroll { x, y } => Native.mouse_scroll(x, y),
+            .Drag { button, x, y } => Native.mouse_drag(mouse_button_code(button), x, y),
+        }
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn mac_function(func: oc.actions.MacFunction) -> () fails { oc.actions.SysError } {
+        let rc = Native.mac_function(mac_fn_code(func))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn type_text(text: str) -> () fails { oc.actions.SysError } {
+        let rc = Native.type_text(std.bytes.of_str(text))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn paste_text(text: str) -> () fails { oc.actions.SysError } {
+        let rc = Native.paste_text(std.bytes.of_str(text))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn media_key(key: oc.actions.MediaKey) -> () fails { oc.actions.SysError } {
+        let rc = Native.media_key(media_key_code(key))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn volume() -> oc.actions.Volume fails { oc.actions.SysError } {
+        let pair: [i32; 2] = [0, 0]
+        let rc = Native.volume_get(mut pair)
+        if rc != 0 { fail sys_err(rc) }
+        oc.actions.Volume { level: pair[0].to_u8(), muted: pair[1] != 0 }
+    }
+
+    fn set_volume_level(level: u8) -> () fails { oc.actions.SysError } {
+        let rc = Native.volume_set(std.num.min(level, 100u8))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn set_muted(muted: bool) -> () fails { oc.actions.SysError } {
+        let rc = Native.volume_set_muted(if muted { 1 } else { 0 })
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn microphone_muted() -> Option<bool> fails { oc.actions.SysError } {
+        let st: [i32; 1] = [0]
+        let rc = Native.mic_muted_get(mut st)
+        if rc != 0 { fail sys_err(rc) }
+        if st[0] < 0 { .None } else { .Some(st[0] != 0) }
+    }
+
+    fn set_microphone_muted(muted: bool) -> () fails { oc.actions.SysError } {
+        let rc = Native.mic_muted_set(if muted { 1 } else { 0 })
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn output_devices() -> Vec<oc.actions.OutputDevice> fails { oc.actions.SysError } {
+        let buf: Vec<u8> = Vec.filled(16384u64, 0u8)
+        let n = Native.output_devices_tsv(mut buf.view_of_mut())
+        if n < 0 { fail sys_err(n.to_i32()) }
+        if n == 0 { return [] }
+        let text = std.text.from_utf8_lossy(buf[0u64..n.to_u64()])
+        let out: Vec<oc.actions.OutputDevice> = []
+        for line in text.lines() {
+            if line.is_empty() { continue }
+            let parts = line.split("\t")
+            if parts.len() >= 2u64 {
+                out.push(oc.actions.OutputDevice {
+                    id: parts[0].clone(),
+                    name: parts[1].clone(),
+                })
+            }
+        }
+        out
+    }
+
+    fn default_output() -> oc.actions.OutputDevice fails { oc.actions.SysError } {
+        let buf: Vec<u8> = Vec.filled(2048u64, 0u8)
+        let n = Native.default_output_tsv(mut buf.view_of_mut())
+        if n <= 0 { fail .NoVolume }
+        let text = std.text.from_utf8_lossy(buf[0u64..n.to_u64()])
+        let parts = text.split("\t")
+        if parts.len() < 2u64 { fail .NoVolume }
+        oc.actions.OutputDevice { id: parts[0].clone(), name: parts[1].clone() }
+    }
+
+    fn set_output(id: str) -> () fails { oc.actions.SysError } {
+        let rc = Native.set_output(std.bytes.of_str(id))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn play_bell() -> () fails { oc.actions.SysError } {
+        let rc = Native.play_bell()
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn play_sound(file: str, volume: u8, device: Option<str>) -> () fails { oc.actions.SysError } {
+        let dev = device ?? ""
+        let rc = Native.play_sound(std.bytes.of_str(file), volume, std.bytes.of_str(dev))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn stop_sounds() -> () fails { oc.actions.SysError } {
+        let rc = Native.stop_sounds()
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn application_copies(bundle_id: str) -> Vec<str> {
+        let _ = bundle_id
+        []
+    }
+
+    fn open_application(application: str, arguments: [str]) -> () fails { oc.actions.SysError } {
+        let joined = std.text.join(arguments.to_vec(), "\t")
+        let rc = Native.open_application(std.bytes.of_str(application), std.bytes.of_str(joined))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn open_file(path: str) -> () fails { oc.actions.SysError } {
+        let rc = Native.open_file(std.bytes.of_str(path))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn quit_application(application: str, force: bool) -> () fails { oc.actions.SysError } {
+        let rc = Native.quit_application(std.bytes.of_str(application), if force { 1 } else { 0 })
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn open_url(url: str, application: Option<str>) -> () fails { oc.actions.SysError } {
+        let app = application ?? ""
+        let rc = Native.open_url(std.bytes.of_str(url), std.bytes.of_str(app))
+        if rc != 0 { fail sys_err(rc) }
+    }
+
+    fn run_shell_command(command: str) -> i32 fails { oc.actions.SysError } {
+        Native.run_shell_command(std.bytes.of_str(command))
+    }
+
+    fn sleep_ms(ms: u64) -> () {
+        Native.sleep_ms(ms)
+    }
+}
+
+/// Bundle identifier of the current frontmost macOS application, if any.
+pub fn front_application_bundle_id() -> Option<str> needs { Native } {
+    let buf: Vec<u8> = Vec.filled(512u64, 0u8)
+    let n = Native.front_application_tsv(mut buf.view_of_mut())
+    if n <= 0 { return .None }
+    .Some(std.text.from_utf8_lossy(buf[0u64..n.to_u64()]))
+}
