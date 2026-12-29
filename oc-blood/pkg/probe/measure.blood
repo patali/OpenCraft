@@ -1,0 +1,420 @@
+namespace oc.probe
+
+pub const DEFAULT_BRIGHTNESS: u8 = 80u8
+pub const MAX_HOLD_SECS: u64 = 86_400u64
+pub const POLL_MS: u64 = 200u64
+pub const PROGRESS_NS: u64 = 60_000_000_000u64
+pub const WAIT_KEY_LIMIT_NS: u64 = 600_000_000_000u64
+
+/// Keep-alive tracker for direct probe commands that bypass `Link`.
+@derive(Copy)
+pub struct Keeper {
+    pub interval_ns: Option<u64>,
+    pub last_ns: u64,
+}
+
+pub fn Keeper.new(interval_secs: Option<u64>) -> Keeper needs { oc.core.SleepClock } {
+    let iv: Option<u64> = match interval_secs {
+        .Some(0u64) => .None,
+        .Some(s) => .Some(s * 1_000_000_000u64),
+        .None => .Some(oc.core.KEEP_ALIVE_INTERVAL_NS),
+    }
+    Keeper { interval_ns: iv, last_ns: oc.core.SleepClock.now_ns() }
+}
+
+pub fn Keeper.describe(k: Keeper) -> str {
+    match k.interval_ns {
+        .Some(ns) => "keep-alive each ${ns / 1_000_000_000u64} s",
+        .None => "no keep-alive",
+    }
+}
+
+pub fn Keeper.is_due(k: Keeper, now_ns: u64) -> bool {
+    match k.interval_ns {
+        .Some(iv) => now_ns >= k.last_ns + iv,
+        .None => false,
+    }
+}
+
+pub fn Keeper.next_in_ms(k: Keeper, now_ns: u64) -> Option<u64> {
+    match k.interval_ns {
+        .Some(iv) => {
+            let due = k.last_ns + iv
+            if due > now_ns { .Some((due - now_ns) / 1_000_000u64) } else { .Some(0u64) }
+        },
+        .None => .None,
+    }
+}
+
+pub fn Keeper.tick(mut k: Keeper, dev: oc.core.Device, now_ns: u64) -> bool needs { oc.core.HidTransport } fails { Error } {
+    if !k.is_due(now_ns) {
+        return false
+    }
+    try { dev.keep_alive()? } catch { e => fail .Device { err: e } }
+    k.last_ns = now_ns
+    true
+}
+
+pub fn keep_alive_flag(args: [str]) -> Option<u64> fails { Error } {
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--keep-alive" {
+            if i + 1u64 >= args.len() {
+                fail .Usage { message: "--keep-alive needs a whole number of seconds (0 stops it)" }
+            }
+            let n = try {
+                std.num.parse_u64(args[i + 1u64])?
+            } catch {
+                std.Malformed { .. } | std.Overflow =>
+                    fail .Usage { message: "--keep-alive needs a whole number of seconds (0 stops it)" }
+            }
+            return .Some(n)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn describe_keep_alive(setting: Option<u64>) -> str {
+    match setting {
+        .None => "keep-alive each ${oc.core.KEEP_ALIVE_INTERVAL_NS / 1_000_000_000u64} s",
+        .Some(0u64) => "no keep-alive",
+        .Some(s) => "keep-alive each ${s} s",
+    }
+}
+
+pub fn is_key_press(d: oc.core.Descriptor, report: [u8]) -> bool {
+    match oc.core.decode(d, report) {
+        .Input(ev) => ev.gesture == .Press,
+        _ => false,
+    }
+}
+
+pub fn idle_wait(
+    dev: oc.core.Device,
+    mut keeper: Keeper,
+    duration_ms: u64,
+) -> u64 needs { oc.core.HidTransport, oc.core.SleepClock } fails { Error } {
+    let deadline = oc.core.SleepClock.now_ns() + duration_ms * 1_000_000u64
+    let reports: u64 = 0u64
+    loop {
+        let now = oc.core.SleepClock.now_ns()
+        if now >= deadline {
+            return reports
+        }
+        let _ = keeper.tick(dev, now)?
+        let rem_ms = (deadline - now) / 1_000_000u64
+        let wait_ms = std.num.min(rem_ms, POLL_MS)
+        if keeper.next_in_ms(now) is .Some(next_ms) {
+            wait_ms = std.num.min(wait_ms, std.num.max(next_ms, 1u64))
+        }
+        let r = try { dev.read(wait_ms)? } catch { e => fail .Device { err: e } }
+        if r.is_some() {
+            reports += 1u64
+        }
+    }
+}
+
+pub fn hold_connection(
+    dev: oc.core.Device,
+    seconds: u64,
+    mut keeper: Keeper,
+) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Stdio } fails { Error } {
+    if seconds == 0u64 { return }
+    println("\nKeeping the connection for ${seconds}s (${keeper.describe()}).")
+    let start = oc.core.SleepClock.now_ns()
+    let total_ns = seconds * 1_000_000_000u64
+    let reports: u64 = 0u64
+    while oc.core.SleepClock.now_ns() < start + total_ns {
+        let elapsed = oc.core.SleepClock.now_ns() - start
+        let rem_ns = if total_ns > elapsed { total_ns - elapsed } else { 0u64 }
+        let part_ms = std.num.min(rem_ns, PROGRESS_NS) / 1_000_000u64
+        let n = idle_wait(dev, mut keeper, std.num.max(part_ms, 1u64))?
+        reports += n
+        let now_el = oc.core.SleepClock.now_ns() - start
+        if now_el < total_ns {
+            println("  [${now_el / 1_000_000_000u64}s] connection is up, ${reports} input report(s) so far")
+        }
+    }
+    println("  held for ${seconds}s, ${reports} input report(s) arrived.")
+}
+
+pub fn wait_for_key(
+    dev: oc.core.Device,
+    mut keeper: Keeper,
+    limit_ns: u64,
+) needs { oc.core.HidTransport, oc.core.SleepClock } fails { Error } {
+    let deadline = oc.core.SleepClock.now_ns() + limit_ns
+    loop {
+        let now = oc.core.SleepClock.now_ns()
+        if now >= deadline {
+            fail .Io { message: "no key press in ${limit_ns / 1_000_000_000u64} s" }
+        }
+        let _ = keeper.tick(dev, now)?
+        let wait_ms = POLL_MS
+        if keeper.next_in_ms(now) is .Some(next_ms) {
+            wait_ms = std.num.min(wait_ms, std.num.max(next_ms, 1u64))
+        }
+        let r = try { dev.read(wait_ms)? } catch { e => fail .Device { err: e } }
+        if r is .Some(report) && is_key_press(dev.descriptor, report) {
+            return
+        }
+    }
+}
+
+/// Draw a slot number and corner markers on every slot surface, plus knob test colors.
+pub fn draw_slot_surfaces(dev: oc.core.Device) -> u64 needs { oc.core.HidTransport } fails { Error } {
+    let drawn: u64 = 0u64
+    for i in 0u64..dev.descriptor.surfaces.len() {
+        let s = dev.descriptor.surfaces[i]
+        let .Some(slot) = s.slot else { continue }
+        let data = try {
+            oc.core.render_test_surface(s, slot, oc.core.test_color(i))?
+        } catch {
+            e => fail .Device { err: e }
+        }
+        try { dev.send_image(slot, data)? } catch { e => fail .Device { err: e } }
+        drawn += 1u64
+    }
+    let knob_lights = dev.descriptor.settings.knob_lights.to_u64()
+    if knob_lights > 0u64 {
+        let colors: Vec<[u8; 3]> = []
+        for i in 0u64..knob_lights {
+            colors.push(oc.core.test_color(i))
+        }
+        try { dev.send(oc.core.cmd_set_led_colors(colors))? } catch { e => fail .Device { err: e } }
+    }
+    try { dev.commit()? } catch { e => fail .Device { err: e } }
+    drawn
+}
+
+pub fn draw_test_pattern(
+    dev: oc.core.Device,
+    mode: Option<u8>,
+    brightness: u8,
+) -> u64 needs { oc.core.HidTransport, oc.core.SleepClock } fails { Error } {
+    if mode is .Some(m) {
+        try { dev.send(oc.core.cmd_set_mode(m))? } catch { e => fail .Device { err: e } }
+        oc.core.SleepClock.sleep_ms(300u64)
+    }
+    try { dev.start(brightness)? } catch { e => fail .Device { err: e } }
+    draw_slot_surfaces(dev)?
+}
+
+// --- send --------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub enum SendKind {
+    Brightness,
+    KnobColors,
+    KnobBrightness,
+    Sleep,
+    KeepAlive,
+    Start,
+    Commit,
+    Haptic,
+}
+
+pub fn SendKind.parse(name: str) -> SendKind fails { Error } {
+    let low = ascii_lower(name)
+    if low == "brightness" || low == "lig" { .Brightness }
+    else if low == "knob-colors" || low == "knob-colours" || low == "setlb" { .KnobColors }
+    else if low == "knob-brightness" || low == "lblig" { .KnobBrightness }
+    else if low == "sleep" || low == "han" { .Sleep }
+    else if low == "keep-alive" || low == "connect" { .KeepAlive }
+    else if low == "start" || low == "dis" { .Start }
+    else if low == "commit" || low == "stp" { .Commit }
+    else if low == "haptic" || low == "qucmd" { .Haptic }
+    else {
+        fail .Usage {
+            message: "unknown command \"${name}\". The commands are: brightness, knob-colors, knob-brightness, sleep, keep-alive, start, commit, haptic",
+        }
+    }
+}
+
+@derive(Eq, Show)
+pub struct SendStep {
+    pub text: str,
+    pub command: Vec<u8>,
+}
+
+pub fn build_send_steps(kind: SendKind, values: [str], knobs: Option<u64>) -> Vec<SendStep> fails { Error } {
+    match kind {
+        .Brightness | .KnobBrightness => {
+            if values.is_empty() {
+                fail .Usage { message: "give a percent from 0 to 100 (more than one is possible)" }
+            }
+            let out: Vec<SendStep> = []
+            for v in values {
+                let p = parse_percent(v)?
+                if kind == .Brightness {
+                    out.push(SendStep { text: "LIG ${p}%", command: oc.core.cmd_set_brightness(p) })
+                } else {
+                    out.push(SendStep { text: "LBLIG ${p}%", command: oc.core.cmd_set_led_brightness(p) })
+                }
+            }
+            out
+        },
+        .KnobColors => {
+            if knobs is .Some(k) {
+                if k == 0u64 {
+                    fail .Usage { message: "this device has no knob" }
+                }
+                if values.len() != k {
+                    fail .Usage { message: "this device has ${k} knobs: give ${k} colours, one rrggbb for each knob" }
+                }
+            }
+            let colors: Vec<[u8; 3]> = []
+            for v in values {
+                colors.push(parse_hex_color(v)?)
+            }
+            [SendStep { text: "SETLB ${std.text.join(values.to_vec(), " ")}", command: oc.core.cmd_set_led_colors(colors) }]
+        },
+        .Sleep => {
+            if !values.is_empty() { fail .Usage { message: "sleep has no argument" } }
+            [SendStep { text: "HAN (sleep)", command: oc.core.cmd_sleep() }]
+        },
+        .KeepAlive => {
+            if !values.is_empty() { fail .Usage { message: "keep-alive has no argument" } }
+            [SendStep { text: "CONNECT (keep-alive)", command: oc.core.cmd_keep_alive() }]
+        },
+        .Start => {
+            if !values.is_empty() { fail .Usage { message: "start has no argument" } }
+            [SendStep { text: "DIS (start)", command: oc.core.cmd_init() }]
+        },
+        .Commit => {
+            if !values.is_empty() { fail .Usage { message: "commit has no argument" } }
+            [SendStep { text: "STP (commit)", command: oc.core.cmd_commit() }]
+        },
+        .Haptic => {
+            if values.len() != 1u64 {
+                fail .Usage { message: "haptic needs \"on\" or \"off\"" }
+            }
+            let low = ascii_lower(values[0])
+            if low == "on" {
+                [SendStep { text: "QUCMD haptic on", command: oc.core.cmd_set_vibration(true) }]
+            } else if low == "off" {
+                [SendStep { text: "QUCMD haptic off", command: oc.core.cmd_set_vibration(false) }]
+            } else {
+                fail .Usage { message: "haptic needs \"on\" or \"off\"" }
+            }
+        },
+    }
+}
+
+pub fn format_hex_spaced(bytes: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(bytes.len() * 3u64)
+    for i in 0u64..bytes.len() {
+        if i > 0u64 { b.push_byte(32u8) }
+        b.push_str(format_hex_upper2(bytes[i]))
+    }
+    b.to_str() ?? ""
+}
+
+pub fn shown_command_bytes(command: [u8]) -> str {
+    let padded = oc.core.pad_report(command, 15u64)
+    format_hex_spaced(padded[0u64..16u64])
+}
+
+pub fn run_send_steps(
+    dev: oc.core.Device,
+    steps: [SendStep],
+    wait_key: bool,
+    each_ms: u64,
+    mut keeper: Keeper,
+) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Stdio } fails { Error } {
+    for i in 0u64..steps.len() {
+        let step = steps[i]
+        if wait_key {
+            println("  Press a key on the device to send ${step.text}.")
+            wait_for_key(dev, mut keeper, WAIT_KEY_LIMIT_NS)?
+        } else if i > 0u64 {
+            let _ = idle_wait(dev, mut keeper, each_ms)?
+        }
+        try { dev.send(step.command)? } catch { e => fail .Device { err: e } }
+        println("  sent ${step.text}: ${shown_command_bytes(step.command)}")
+    }
+}
+
+// --- bars, wide, repaint -----------------------------------------------------
+
+pub fn bar_edge_images(d: oc.core.Descriptor) -> Vec<(u8, Vec<u8>)> fails { Error } {
+    let out: Vec<(u8, Vec<u8>)> = []
+    for s in d.slot_surfaces() {
+        if s.kind() != .BarPanel { continue }
+        let .Some(slot) = s.slot else { continue }
+        let img = oc.core.bar_edge_pattern(s.width, s.height, slot)
+        let data = try {
+            oc.core.encode_for(s, img, oc.core.jpeg_quality_for(s))?
+        } catch {
+            e => fail .Device { err: e }
+        }
+        out.push((slot, move data))
+    }
+    out
+}
+
+pub fn reports_per_repaint(lens: [u64], packet_size: u64) -> u64 {
+    let total: u64 = 1u64 // trailing commit
+    for n in lens {
+        let parts = if n == 0u64 { 0u64 } else { (n + packet_size - 1u64) / packet_size }
+        total += 1u64 + parts
+    }
+    total
+}
+
+priv fn key_word(idx: u64) -> str {
+    let words = ["PLAY", "MUTE", "MIC", "CAM", "NEXT", "BACK", "SCENE", "LIGHT", "VOLUME", "MORE"]
+    words[idx % words.len()].clone()
+}
+
+priv fn bar_word(idx: u64) -> str {
+    let words = ["VOLUME", "BRIGHT", "TEMP", "MIXER"]
+    words[idx % words.len()].clone()
+}
+
+pub fn word_for_surface(s: oc.core.Surface, variant: u8) -> str {
+    let idx = (s.id.number.to_u64() - 1u64) + variant.to_u64()
+    match s.kind() {
+        .KeyFace => key_word(idx),
+        .BarPanel => bar_word(idx),
+        .Background => "ICON",
+    }
+}
+
+pub fn build_repaint_sets(
+    d: oc.core.Descriptor,
+    only: Option<u8>,
+    format: Option<oc.core.ImageFormat>,
+    quality: u8,
+) -> (Vec<(u8, Vec<u8>)>, Vec<(u8, Vec<u8>)>) fails { Error } {
+    let targets: Vec<oc.core.Surface> = match only {
+        .Some(slot) => {
+            let .Some(s) = d.surface_at_slot(slot) else {
+                fail .Usage { message: "slot ${slot} does not exist on this device" }
+            }
+            [s]
+        },
+        .None => d.slot_surfaces(),
+    }
+    let set_a: Vec<(u8, Vec<u8>)> = []
+    let set_b: Vec<(u8, Vec<u8>)> = []
+    for s in targets {
+        let .Some(slot) = s.slot else { continue }
+        let fmt = format ?? s.format
+        let img_a = oc.core.icon_image(s.width, s.height, slot, word_for_surface(s, 0u8), 0u8)
+        let data_a = try { oc.core.encode_as(s, img_a, fmt, quality)? } catch { e => fail .Device { err: e } }
+        set_a.push((slot, move data_a))
+        let img_b = oc.core.icon_image(s.width, s.height, slot, word_for_surface(s, 1u8), 1u8)
+        let data_b = try { oc.core.encode_as(s, img_b, fmt, quality)? } catch { e => fail .Device { err: e } }
+        set_b.push((slot, move data_b))
+    }
+    (move set_a, move set_b)
+}
+
+pub fn draw_image_batch(dev: oc.core.Device, images: [(u8, Vec<u8>)]) needs { oc.core.HidTransport } fails { Error } {
+    for pair in images {
+        try { dev.send_image(pair.0, pair.1)? } catch { e => fail .Device { err: e } }
+    }
+    try { dev.commit()? } catch { e => fail .Device { err: e } }
+}

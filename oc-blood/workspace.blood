@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/core", "pkg/hid"]
+    members: ["pkg/core", "pkg/hid", "pkg/probe"]
     toolchain: "0.0.25"
 }

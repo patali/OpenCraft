@@ -1,0 +1,129 @@
+namespace oc.probe
+
+priv fn drop_hid(move m: std.sync.Mutex<oc.core.FakeHidState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn drop_clk(move m: std.sync.Mutex<oc.core.FakeClockState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn fake_found() -> oc.core.Found {
+    oc.core.Found {
+        vid: 0x5548u16,
+        pid: 0x1023u16,
+        product: "VSD StreamDock N4 Pro",
+        serial: .None,
+        usage_page: 0xFFA0u16,
+        interface: 0,
+        path: "fake:n4pro",
+    }
+}
+
+test "args hex color size format and percent parsing" {
+    let args = Args.parse(
+        ["--brightness", "75", "--no-init", "12", "ff00aa"],
+        ["--brightness", "--hold"],
+        ["--no-init"],
+    )?
+    assert args.has("--no-init")
+    assert args.number("--brightness", 0u64, 100u64)? == .Some(75u64)
+    assert args.positional.len() == 2u64
+    assert args.positional[0] == "12"
+
+    assert parse_hex_color("ff00aa")? == [255u8, 0u8, 170u8]
+    assert parse_hex_color("#0A1b2C")? == [10u8, 27u8, 44u8]
+    let bad_c = try { parse_hex_color("12345")? }
+    assert bad_c is .Err(.Usage { .. })
+
+    assert parse_size("352x112")? == (352u16, 112u16)
+    assert parse_size("800X480")? == (800u16, 480u16)
+    let bad_s = try { parse_size("0x100")? }
+    assert bad_s is .Err(.Usage { .. })
+
+    assert parse_format("png")? == .Png
+    assert parse_format("JPG")? == .Jpeg
+    assert parse_percent("100")? == 100u8
+    let bad_p = try { parse_percent("101")? }
+    assert bad_p is .Err(.Usage { .. })
+}
+
+test "send command parsing and step generation" {
+    assert SendKind.parse("lig")? == .Brightness
+    assert SendKind.parse("knob-colours")? == .KnobColors
+    assert SendKind.parse("qucmd")? == .Haptic
+
+    let b = build_send_steps(.Brightness, ["20", "80"], .Some(4u64))?
+    assert b.len() == 2u64
+    assert b[0].command == oc.core.cmd_set_brightness(20u8)
+    assert b[1].command == oc.core.cmd_set_brightness(80u8)
+
+    let h = build_send_steps(.Haptic, ["off"], .Some(4u64))?
+    assert h.len() == 1u64
+    assert h[0].command == oc.core.cmd_set_vibration(false)
+
+    let bad_k = try { build_send_steps(.KnobColors, ["ff0000"], .Some(4u64))? }
+    assert bad_k is .Err(.Usage { .. })
+
+    let ok_k = build_send_steps(.KnobColors, ["ff0000", "00ff00", "0000ff", "ffffff"], .Some(4u64))?
+    assert ok_k.len() == 1u64
+}
+
+test "record steps match all 36 n4 pro fixture steps" {
+    let .Some(desc) = oc.core.find_descriptor(0x5548u16, 0x1023u16) else { assert false; return }
+    let steps = record_steps(desc)
+    assert steps.len() == 36u64
+    assert steps[0].name == "key-row1-col1"
+    assert steps[9].name == "key-row2-col5"
+    assert steps[10].name == "keys-two"
+    assert steps[11].name == "key-hold"
+    assert steps[12].name == "knob-1-left"
+    assert steps[24].name == "knob-1-fast"
+    assert steps[25].name == "bar-tap-1"
+    assert steps[28].name == "bar-tap-4"
+    assert steps[29].name == "bar-slide-left-to-right"
+    assert steps[34].name == "swipe-left-20"
+    assert steps[34].end == .KnobPush
+    assert steps[35].name == "swipe-right-20"
+    assert steps[35].end == .KnobPush
+    assert record_introduction(steps) == "Do not use the keyboard. Each dot is one report from the device."
+}
+
+test "descriptor description and fake transport probe commands" {
+    let h = oc.core.FakeHidState.new()
+    h.devices.push(fake_found())
+    let hid_st = std.sync.Mutex.new(move h)
+    defer drop_hid(move hid_st)
+    let clk_st = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk(move clk_st)
+
+    provide { oc.core.HidTransport.Fake(hid_st), oc.core.SleepClock.Fake(clk_st) } {
+        let dev = oc.core.Device.open(fake_found())?
+        defer dev.close()
+        let text = describe_descriptor(dev.descriptor)
+        assert text.contains("surfaces: 15")
+        assert text.contains("controls: 19")
+        assert text.contains("slot 11")
+
+        let ev = oc.core.InputEvent { control: oc.core.ControlId.new(.Key, 1u8), gesture: .Press }
+        assert describe_event(dev.descriptor, ev) == "key 1 [slot 11]: press"
+
+        // Exercise draw_test_pattern, bar_edge_images, and build_repaint_sets against fake.
+        let drawn = draw_test_pattern(dev, .None, 80u8)?
+        assert drawn == 14u64
+        let bar_imgs = bar_edge_images(dev.descriptor)?
+        assert bar_imgs.len() == 4u64
+        let sets = build_repaint_sets(dev.descriptor, .Some(11u8), .Some(.Png), 90u8)?
+        assert sets.0.len() == 1u64
+        assert sets.1.len() == 1u64
+        draw_image_batch(dev, sets.0)?
+        let total_writes = hid_st.with { s => s.writes.len() }
+        assert total_writes > 20u64
+
+        // Test Keeper tick logic.
+        let keeper = Keeper.new(.Some(10u64))
+        assert !keeper.is_due(0u64)
+        assert keeper.is_due(10_000_000_000u64)
+        assert keeper.tick(dev, 10_000_000_000u64)?
+    }
+}

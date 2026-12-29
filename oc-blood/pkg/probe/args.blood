@@ -1,0 +1,260 @@
+namespace oc.probe
+
+/// Errors returned by probe CLI parsing and operations.
+@derive(Eq, Show)
+pub enum Error {
+    Usage { message: str },
+    Device { err: oc.core.DeviceError },
+    Io { message: str },
+}
+
+pub fn Error.describe(e: Error) -> str {
+    match e {
+        .Usage { message } => message.clone(),
+        .Device { err } => err.describe(),
+        .Io { message } => message.clone(),
+    }
+}
+
+/// Checked command-line arguments: positionals, value options, and boolean flags.
+pub struct Args {
+    pub positional: Vec<str>,
+    pub values: Map<str, str>,
+    pub flags: Set<str>,
+}
+
+priv fn list_has(items: [str], target: str) -> bool {
+    for s in items {
+        if s == target { return true }
+    }
+    false
+}
+
+/// Parse `args` strictly against allowed value options and boolean flags.
+pub fn Args.parse(args: [str], value_opts: [str], flag_opts: [str]) -> Args fails { Error } {
+    let out = Args {
+        positional: [],
+        values: Map.new(),
+        flags: Set.new(),
+    }
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if !arg.starts_with("--") {
+            out.positional.push(arg.clone())
+            i += 1u64
+        } else if list_has(flag_opts, arg) {
+            let _ = out.flags.insert(arg.clone())
+            i += 1u64
+        } else if list_has(value_opts, arg) {
+            if i + 1u64 >= args.len() || args[i + 1u64].starts_with("--") {
+                fail .Usage { message: "${arg} needs a value" }
+            }
+            out.values.insert(arg.clone(), args[i + 1u64].clone())
+            i += 2u64
+        } else {
+            fail .Usage { message: "unknown option: ${arg}" }
+        }
+    }
+    out
+}
+
+pub fn Args.has(a: Args, name: str) -> bool {
+    a.flags.contains(name)
+}
+
+pub fn Args.text(a: Args, name: str) -> Option<str> {
+    a.values.get_cloned(name)
+}
+
+pub fn Args.number(a: Args, name: str, min: u64, max: u64) -> Option<u64> fails { Error } {
+    let .Some(s) = a.text(name) else { return .None }
+    let n = try {
+        std.num.parse_u64(s)?
+    } catch {
+        std.Malformed { .. } | std.Overflow =>
+            fail .Usage { message: "${name} needs a whole number from ${min} to ${max}, not \"${s}\"" }
+    }
+    if n < min || n > max {
+        fail .Usage { message: "${name} needs a whole number from ${min} to ${max}, not \"${s}\"" }
+    }
+    .Some(n)
+}
+
+pub fn flag_str(args: [str], name: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i + 1u64 < args.len() {
+        if args[i] == name {
+            return .Some(args[i + 1u64].clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn flag_u64(args: [str], name: str) -> Option<u64> {
+    let .Some(s) = flag_str(args, name) else { return .None }
+    try {
+        .Some(std.num.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow => .None
+    }
+}
+
+pub fn has_flag(args: [str], name: str) -> bool {
+    list_has(args, name)
+}
+
+pub fn parse_hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { .Some(b - 48u8) }
+    else if b >= 65u8 && b <= 70u8 { .Some(b - 55u8) }
+    else if b >= 97u8 && b <= 102u8 { .Some(b - 87u8) }
+    else { .None }
+}
+
+/// Parse `rrggbb` or `#rrggbb` into `[r, g, b]`.
+pub fn parse_hex_color(text: str) -> [u8; 3] fails { Error } {
+    let s = if text.starts_with("#") { text[1u64..text.len()].clone() } else { text.clone() }
+    if s.len() != 6u64 {
+        fail .Usage { message: "colour must be 6 hex digits (rrggbb), not \"${text}\"" }
+    }
+    let out: [u8; 3] = [0u8, 0u8, 0u8]
+    for i in 0u64..3u64 {
+        let .Some(hi) = parse_hex_nibble(s.byte(i * 2u64)) else {
+            fail .Usage { message: "colour must be 6 hex digits (rrggbb), not \"${text}\"" }
+        }
+        let .Some(lo) = parse_hex_nibble(s.byte(i * 2u64 + 1u64)) else {
+            fail .Usage { message: "colour must be 6 hex digits (rrggbb), not \"${text}\"" }
+        }
+        out[i] = (hi << 4u8) | lo
+    }
+    out
+}
+
+/// Parse `352x112` or `352X112` into `(width, height)`. Both 1..=65535.
+pub fn parse_size(text: str) -> (u16, u16) fails { Error } {
+    let pos = try {
+        text.find("x")?
+    } catch {
+        std.NotFound => try {
+            text.find("X")?
+        } catch {
+            std.NotFound => fail .Usage { message: "a size looks like 352x112, not \"${text}\"" }
+        }
+    }
+    let ws = text[0u64..pos]
+    let hs = text[pos + 1u64..text.len()]
+    let w = try { std.num.parse_u64(ws)? } catch { std.Malformed { .. } | std.Overflow => fail .Usage { message: "a size looks like 352x112, not \"${text}\"" } }
+    let h = try { std.num.parse_u64(hs)? } catch { std.Malformed { .. } | std.Overflow => fail .Usage { message: "a size looks like 352x112, not \"${text}\"" } }
+    if w == 0u64 || w > 65535u64 || h == 0u64 || h > 65535u64 {
+        fail .Usage { message: "a size looks like 352x112, not \"${text}\"" }
+    }
+    (w.to_u16(), h.to_u16())
+}
+
+pub fn parse_format(text: str) -> oc.core.ImageFormat fails { Error } {
+    if text == "png" || text == "PNG" {
+        .Png
+    } else if text == "jpeg" || text == "JPEG" || text == "jpg" || text == "JPG" {
+        .Jpeg
+    } else {
+        fail .Usage { message: "--format is png or jpeg, not \"${text}\"" }
+    }
+}
+
+pub fn parse_percent(text: str) -> u8 fails { Error } {
+    let n = try { std.num.parse_u64(text)? } catch { std.Malformed { .. } | std.Overflow => fail .Usage { message: "a percent is a whole number from 0 to 100, not \"${text}\"" } }
+    if n > 100u64 {
+        fail .Usage { message: "a percent is a whole number from 0 to 100, not \"${text}\"" }
+    }
+    n.to_u8()
+}
+
+pub fn parse_slot(text: str) -> u8 fails { Error } {
+    let n = try { std.num.parse_u64(text)? } catch { std.Malformed { .. } | std.Overflow => fail .Usage { message: "slot must be 0 to 255, not \"${text}\"" } }
+    if n > 255u64 {
+        fail .Usage { message: "slot must be 0 to 255, not \"${text}\"" }
+    }
+    n.to_u8()
+}
+
+pub fn ascii_lower(text: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0u64..text.len() {
+        let ch = text.byte(i)
+        if ch >= 65u8 && ch <= 90u8 {
+            b.push_byte(ch + 32u8)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.to_str() ?? text.clone()
+}
+
+pub fn format_hex_upper4(val: u16) -> str {
+    let digits = "0123456789ABCDEF"
+    let b = std.bytes.Bytes.with_capacity(4u64)
+    b.push_byte(digits.byte(((val >> 12u16) & 0xFu16).to_u64()))
+    b.push_byte(digits.byte(((val >> 8u16) & 0xFu16).to_u64()))
+    b.push_byte(digits.byte(((val >> 4u16) & 0xFu16).to_u64()))
+    b.push_byte(digits.byte((val & 0xFu16).to_u64()))
+    b.to_str() ?? "0000"
+}
+
+pub fn format_hex_upper2(val: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    let b = std.bytes.Bytes.with_capacity(2u64)
+    b.push_byte(digits.byte((val >> 4u8).to_u64()))
+    b.push_byte(digits.byte((val & 0xFu8).to_u64()))
+    b.to_str() ?? "00"
+}
+
+pub fn pad_right(text: str, width: u64) -> str {
+    if text.len() >= width {
+        return text.clone()
+    }
+    let b = std.bytes.Bytes.with_capacity(width)
+    b.push_str(text)
+    let pad = width - text.len()
+    for _ in 0u64..pad {
+        b.push_byte(32u8)
+    }
+    b.to_str() ?? text.clone()
+}
+
+pub fn pad_left(text: str, width: u64) -> str {
+    if text.len() >= width {
+        return text.clone()
+    }
+    let b = std.bytes.Bytes.with_capacity(width)
+    let pad = width - text.len()
+    for _ in 0u64..pad {
+        b.push_byte(32u8)
+    }
+    b.push_str(text)
+    b.to_str() ?? text.clone()
+}
+
+pub fn format_two_digits(n: u64) -> str {
+    if n < 10u64 { "0${n}" } else { "$n" }
+}
+
+pub fn truncate_text(text: str, max_len: u64) -> str {
+    if text.len() <= max_len {
+        return text.clone()
+    }
+    let cut = text.floor_char_boundary(max_len)
+    text[0u64..cut].clone()
+}
+
+pub fn println(text: str) needs { std.sys.Stdio } {
+    let w = try { std.sys.Stdio.write_out(std.bytes.of_str("${text}\n"))? }
+    match move w {
+        .Ok(()) => {},
+        .Err(std.sys.IoError { .. }) => {},
+    }
+}
+
+pub fn eprintln(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "oc.probe"
+    entry: "oc.probe.main"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [
+        Dep { name: "oc.core" }
+        Dep { name: "oc.hid", allow_ffi: true }
+    ]
+}

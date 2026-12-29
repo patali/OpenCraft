@@ -1,0 +1,317 @@
+namespace oc.probe
+
+/// How a descriptor-driven recording step terminates.
+@derive(Copy, Eq, Show)
+pub enum StepEnd {
+    Quiet { ms: u64 },
+    KnobPush,
+    Enter,
+}
+
+/// One step in `opencraft-probe record`.
+@derive(Eq, Show)
+pub struct RecordStep {
+    pub name: str,
+    pub prompt: str,
+    pub end: StepEnd,
+}
+
+priv fn ordinal(place: u64) -> str {
+    let rem100 = place % 100u64
+    let suffix = if rem100 >= 11u64 && rem100 <= 13u64 {
+        "th"
+    } else {
+        match place % 10u64 {
+            1u64 => "st",
+            2u64 => "nd",
+            3u64 => "rd",
+            _ => "th",
+        }
+    }
+    "${place}${suffix}"
+}
+
+priv fn row_name(row: u8) -> str {
+    match row {
+        1u8 => "top row",
+        2u8 => "second row",
+        3u8 => "third row",
+        4u8 => "fourth row",
+        5u8 => "fifth row",
+        _ => "row ${row}",
+    }
+}
+
+priv fn single_row(controls: [oc.core.Control]) -> bool {
+    if controls.is_empty() { return true }
+    let r = controls[0].position.row
+    for c in controls {
+        if c.position.row != r { return false }
+    }
+    true
+}
+
+priv fn place_in_row(controls: [oc.core.Control], target: oc.core.Control) -> u64 {
+    let count: u64 = 0u64
+    for c in controls {
+        if c.position.row == target.position.row && c.position.column <= target.position.column {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn controls_sorted(d: oc.core.Descriptor, kind: oc.core.ControlKind) -> Vec<oc.core.Control> {
+    let list = d.controls_of(kind)
+    list.sort_by { (a: oc.core.Control, b: oc.core.Control) -> std.Ordering =>
+        if a.position.row != b.position.row {
+            a.position.row.cmp(b.position.row)
+        } else if a.position.column != b.position.column {
+            a.position.column.cmp(b.position.column)
+        } else {
+            a.number.cmp(b.number)
+        }
+    }
+    list
+}
+
+priv fn knob_place(knobs: [oc.core.Control], knob: oc.core.Control) -> str {
+    let ord = ordinal(place_in_row(knobs, knob))
+    if single_row(knobs) {
+        "${ord} from the left"
+    } else {
+        "${row_name(knob.position.row)}, ${ord} from the left"
+    }
+}
+
+priv fn count_in_row(controls: [oc.core.Control], row: u8) -> u64 {
+    let n: u64 = 0u64
+    for c in controls {
+        if c.position.row == row { n += 1u64 }
+    }
+    n
+}
+
+priv fn two_keys(keys: [oc.core.Control]) -> Option<(oc.core.Control, oc.core.Control)> {
+    let target_row: Option<u8> = if count_in_row(keys, 2u8) >= 2u64 {
+        .Some(2u8)
+    } else {
+        let best: Option<u8> = .None
+        for k in keys {
+            if count_in_row(keys, k.position.row) >= 2u64 {
+                match best {
+                    .None => best = .Some(k.position.row),
+                    .Some(cur) if k.position.row < cur => best = .Some(k.position.row),
+                    _ => {},
+                }
+            }
+        }
+        best
+    }
+    let .Some(row) = target_row else { return .None }
+    let first: Option<oc.core.Control> = .None
+    for k in keys {
+        if k.position.row == row {
+            match first {
+                .None => first = .Some(k),
+                .Some(a) => return .Some((a, k)),
+            }
+        }
+    }
+    .None
+}
+
+priv fn hold_key(keys: [oc.core.Control]) -> Option<oc.core.Control> {
+    for k in keys {
+        if k.position.row == 2u8 {
+            return .Some(k)
+        }
+    }
+    if keys.is_empty() { .None } else { .Some(keys[0]) }
+}
+
+/// Generate the exact ordered recording steps for `descriptor`.
+/// Matches all 36 N4 Pro input recording fixture files.
+pub fn record_steps(d: oc.core.Descriptor) -> Vec<RecordStep> {
+    let out: Vec<RecordStep> = []
+    let keys = controls_sorted(d, .Key)
+    for key in keys {
+        let ord = ordinal(place_in_row(keys, key))
+        out.push(RecordStep {
+            name: "key-row${key.position.row}-col${key.position.column}",
+            prompt: "Key, ${row_name(key.position.row)}, ${ord} from the left: press it 1 time",
+            end: .Quiet { ms: 1000u64 },
+        })
+    }
+    if two_keys(keys) is .Some(pair) {
+        let l = pair.0
+        let r = pair.1
+        out.push(RecordStep {
+            name: "keys-two",
+            prompt: "Keys, ${row_name(l.position.row)}, ${ordinal(place_in_row(keys, l))} and ${ordinal(place_in_row(keys, r))} from the left: press them together 1 time",
+            end: .Quiet { ms: 1500u64 },
+        })
+    }
+    if hold_key(keys) is .Some(hk) {
+        out.push(RecordStep {
+            name: "key-hold",
+            prompt: "Key, ${row_name(hk.position.row)}, ${ordinal(place_in_row(keys, hk))} from the left: hold it for 3 seconds",
+            end: .Quiet { ms: 4500u64 },
+        })
+    }
+
+    let knobs = controls_sorted(d, .Knob)
+    if !knobs.is_empty() {
+        for knob in knobs {
+            let place = knob_place(knobs, knob)
+            let n = knob.number
+            out.push(RecordStep {
+                name: "knob-${n}-left",
+                prompt: "Knob, ${place}: turn it LEFT 5 clicks",
+                end: .Quiet { ms: 2000u64 },
+            })
+            out.push(RecordStep {
+                name: "knob-${n}-right",
+                prompt: "Knob, ${place}: turn it RIGHT 5 clicks",
+                end: .Quiet { ms: 2000u64 },
+            })
+            out.push(RecordStep {
+                name: "knob-${n}-push",
+                prompt: "Knob, ${place}: push it 1 time",
+                end: .Quiet { ms: 1500u64 },
+            })
+        }
+        let first = knobs[0]
+        out.push(RecordStep {
+            name: "knob-${first.number}-fast",
+            prompt: "Knob, ${knob_place(knobs, first)}: turn it as fast as you can for 5 seconds",
+            end: .Quiet { ms: 1500u64 },
+        })
+    }
+
+    let panels = controls_sorted(d, .BarPanel)
+    if !panels.is_empty() {
+        let one_row = single_row(panels)
+        let word = if panels.len() == 4u64 && one_row { "quarter" } else { "part" }
+        for panel in panels {
+            let ord = ordinal(place_in_row(panels, panel))
+            let place = if one_row {
+                "${ord} ${word} from the left"
+            } else {
+                "${row_name(panel.position.row)}, ${ord} ${word} from the left"
+            }
+            out.push(RecordStep {
+                name: "bar-tap-${panel.number}",
+                prompt: "Touch bar, ${place}: tap it 1 time",
+                end: .Quiet { ms: 1500u64 },
+            })
+        }
+    }
+
+    if !d.controls_of(.TouchBar).is_empty() {
+        let has_knobs = !knobs.is_empty()
+        let ending = if has_knobs { "Then push a knob." } else { "Then push Enter." }
+        let end_kind: StepEnd = if has_knobs { .KnobPush } else { .Enter }
+        out.push(RecordStep {
+            name: "bar-slide-left-to-right",
+            prompt: "Touch bar: move 1 finger slowly from the left end to the right end",
+            end: .Quiet { ms: 2000u64 },
+        })
+        out.push(RecordStep {
+            name: "bar-slide-top-to-bottom",
+            prompt: "Touch bar: move 1 finger slowly from the top edge to the bottom edge",
+            end: .Quiet { ms: 2000u64 },
+        })
+        out.push(RecordStep {
+            name: "bar-hold",
+            prompt: "Touch bar, left end: hold 1 finger on it for 2 seconds",
+            end: .Quiet { ms: 3500u64 },
+        })
+        out.push(RecordStep {
+            name: "swipe-left-1",
+            prompt: "Touch bar: swipe LEFT 1 time",
+            end: .Quiet { ms: 2000u64 },
+        })
+        out.push(RecordStep {
+            name: "swipe-right-1",
+            prompt: "Touch bar: swipe RIGHT 1 time",
+            end: .Quiet { ms: 2000u64 },
+        })
+        out.push(RecordStep {
+            name: "swipe-left-20",
+            prompt: "Touch bar: swipe LEFT 20 times. ${ending}",
+            end: end_kind,
+        })
+        out.push(RecordStep {
+            name: "swipe-right-20",
+            prompt: "Touch bar: swipe RIGHT 20 times. ${ending}",
+            end: end_kind,
+        })
+    }
+    out
+}
+
+pub fn record_introduction(steps: [RecordStep]) -> str {
+    for st in steps {
+        if st.end == .Enter {
+            return "Use the keyboard only when a line says to push Enter. Each dot is one report from the device."
+        }
+    }
+    "Do not use the keyboard. Each dot is one report from the device."
+}
+
+pub fn run_record_step(
+    dev: oc.core.Device,
+    mut keeper: Keeper,
+    end: StepEnd,
+) -> Vec<(u64, Vec<u8>)> needs { oc.core.HidTransport, oc.core.SleepClock } fails { Error } {
+    let first_limit_ns: u64 = 20_000_000_000u64
+    let step_limit_ns: u64 = 120_000_000_000u64
+    let reports: Vec<(u64, Vec<u8>)> = []
+    let start = oc.core.SleepClock.now_ns()
+    let first: Option<u64> = .None
+    let last = start
+    loop {
+        let now = oc.core.SleepClock.now_ns()
+        let _ = keeper.tick(dev, now)?
+        let r = try { dev.read(50u64)? } catch { e => fail .Device { err: e } }
+        let after = oc.core.SleepClock.now_ns()
+        if r is .Some(bytes) {
+            let decoded = oc.core.decode(dev.descriptor, bytes)
+            if decoded == .Ack {
+                continue
+            }
+            if end == .KnobPush && decoded is .Input(ev) && ev.gesture == .Push {
+                return reports
+            }
+            let t0 = match first {
+                .Some(t) => t,
+                .None => {
+                    first = .Some(after)
+                    after
+                },
+            }
+            last = after
+            reports.push(((after - t0) / 1_000_000u64, move bytes))
+            continue
+        }
+        if after - start >= step_limit_ns {
+            return reports
+        }
+        match end {
+            .Quiet { ms } => {
+                let waited = if first.is_some() { after - last } else { after - start }
+                let limit = if first.is_some() { ms * 1_000_000u64 } else { first_limit_ns }
+                if waited >= limit {
+                    return reports
+                }
+            },
+            .Enter | .KnobPush => {
+                // Without async stdin reader, end after step_limit or knob push.
+                if after - start >= step_limit_ns {
+                    return reports
+                }
+            },
+        }
+    }
+}
