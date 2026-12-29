@@ -1,0 +1,89 @@
+namespace oc.engine
+
+priv fn count_non_black(img: image.Image) -> u64 {
+    let n: u64 = 0u64
+    let total = img.w.to_u64() * img.h.to_u64()
+    for i in 0u64..total {
+        let off = i * 4u64
+        if img.pixels[off] > 0u8 || img.pixels[off + 1u64] > 0u8 || img.pixels[off + 2u64] > 0u8 {
+            n += 1u64
+        }
+    }
+    n
+}
+
+test "lucide.tsv parses all icons and fuzzy search ranks accurately" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read_text("assets/lucide.tsv")?
+        let set = IconSet.parse(data)
+        assert set.icons.len() >= 1800u64
+        assert set.categories.len() >= 40u64
+        assert set.get("volume-2").is_some()
+        assert set.get("no-such-icon").is_none()
+
+        let vol = set.search("volume", 10u64)
+        assert !vol.is_empty()
+        assert set.icons[vol[0]].name.contains("volume")
+
+        let mail = set.search("mail", 10u64)
+        assert !mail.is_empty()
+        assert set.icons[mail[0]].name == "mail"
+
+        let .Some(sq) = set.get("square") else { fail Error.NotFound { message: "square" } }
+        let .Some(rendered) = draw_icon_rgba(sq, 72u32, Color.rgb(220u8, 20u8, 20u8)) else {
+            fail Error.Image { message: "svg render failed" }
+        }
+        assert rendered.w == 72u32
+        assert rendered.h == 72u32
+        assert count_non_black(rendered) > 100u64
+    }
+}
+
+test "surface_image renders fill, icon, label, level bar, on frame, and crop" {
+    provide { TextRenderer.Bitmap } {
+        let data = provide { std.sys.Host } { std.sys.Fs.read_text("assets/lucide.tsv")? }
+        let set = IconSet.parse(data)
+        let sz = Size { width: 112u32, height: 112u32 }
+
+        // WCAG contrast helper.
+        assert text_color(Color.black()) == Color.white()
+        assert text_color(Color.white()) == Color.black()
+        assert icon_side(112u32, 112u32) == 72u32
+
+        // Solid + icon + label.
+        let content = SurfaceContent.empty()
+        content.base.color = .Some(Color.rgb(20u8, 40u8, 80u8))
+        content.base.icon = .Some(SurfaceIcon { name: "play", color: .None })
+        content.base.label = .Some("PLAY")
+        let img = surface_image(sz, content, LabelStyle.empty(), .None, set)
+        assert img.w == 112u32 && img.h == 112u32
+
+        // Feedback with On state draws white frame around dark fill.
+        let fb = Feedback {
+            label: .None,
+            level: .Some(50u8),
+            state: .Some(.On),
+            other_label: .None,
+            other_level: .None,
+            other_state: .None,
+            step: .None,
+        }
+        let on_img = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, set, .Some(fb), .None)
+        assert oc.core.get_rgb(on_img, 0u32, 0u32) == [255u8, 255u8, 255u8]
+        assert oc.core.get_rgb(on_img, 111u32, 111u32) == [255u8, 255u8, 255u8]
+
+        // Image scaling & overflow math.
+        let scaled = image_scaled_size(Size { width: 200u32, height: 100u32 }, Size { width: 100u32, height: 100u32 }, 200u16)
+        assert scaled.width == 200u32 && scaled.height == 100u32
+        let over = image_overflow(Size { width: 200u32, height: 100u32 }, Size { width: 100u32, height: 100u32 }, 200u16)
+        assert over.width == 100u32 && over.height == 0u32
+
+        // Background render fill vs fit.
+        let pic = oc.core.solid_image(200u32, 100u32, [200u8, 0u8, 0u8])
+        let bg_fill = render_background_image(Size { width: 100u32, height: 100u32 }, .Image { image: "x", fit: .Fill }, .Some(pic))
+        assert oc.core.get_rgb(bg_fill, 0u32, 0u32) == [200u8, 0u8, 0u8]
+        let bg_fit = render_background_image(Size { width: 100u32, height: 100u32 }, .Image { image: "x", fit: .Fit }, .Some(pic))
+        assert oc.core.get_rgb(bg_fit, 50u32, 0u32) == [0u8, 0u8, 0u8]
+        assert oc.core.get_rgb(bg_fit, 50u32, 50u32) == [200u8, 0u8, 0u8]
+    }
+}

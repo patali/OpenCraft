@@ -1,0 +1,108 @@
+namespace oc.text
+
+pub extern service Native {
+    fn font_families(mut buf: [u8]) -> i64 = "oc_text_font_families"
+    fn band_height(
+        text: [u8],
+        family: [u8],
+        size: u8,
+        bold: i32,
+        italic: i32,
+        underline: i32,
+        width: u32,
+        surface_height: u32,
+    ) -> u32 = "oc_text_band_height"
+    fn draw_label(
+        text: [u8],
+        family: [u8],
+        size: u8,
+        bold: i32,
+        italic: i32,
+        underline: i32,
+        r: u8,
+        g: u8,
+        b: u8,
+        align: i32,
+        width: u32,
+        height: u32,
+        mut out_rgba: [u8],
+    ) -> i32 = "oc_text_draw_label"
+}
+
+priv fn align_code(align: oc.engine.Align) -> i32 {
+    match align {
+        .Top => 0,
+        .Middle => 1,
+        .Bottom => 2,
+    }
+}
+
+/// Live macOS CoreText renderer implementing `oc.engine.TextRenderer`.
+pub layer TextRenderer.CoreText: oc.engine.TextRenderer needs { Native } {
+    fn font_families() -> Vec<oc.engine.FontFamily> {
+        let buf: Vec<u8> = Vec.filled(65536u64, 0u8)
+        let n = Native.font_families(mut buf.view_of_mut())
+        if n <= 0 { return [] }
+        let text = std.text.from_utf8_lossy(buf[0u64..n.to_u64()])
+        let out: Vec<oc.engine.FontFamily> = []
+        for line in text.lines() {
+            if line.is_empty() { continue }
+            let parts = line.split("\t")
+            if parts.len() >= 2u64 {
+                out.push(oc.engine.FontFamily {
+                    name: parts[0].clone(),
+                    display: parts[1].clone(),
+                })
+            }
+        }
+        out
+    }
+
+    fn band_height(text: str, font: oc.engine.LabelFont, width: u32, surface_height: u32) -> u32 {
+        let trimmed = text.trim()
+        if trimmed.is_empty() || width == 0u32 || surface_height == 0u32 { return 0u32 }
+        let fam = font.family ?? ""
+        Native.band_height(
+            std.bytes.of_str(trimmed),
+            std.bytes.of_str(fam),
+            font.size,
+            if font.bold { 1 } else { 0 },
+            if font.italic { 1 } else { 0 },
+            if font.underline { 1 } else { 0 },
+            width,
+            surface_height,
+        )
+    }
+
+    fn draw_label(
+        text: str,
+        font: oc.engine.LabelFont,
+        color: oc.engine.Color,
+        align: oc.engine.Align,
+        width: u32,
+        height: u32,
+    ) -> image.Image {
+        let out: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4u64, 0u8)
+        let trimmed = text.trim()
+        if width == 0u32 || height == 0u32 || trimmed.is_empty() {
+            return image.Image { w: width, h: height, pixels: move out }
+        }
+        let fam = font.family ?? ""
+        let _ = Native.draw_label(
+            std.bytes.of_str(trimmed),
+            std.bytes.of_str(fam),
+            font.size,
+            if font.bold { 1 } else { 0 },
+            if font.italic { 1 } else { 0 },
+            if font.underline { 1 } else { 0 },
+            color.r,
+            color.g,
+            color.b,
+            align_code(align),
+            width,
+            height,
+            mut out.view_of_mut(),
+        )
+        image.Image { w: width, h: height, pixels: move out }
+    }
+}

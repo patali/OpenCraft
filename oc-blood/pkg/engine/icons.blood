@@ -1,0 +1,189 @@
+namespace oc.engine
+
+pub const ICON_SET_NAME: str = "Lucide"
+pub const ICON_SET_VERSION: str = "1.43.0"
+
+/// One icon of the built-in Lucide line icon set.
+@derive(Eq, Show)
+pub struct Icon {
+    pub name: str,
+    pub category: u64,
+    pub tags: str,
+    pub body: str,
+}
+
+/// Tags for search, split on commas.
+pub fn Icon.tag_list(icon: Icon) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in icon.tags.split(",") {
+        if !part.is_empty() {
+            out.push(part.clone())
+        }
+    }
+    out
+}
+
+/// Full 24x24 SVG document with stroke set to `stroke` (e.g. `"currentColor"` or `"#FFFFFF"`).
+pub fn Icon.svg_with(icon: Icon, stroke: str) -> str {
+    let body = icon.body.replace("currentColor", stroke)
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"${stroke}\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">${body}</svg>"
+}
+
+/// SVG document with `currentColor` stroke for UI rendering.
+pub fn Icon.svg(icon: Icon) -> str {
+    icon.svg_with("currentColor")
+}
+
+/// Accessible title formed by replacing hyphens with spaces.
+pub fn Icon.title(icon: Icon) -> str {
+    icon.name.replace("-", " ")
+}
+
+/// A category of icons (e.g. `"multimedia"`, `"Multimedia"`).
+@derive(Eq, Show)
+pub struct IconCategory {
+    pub key: str,
+    pub title: str,
+}
+
+/// The parsed built-in icon set.
+pub struct IconSet {
+    pub categories: Vec<IconCategory>,
+    pub icons: Vec<Icon>,
+}
+
+pub fn IconSet.empty() -> IconSet {
+    IconSet { categories: [], icons: [] }
+}
+
+/// Parse `assets/lucide.tsv` (`category\tkey\ttitle` and `icon\tname\tcategory\ttags\tbody`).
+pub fn IconSet.parse(data: str) -> IconSet {
+    let categories: Vec<IconCategory> = []
+    let icons: Vec<Icon> = []
+    let cat_keys: Vec<str> = []
+
+    for line in data.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let fields = line.split("\t")
+        if fields.len() == 3u64 && fields[0] == "category" {
+            categories.push(IconCategory {
+                key: fields[1].clone(),
+                title: fields[2].clone(),
+            })
+        } else if fields.len() == 5u64 && fields[0] == "icon" {
+            cat_keys.push(fields[2].clone())
+            icons.push(Icon {
+                name: fields[1].clone(),
+                category: 0u64,
+                tags: fields[3].clone(),
+                body: fields[4].clone(),
+            })
+        }
+    }
+
+    categories.sort_by() { a, b => a.title.cmp(b.title) }
+    for i in 0u64..icons.len() {
+        let key = cat_keys[i]
+        let idx: u64 = for c in 0u64..categories.len() {
+            if categories[c].key == key { break c }
+        } else {
+            0u64
+        }
+        icons[i].category = idx
+    }
+    icons.sort_by() { a, b => a.name.cmp(b.name) }
+
+    IconSet { categories: move categories, icons: move icons }
+}
+
+/// Binary search for an icon by exact name.
+pub fn IconSet.get(set: IconSet, name: str) -> Option<view Icon> from { set } {
+    let lo: u64 = 0u64
+    let hi: u64 = set.icons.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let c = set.icons[mid].name.cmp(name)
+        if c == .Equal {
+            return .Some(set.icons[mid])
+        } else if c == .Less {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+/// Search icons by fuzzy query across name and tags, ranked best-first.
+/// Returns at most `limit` icon indices into `set.icons`.
+pub fn IconSet.search(set: IconSet, query: str, limit: u64) -> Vec<u64> {
+    let trimmed = query.trim().lower()
+    let cap = if limit == 0u64 { set.icons.len() } else { limit }
+    if trimmed.is_empty() {
+        let n = std.num.min(set.icons.len(), cap)
+        let out: Vec<u64> = Vec.with_capacity(n)
+        for i in 0u64..n { out.push(i) }
+        return out
+    }
+
+    let joined = trimmed.replace(" ", "-")
+    let needle = std.bytes.of_str(trimmed)
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let scored: Vec<(i64, u64)> = []
+
+    for i in 0u64..set.icons.len() {
+        let ic = set.icons[i]
+        let name_score: i64 = if ic.name == joined {
+            1_000_000
+        } else if ic.name.starts_with(joined) {
+            500_000 + match matcher.score_only(needle, std.bytes.of_str(ic.name)) {
+                .Some(s) => s,
+                .None => 0,
+            }
+        } else if ic.name.contains(joined) {
+            200_000 + match matcher.score_only(needle, std.bytes.of_str(ic.name)) {
+                .Some(s) => s,
+                .None => 0,
+            }
+        } else {
+            match matcher.score_only(needle, std.bytes.of_str(ic.name)) {
+                .Some(s) => 50_000 + s,
+                .None => {
+                    let hay = "${ic.name} ${ic.tags}"
+                    match matcher.score_only(needle, std.bytes.of_str(hay)) {
+                        .Some(ts) => ts,
+                        .None => continue,
+                    }
+                },
+            }
+        }
+        scored.push((name_score, i))
+    }
+
+    scored.sort_by() { a, b =>
+        let c = b.0.cmp(a.0)
+        if c == .Equal { set.icons[a.1].name.cmp(set.icons[b.1].name) } else { c }
+    }
+
+    let take = std.num.min(scored.len(), cap)
+    let out: Vec<u64> = Vec.with_capacity(take)
+    for k in 0u64..take {
+        out.push(scored[k].1)
+    }
+    out
+}
+
+/// Rasterize an icon to a transparent straight-RGBA8 `image.Image` of size `side x side`.
+pub fn draw_icon_rgba(icon: Icon, side: u32, color: Color) -> Option<image.Image> {
+    if side == 0u32 { return .None }
+    let markup = icon.svg_with(color.to_hex())
+    let s = side.to_u64()
+    let rendered = try { svg.render(std.bytes.of_str(markup), s, s)? }
+    let .Ok(surf) = move rendered else { return .None }
+    if surf.width != s || surf.height != s { return .None }
+    .Some(image.Image {
+        w: side,
+        h: side,
+        pixels: move surf.pixels,
+    })
+}

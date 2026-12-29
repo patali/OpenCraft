@@ -1,0 +1,69 @@
+namespace oc.text
+
+priv fn count_opaque(img: image.Image) -> u64 {
+    let n: u64 = 0u64
+    let count = img.w.to_u64() * img.h.to_u64()
+    for i in 0u64..count {
+        if img.pixels[i * 4u64 + 3u64] > 0u8 {
+            n += 1u64
+        }
+    }
+    n
+}
+
+priv fn has_distinct_rgb(img: image.Image) -> bool {
+    let count = img.w.to_u64() * img.h.to_u64()
+    for i in 0u64..count {
+        let off = i * 4u64
+        if img.pixels[off + 3u64] > 128u8 {
+            let r = img.pixels[off]
+            let g = img.pixels[off + 1u64]
+            let b = img.pixels[off + 2u64]
+            if r != g || g != b {
+                return true
+            }
+        }
+    }
+    false
+}
+
+test "coretext lists installed font families" {
+    provide { Native } {
+        provide { TextRenderer.CoreText } {
+            let fams = oc.engine.TextRenderer.font_families()
+            assert !fams.is_empty()
+            for f in fams {
+                assert !f.name.is_empty()
+                assert !f.display.is_empty()
+                assert !f.name.starts_with(".")
+            }
+        }
+    }
+}
+
+test "coretext draws label with fallback and color emoji" {
+    provide { Native } {
+        provide { TextRenderer.CoreText } {
+            let font = oc.engine.LabelFont.default_font()
+            let img = oc.engine.TextRenderer.draw_label("Mail", font, oc.engine.Color.white(), .Middle, 104u32, 40u32)
+            assert img.w == 104u32 && img.h == 40u32
+            assert count_opaque(img) > 20u64
+
+            // Missing font family falls back cleanly without error.
+            let missing_font = oc.engine.LabelFont {
+                size: 18u8,
+                bold: false,
+                family: .Some("No Such Font Family XYZ"),
+                italic: true,
+                underline: true,
+            }
+            let fb = oc.engine.TextRenderer.draw_label("Hello", missing_font, oc.engine.Color.white(), .Middle, 104u32, 40u32)
+            assert count_opaque(fb) > 20u64
+
+            // Emoji renders with distinct non-grayscale RGB pixels.
+            let em = oc.engine.TextRenderer.draw_label("🔥", font, oc.engine.Color.white(), .Middle, 64u32, 64u32)
+            assert count_opaque(em) > 20u64
+            assert has_distinct_rgb(em)
+        }
+    }
+}

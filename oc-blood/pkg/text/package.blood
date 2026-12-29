@@ -1,0 +1,15 @@
+Package {
+    name: "oc.text"
+    caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "oc.engine", caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio] }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["oc_text_*"]
+        macos: Link {
+            c_sources: ["src/text_macos.c"]
+            frameworks: ["CoreText", "CoreGraphics", "CoreFoundation"]
+        }
+    }
+}

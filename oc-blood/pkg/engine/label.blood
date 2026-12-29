@@ -1,0 +1,147 @@
+namespace oc.engine
+
+pub const BAND_PART: f64 = 0.4
+pub const BAND_SPACE: u32 = 3u32
+
+/// One installed font family.
+@derive(Eq, Show)
+pub struct FontFamily {
+    pub name: str,
+    pub display: str,
+}
+
+/// Label font parameters passed to a `TextRenderer`.
+@derive(Eq, Show)
+pub struct LabelFont {
+    pub size: u8,
+    pub bold: bool,
+    pub family: Option<str>,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+pub fn LabelFont.default_font() -> LabelFont {
+    LabelFont {
+        size: DEFAULT_LABEL_SIZE,
+        bold: true,
+        family: .None,
+        italic: false,
+        underline: false,
+    }
+}
+
+/// Candidate font sizes from largest down to `MIN_LABEL_SIZE` (matches decision 0043).
+pub fn LabelFont.try_sizes(font: LabelFont) -> Vec<u8> {
+    let clamped = std.num.clamp(font.size, MIN_LABEL_SIZE, MAX_LABEL_SIZE)
+    let out: Vec<u8> = []
+    if clamped <= 40u8 {
+        let cur = clamped
+        while cur >= MIN_LABEL_SIZE {
+            out.push(cur)
+            if cur < 2u8 + MIN_LABEL_SIZE { break }
+            cur -= 2u8
+        }
+        if out.is_empty() || out[out.len() - 1u64] != MIN_LABEL_SIZE {
+            out.push(MIN_LABEL_SIZE)
+        }
+        return out
+    }
+    out.push(clamped)
+    let presets = label_sizes()
+    let idx = presets.len()
+    while idx > 0u64 {
+        idx -= 1u64
+        let sz = presets[idx]
+        if sz > 40u8 && sz < clamped {
+            out.push(sz)
+        }
+    }
+    out.push(40u8)
+    let step: u8 = 38u8
+    while step >= MIN_LABEL_SIZE {
+        out.push(step)
+        if step < 2u8 + MIN_LABEL_SIZE { break }
+        step -= 2u8
+    }
+    out
+}
+
+/// Vertical alignment of a label inside its rectangle.
+@derive(Copy, Eq, Show)
+pub enum Align {
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// Text layout and rasterization capability.
+/// Pure tests use `TextRenderer.Bitmap`; macOS apps wire `oc.text.TextRenderer.CoreText`.
+pub service TextRenderer {
+    fn font_families() -> Vec<FontFamily>
+    fn band_height(text: str, font: LabelFont, width: u32, surface_height: u32) -> u32
+    fn draw_label(
+        text: str,
+        font: LabelFont,
+        color: Color,
+        align: Align,
+        width: u32,
+        height: u32,
+    ) -> image.Image
+}
+
+/// Pure fallback bitmap renderer using `oc.core`'s 5x7 ASCII font.
+/// Used in headless engine tests and non-macOS environments.
+pub layer TextRenderer.Bitmap: TextRenderer {
+    fn font_families() -> Vec<FontFamily> {
+        []
+    }
+
+    fn band_height(text: str, font: LabelFont, width: u32, surface_height: u32) -> u32 {
+        let limit = (surface_height.to_f64() * BAND_PART).to_u32()
+        let scale = std.num.max(1u32, font.size.to_u32() / 10u32)
+        let _ = width
+        let needed = if text.trim().is_empty() { 0u32 } else { 7u32 * scale + 2u32 * BAND_SPACE }
+        std.num.min(needed, limit)
+    }
+
+    fn draw_label(
+        text: str,
+        font: LabelFont,
+        color: Color,
+        align: Align,
+        width: u32,
+        height: u32,
+    ) -> image.Image {
+        if width == 0u32 || height == 0u32 || text.trim().is_empty() {
+            let empty_px: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4u64, 0u8)
+            return image.Image { w: width, h: height, pixels: move empty_px }
+        }
+        let scale = std.num.max(1u32, font.size.to_u32() / 10u32)
+        let tw = oc.core.text_width(text, scale)
+        while scale > 1u32 && tw > width {
+            scale -= 1u32
+            tw = oc.core.text_width(text, scale)
+        }
+        let th = 7u32 * scale
+        let x = if width > tw { (width - tw) / 2u32 } else { 0u32 }
+        let y: u32 = match align {
+            .Top => 0u32,
+            .Middle => if height > th { (height - th) / 2u32 } else { 0u32 },
+            .Bottom => if height > th { height - th } else { 0u32 },
+        }
+        let mask = oc.core.solid_image(width, height, [0u8, 0u8, 0u8])
+        oc.core.draw_text(mut mask, x, y, text, scale, [255u8, 255u8, 255u8])
+        let out: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4u64, 0u8)
+        let count = width.to_u64() * height.to_u64()
+        for i in 0u64..count {
+            let off = i * 4u64
+            if mask.pixels[off] > 0u8 {
+                out[off] = color.r
+                out[off + 1u64] = color.g
+                out[off + 2u64] = color.b
+                out[off + 3u64] = 255u8
+            }
+        }
+        image.Image { w: width, h: height, pixels: move out }
+    }
+}

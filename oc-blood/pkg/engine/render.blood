@@ -1,0 +1,522 @@
+namespace oc.engine
+
+pub const DEFAULT_COLOR: Color = Color { r: 0u8, g: 0u8, b: 0u8 }
+pub const MARGIN: u32 = 4u32
+pub const FRAME: u32 = 6u32
+
+/// Surface image dimensions in pixels.
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+}
+
+priv fn srgb_to_linear(c: u8) -> f64 {
+    let v = c.to_f64() / 255.0
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        std.f64.pow((v + 0.055) / 1.055, 2.4)
+    }
+}
+
+/// High-contrast foreground colour (white on dark, black on light) using WCAG luminance.
+pub fn text_color(background: Color) -> Color {
+    let r = srgb_to_linear(background.r)
+    let g = srgb_to_linear(background.g)
+    let b = srgb_to_linear(background.b)
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if lum > 0.179 { Color.black() } else { Color.white() }
+}
+
+/// Label colour of a face resolved against the profile default style.
+pub fn label_color_for(face: SurfaceFace, profile_default: LabelStyle) -> Color {
+    let style = face.label_style.resolve(profile_default)
+    match style.color {
+        .Some(c) => c,
+        .None => text_color(face.color ?? DEFAULT_COLOR),
+    }
+}
+
+/// Label colour of a face using built-in defaults.
+pub fn label_color(face: SurfaceFace) -> Color {
+    label_color_for(face, LabelStyle.empty())
+}
+
+/// Icon colour of a face (explicit or WCAG contrast against fill).
+pub fn icon_color(face: SurfaceFace) -> Color {
+    match face.icon {
+        .Some(ic) => ic.color ?? text_color(face.color ?? DEFAULT_COLOR),
+        .None => text_color(face.color ?? DEFAULT_COLOR),
+    }
+}
+
+/// Largest multiple of 24 <= 75% of the shorter side (or 75% when smaller than 24).
+pub fn icon_side(width: u32, height: u32) -> u32 {
+    let most = std.num.min(width, height) * 3u32 / 4u32
+    let snapped = (most / 24u32) * 24u32
+    if snapped == 0u32 { most } else { snapped }
+}
+
+/// Scaled image size at `zoom` percent of its fit inside `area`.
+pub fn image_scaled_size(src: Size, area: Size, zoom: u16) -> Size {
+    if src.width == 0u32 || src.height == 0u32 || area.width == 0u32 || area.height == 0u32 {
+        return Size { width: 0u32, height: 0u32 }
+    }
+    let iw = src.width.to_f64()
+    let ih = src.height.to_f64()
+    let rx = area.width.to_f64() / iw
+    let ry = area.height.to_f64() / ih
+    let ratio = if rx < ry { rx } else { ry }
+    let scale = ratio * zoom.to_f64() / 100.0
+    let tw = std.num.max(1u32, std.f64.round(iw * scale).to_u32())
+    let th = std.num.max(1u32, std.f64.round(ih * scale).to_u32())
+    Size { width: tw, height: th }
+}
+
+/// Overflow in pixels on each axis beyond `area` at `zoom` percent.
+pub fn image_overflow(src: Size, area: Size, zoom: u16) -> Size {
+    let scaled = image_scaled_size(src, area, zoom)
+    Size {
+        width: if scaled.width > area.width { scaled.width - area.width } else { 0u32 },
+        height: if scaled.height > area.height { scaled.height - area.height } else { 0u32 },
+    }
+}
+
+/// Alpha-composite straight-RGBA8 `src` onto opaque/straight-RGBA8 `dst` at `(dx, dy)` clipped to `clip`.
+pub fn alpha_composite_over(
+    mut dst: image.Image,
+    src: image.Image,
+    dx: i64,
+    dy: i64,
+    clip_y0: u32,
+    clip_y1: u32,
+) {
+    let dw = dst.w.to_i64()
+    let dh = dst.h.to_i64()
+    let cy0 = clip_y0.to_i64()
+    let cy1 = std.num.min(clip_y1, dst.h).to_i64()
+    for sy in 0u32..src.h {
+        let ty = dy + sy.to_i64()
+        if ty < cy0 || ty >= cy1 || ty < 0 || ty >= dh { continue }
+        for sx in 0u32..src.w {
+            let tx = dx + sx.to_i64()
+            if tx < 0 || tx >= dw { continue }
+            let soff = (sy.to_u64() * src.w.to_u64() + sx.to_u64()) * 4u64
+            let a = src.pixels[soff + 3u64].to_u32()
+            if a == 0u32 { continue }
+            let doff = (ty.to_u64() * dst.w.to_u64() + tx.to_u64()) * 4u64
+            if a == 255u32 {
+                dst.pixels[doff] = src.pixels[soff]
+                dst.pixels[doff + 1u64] = src.pixels[soff + 1u64]
+                dst.pixels[doff + 2u64] = src.pixels[soff + 2u64]
+                dst.pixels[doff + 3u64] = 255u8
+            } else {
+                let inv = 255u32 - a
+                let dr = dst.pixels[doff].to_u32()
+                let dg = dst.pixels[doff + 1u64].to_u32()
+                let db = dst.pixels[doff + 2u64].to_u32()
+                dst.pixels[doff] = ((src.pixels[soff].to_u32() * a + dr * inv + 127u32) / 255u32).to_u8()
+                dst.pixels[doff + 1u64] = ((src.pixels[soff + 1u64].to_u32() * a + dg * inv + 127u32) / 255u32).to_u8()
+                dst.pixels[doff + 2u64] = ((src.pixels[soff + 2u64].to_u32() * a + db * inv + 127u32) / 255u32).to_u8()
+                dst.pixels[doff + 3u64] = 255u8
+            }
+        }
+    }
+}
+
+/// Crop a rectangular region from `src`, filling out-of-bounds pixels with black.
+pub fn crop_image(src: image.Image, x0: u32, y0: u32, w: u32, h: u32) -> image.Image {
+    let out = oc.core.solid_image(w, h, [0u8, 0u8, 0u8])
+    for y in 0u32..h {
+        let sy = y0 + y
+        if sy >= src.h { continue }
+        for x in 0u32..w {
+            let sx = x0 + x
+            if sx >= src.w { continue }
+            let soff = (sy.to_u64() * src.w.to_u64() + sx.to_u64()) * 4u64
+            let doff = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+            out.pixels[doff] = src.pixels[soff]
+            out.pixels[doff + 1u64] = src.pixels[soff + 1u64]
+            out.pixels[doff + 2u64] = src.pixels[soff + 2u64]
+            out.pixels[doff + 3u64] = 255u8
+        }
+    }
+    out
+}
+
+priv fn mean_color(img: image.Image) -> Color {
+    let count = img.w.to_u64() * img.h.to_u64()
+    if count == 0u64 { return DEFAULT_COLOR }
+    let r: u64 = 0u64
+    let g: u64 = 0u64
+    let b: u64 = 0u64
+    for i in 0u64..count {
+        let off = i * 4u64
+        r += img.pixels[off].to_u64()
+        g += img.pixels[off + 1u64].to_u64()
+        b += img.pixels[off + 2u64].to_u64()
+    }
+    Color {
+        r: (r / count).to_u8(),
+        g: (g / count).to_u8(),
+        b: (b / count).to_u8(),
+    }
+}
+
+priv fn make_base_canvas(size: Size, color: Option<Color>, backdrop: Option<view image.Image>) -> (image.Image, Color) {
+    match color {
+        .Some(c) => (oc.core.solid_image(size.width, size.height, [c.r, c.g, c.b]), c),
+        .None => match backdrop {
+            .Some(bg) => {
+                let c: image.Image = if bg.w == size.width && bg.h == size.height {
+                    image.Image { w: bg.w, h: bg.h, pixels: bg.pixels.clone() }
+                } else {
+                    let canvas = oc.core.solid_image(size.width, size.height, [0u8, 0u8, 0u8])
+                    alpha_composite_over(mut canvas, bg, 0, 0, 0u32, size.height)
+                    move canvas
+                }
+                let tone = mean_color(c)
+                (move c, tone)
+            },
+            .None => (oc.core.solid_image(size.width, size.height, [0u8, 0u8, 0u8]), DEFAULT_COLOR),
+        },
+    }
+}
+
+priv fn draw_label_align(pos: LabelPosition) -> Align {
+    match pos {
+        .Top => .Top,
+        .Bottom => .Bottom,
+        .Middle | .Hidden => .Middle,
+    }
+}
+
+priv fn draw_picture(
+    mut canvas: image.Image,
+    img: image.Image,
+    top: u32,
+    width: u32,
+    height: u32,
+    crop: Option<ImageCrop>,
+) {
+    if width == 0u32 || height == 0u32 || img.w == 0u32 || img.h == 0u32 { return }
+    let zoom: u16 = match crop {
+        .Some(c) => c.zoom,
+        .None => MIN_IMAGE_ZOOM,
+    }
+    let scaled_sz = image_scaled_size(
+        Size { width: img.w, height: img.h },
+        Size { width, height },
+        zoom,
+    )
+    let scaled: image.Image = if scaled_sz.width == img.w && scaled_sz.height == img.h {
+        image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() }
+    } else {
+        let r = try { image.resample(img, scaled_sz.width, scaled_sz.height, .Bicubic)? }
+        match move r {
+            .Ok(res) => move res,
+            .Err(_) => return,
+        }
+    }
+    let (ox, oy): (i64, i64) = match crop {
+        .Some(c) if c.zoom > MIN_IMAGE_ZOOM => {
+            let over_x = if scaled.w > width { (scaled.w - width).to_f64() } else { 0.0 }
+            let over_y = if scaled.h > height { (scaled.h - height).to_f64() } else { 0.0 }
+            let px = (width.to_f64() - scaled.w.to_f64()) / 2.0
+                + over_x / 2.0 * c.x.to_f64() / MAX_IMAGE_PAN.to_f64()
+            let py = (height.to_f64() - scaled.h.to_f64()) / 2.0
+                + over_y / 2.0 * c.y.to_f64() / MAX_IMAGE_PAN.to_f64()
+            (std.f64.round(px).to_i64(), top.to_i64() + std.f64.round(py).to_i64())
+        },
+        _ => {
+            let px = (width.to_i64() - scaled.w.to_i64()) / 2
+            let py = top.to_i64() + (height.to_i64() - scaled.h.to_i64()) / 2
+            (px, py)
+        },
+    }
+    alpha_composite_over(mut canvas, scaled, ox, oy, top, top + height)
+}
+
+priv fn draw_level_bar(mut canvas: image.Image, level: u8) {
+    let w = canvas.w
+    let h = canvas.h
+    if w < 16u32 || h < 20u32 { return }
+    let bar_w = w - 12u32
+    let fill = bar_w * std.num.min(level, 100u8).to_u32() / 100u32
+    for y in (h - 12u32)..(h - 4u32) {
+        for x in 4u32..(w - 4u32) {
+            let border = x < 6u32 || x >= w - 6u32 || y == h - 12u32 || y == h - 5u32
+            let rgb: [u8; 3] = if border {
+                [0u8, 0u8, 0u8]
+            } else if x - 6u32 < fill {
+                [255u8, 255u8, 255u8]
+            } else {
+                [64u8, 64u8, 64u8]
+            }
+            oc.core.set_pixel(mut canvas, x, y, rgb)
+        }
+    }
+}
+
+priv fn draw_frame_border(mut canvas: image.Image, frame: u32, color: Color) {
+    let w = canvas.w
+    let h = canvas.h
+    let rgb = [color.r, color.g, color.b]
+    for y in 0u32..h {
+        for x in 0u32..w {
+            if x < frame || y < frame || x + frame >= w || y + frame >= h {
+                oc.core.set_pixel(mut canvas, x, y, rgb)
+            }
+        }
+    }
+}
+
+/// Render a single surface face with optional decoded image, icon set, label, and backdrop.
+pub fn render_face(
+    size: Size,
+    face: SurfaceFace,
+    profile_default: LabelStyle,
+    img: Option<view image.Image>,
+    icons: IconSet,
+    backdrop: Option<view image.Image>,
+) -> image.Image needs { TextRenderer } {
+    let (canvas, tone) = make_base_canvas(size, face.color, backdrop)
+    if size.width == 0u32 || size.height == 0u32 { return canvas }
+
+    let style = face.label_style.resolve(profile_default)
+    let resolved_icon: Option<view Icon> = if img.is_some() {
+        .None
+    } else {
+        match face.icon {
+            .Some(ic) => icons.get(ic.name),
+            .None => .None,
+        }
+    }
+    let has_picture = img.is_some() || resolved_icon.is_some()
+    let pos = style.position_for(has_picture)
+    let label_opt: Option<str> = match face.label {
+        .Some(t) if !t.trim().is_empty() && pos != .Hidden => .Some(t.clone()),
+        _ => .None,
+    }
+    let font = LabelFont {
+        size: style.size,
+        bold: style.bold,
+        family: style.font.clone(),
+        italic: style.italic,
+        underline: style.underline,
+    }
+    let lbl_color = style.color ?? text_color(tone)
+    let text_w = if size.width > 2u32 * MARGIN { size.width - 2u32 * MARGIN } else { 0u32 }
+    let full_h = if size.height > 2u32 * MARGIN { size.height - 2u32 * MARGIN } else { 0u32 }
+
+    let image_top: u32 = 0u32
+    let image_height: u32 = size.height
+
+    match label_opt {
+        .Some(txt) if has_picture && (pos == .Top || pos == .Bottom) => {
+            let band = TextRenderer.band_height(txt, font, text_w, size.height)
+            image_height = if size.height > band { size.height - band } else { 0u32 }
+            let by: u32 = if pos == .Top {
+                image_top = band
+                MARGIN / 2u32
+            } else {
+                image_height
+            }
+            let bh = if band > MARGIN / 2u32 { band - MARGIN / 2u32 } else { 0u32 }
+            let overlay = TextRenderer.draw_label(txt, font, lbl_color, .Middle, text_w, bh)
+            alpha_composite_over(mut canvas, overlay, MARGIN.to_i64(), by.to_i64(), 0u32, size.height)
+        },
+        .Some(txt) if !has_picture => {
+            let overlay = TextRenderer.draw_label(txt, font, lbl_color, draw_label_align(pos), text_w, full_h)
+            alpha_composite_over(mut canvas, overlay, MARGIN.to_i64(), MARGIN.to_i64(), 0u32, size.height)
+        },
+        _ => {},
+    }
+
+    match img {
+        .Some(pic) => {
+            draw_picture(mut canvas, pic, image_top, size.width, image_height, face.image_crop)
+        },
+        .None => match resolved_icon {
+            .Some(ic) => {
+                let side = icon_side(size.width, image_height)
+                if side > 0u32 {
+                    let ix = (size.width - side) / 2u32
+                    let iy = image_top + (image_height - side) / 2u32
+                    let ic_color = match face.icon {
+                        .Some(fi) => fi.color ?? text_color(tone),
+                        .None => text_color(tone),
+                    }
+                    if draw_icon_rgba(ic, side, ic_color) is .Some(ic_img) {
+                        alpha_composite_over(mut canvas, ic_img, ix.to_i64(), iy.to_i64(), image_top, image_top + image_height)
+                    }
+                }
+            },
+            .None => {},
+        },
+    }
+
+    if label_opt is .Some(txt) && has_picture && pos == .Middle {
+        let overlay = TextRenderer.draw_label(txt, font, lbl_color, .Middle, text_w, full_h)
+        alpha_composite_over(mut canvas, overlay, MARGIN.to_i64(), MARGIN.to_i64(), 0u32, size.height)
+    }
+
+    canvas
+}
+
+priv fn render_with_level(
+    sz: Size,
+    active_face: SurfaceFace,
+    profile_default: LabelStyle,
+    active_img: Option<view image.Image>,
+    icons: IconSet,
+    level: Option<u8>,
+    bg: Option<view image.Image>,
+) -> image.Image needs { TextRenderer } {
+    if level is .Some(lvl) && sz.width >= 16u32 && sz.height >= 20u32 {
+        let inner_sz = Size { width: sz.width, height: sz.height - 16u32 }
+        let inner_bg: Option<image.Image> = match bg {
+            .Some(b) => .Some(crop_image(b, 0u32, 0u32, inner_sz.width, inner_sz.height)),
+            .None => .None,
+        }
+        let bg_view: Option<view image.Image> = match inner_bg {
+            .Some(b) => .Some(b),
+            .None => .None,
+        }
+        let top = render_face(inner_sz, active_face, profile_default, active_img, icons, bg_view)
+        let (out, _) = make_base_canvas(sz, active_face.color, bg)
+        alpha_composite_over(mut out, top, 0, 0, 0u32, sz.height)
+        draw_level_bar(mut out, lvl)
+        out
+    } else {
+        render_face(sz, active_face, profile_default, active_img, icons, bg)
+    }
+}
+
+/// Render a surface with optional feedback (label override, level bar 0..100, and On frame or On face).
+pub fn surface_image_with_on(
+    size: Size,
+    content: SurfaceContent,
+    profile_default: LabelStyle,
+    base_img: Option<view image.Image>,
+    on_img: Option<view image.Image>,
+    icons: IconSet,
+    feedback: Option<Feedback>,
+    backdrop: Option<view image.Image>,
+) -> image.Image needs { TextRenderer } {
+    let is_on = match feedback {
+        .Some(fb) => fb.state == .Some(.On),
+        .None => false,
+    }
+    let has_on_face = content.on_face.is_some()
+    let draw_frame_for_on = is_on && !has_on_face
+    let active_img: Option<view image.Image> = if is_on && has_on_face { on_img } else { base_img }
+    let active_face: SurfaceFace = if is_on && has_on_face {
+        match content.on_face {
+            .Some(f) => f.clone(),
+            .None => content.base.clone(),
+        }
+    } else {
+        content.base.clone()
+    }
+
+    let level: Option<u8> = match feedback {
+        .Some(fb) => {
+            if fb.label is .Some(lbl) {
+                active_face.label = .Some(lbl.clone())
+            }
+            fb.level
+        },
+        .None => .None,
+    }
+
+    if !draw_frame_for_on {
+        return render_with_level(size, active_face, profile_default, active_img, icons, level, backdrop)
+    }
+    let frame = std.num.min(FRAME, std.num.min(size.width / 4u32, size.height / 4u32))
+    let inner_sz = Size { width: size.width - 2u32 * frame, height: size.height - 2u32 * frame }
+    let inner_bg: Option<image.Image> = match backdrop {
+        .Some(b) => .Some(crop_image(b, frame, frame, inner_sz.width, inner_sz.height)),
+        .None => .None,
+    }
+    let inner_bg_view: Option<view image.Image> = match inner_bg {
+        .Some(b) => .Some(b),
+        .None => .None,
+    }
+    let (canvas, tone) = make_base_canvas(size, active_face.color, backdrop)
+    let inside = render_with_level(inner_sz, active_face, profile_default, active_img, icons, level, inner_bg_view)
+    alpha_composite_over(mut canvas, inside, frame.to_i64(), frame.to_i64(), 0u32, size.height)
+    draw_frame_border(mut canvas, frame, text_color(tone))
+    canvas
+}
+
+/// Render a surface with no feedback or page background.
+pub fn surface_image(
+    size: Size,
+    content: SurfaceContent,
+    profile_default: LabelStyle,
+    base_img: Option<view image.Image>,
+    icons: IconSet,
+) -> image.Image needs { TextRenderer } {
+    surface_image_with_on(size, content, profile_default, base_img, .None, icons, .None, .None)
+}
+
+/// Render a full page background (`Fill` or `Fit` centered on black).
+pub fn render_background_image(
+    size: Size,
+    background: Background,
+    img: Option<view image.Image>,
+) -> image.Image {
+    match background {
+        .Color(c) => oc.core.solid_image(size.width, size.height, [c.r, c.g, c.b]),
+        .Image { fit, .. } => {
+            let canvas = oc.core.solid_image(size.width, size.height, [0u8, 0u8, 0u8])
+            if size.width == 0u32 || size.height == 0u32 { return canvas }
+            let .Some(pic) = img else { return canvas }
+            if pic.w == 0u32 || pic.h == 0u32 { return canvas }
+            let scaled: image.Image = if pic.w == size.width && pic.h == size.height {
+                image.Image { w: pic.w, h: pic.h, pixels: pic.pixels.clone() }
+            } else {
+                let iw = pic.w.to_f64()
+                let ih = pic.h.to_f64()
+                let rx = size.width.to_f64() / iw
+                let ry = size.height.to_f64() / ih
+                let ratio = match fit {
+                    .Fill => if rx > ry { rx } else { ry },
+                    .Fit => if rx < ry { rx } else { ry },
+                }
+                let tw = std.num.max(1u32, std.f64.round(iw * ratio).to_u32())
+                let th = std.num.max(1u32, std.f64.round(ih * ratio).to_u32())
+                let r = try { image.resample(pic, tw, th, .Bicubic)? }
+                match move r {
+                    .Ok(res) => move res,
+                    .Err(_) => return canvas,
+                }
+            }
+            let ox = (size.width.to_i64() - scaled.w.to_i64()) / 2
+            let oy = (size.height.to_i64() - scaled.h.to_i64()) / 2
+            alpha_composite_over(mut canvas, scaled, ox, oy, 0u32, size.height)
+            canvas
+        },
+    }
+}
+
+/// Preview thumbnails for all key faces and bar panels on `page` (no image files or feedback).
+pub fn page_preview(
+    page: Page,
+    profile_default: LabelStyle,
+    layout: DeviceLayout,
+    icons: IconSet,
+) -> Vec<(oc.core.SurfaceId, image.Image)> needs { TextRenderer } {
+    let out: Vec<(oc.core.SurfaceId, image.Image)> = []
+    for s in layout.surfaces {
+        if s.id.kind is .KeyFace | .BarPanel {
+            let sz = Size { width: s.width.to_u32(), height: s.height.to_u32() }
+            let content = page.content(s.id).clone()
+            content.base.image = .None
+            out.push((s.id, surface_image(sz, content, profile_default, .None, icons)))
+        }
+    }
+    out
+}
