@@ -1,0 +1,145 @@
+namespace oc.hid
+
+pub extern service Native {
+    fn list_tsv(mut buf: [u8]) -> i64 = "oc_hid_list_tsv"
+    fn open(path: [u8], @ptr mut err_out: [i32]) -> u64 = "oc_hid_open"
+    fn write(handle: u64, report: [u8]) -> i32 = "oc_hid_write"
+    fn read_timeout(handle: u64, mut buf: [u8], timeout_ms: u64) -> i64 = "oc_hid_read_timeout"
+    fn get_feature_report(handle: u64, report_id: u8, mut buf: [u8]) -> i64 = "oc_hid_get_feature_report"
+    fn close(handle: u64) -> () = "oc_hid_close"
+    fn uptime_ns() -> u64 = "oc_clock_uptime_ns"
+    fn monotonic_ns() -> u64 = "oc_clock_monotonic_ns"
+    fn sleep_ms(ms: u64) -> () = "oc_clock_sleep_ms"
+}
+
+priv fn err_from_code(code: i32) -> oc.core.DeviceError {
+    match code {
+        -1 => .DeviceNotFound,
+        -2 => .PermissionDenied,
+        -3 => .Disconnected,
+        _ => .Transport { message: "HID I/O error (${code})" },
+    }
+}
+
+priv fn parse_u16_dec(s: str) -> u16 {
+    let n = try { std.num.parse_u64(s)? } catch { std.Malformed { .. } | std.Overflow => 0u64 }
+    (n & 0xFFFFu64).to_u16()
+}
+
+priv fn parse_i32_dec(s: str) -> i32 {
+    let n = try { std.num.parse_i64(s)? } catch { std.Malformed { .. } | std.Overflow => -1 }
+    n.to_i32()
+}
+
+priv fn parse_device_list(tsv: str) -> Vec<oc.core.Found> {
+    let out: Vec<oc.core.Found> = []
+    for line in tsv.lines() {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() < 7u64 { continue }
+        let serial: Option<str> = if parts[6].is_empty() {
+            .None
+        } else {
+            .Some(parts[6].clone())
+        }
+        out.push(oc.core.Found {
+            vid: parse_u16_dec(parts[0]),
+            pid: parse_u16_dec(parts[1]),
+            usage_page: parse_u16_dec(parts[2]),
+            interface: parse_i32_dec(parts[3]),
+            path: parts[4].clone(),
+            product: parts[5].clone(),
+            serial: move serial,
+        })
+    }
+    out
+}
+
+/// Live macOS IOKit HID transport layer.
+pub layer HidTransport.Live: oc.core.HidTransport needs { Native } {
+    fn list_devices() -> Vec<oc.core.Found> fails { oc.core.DeviceError } {
+        let buf: Vec<u8> = Vec.filled(65536u64, 0u8)
+        let n = Native.list_tsv(mut buf.view_of_mut())
+        if n < 0 {
+            fail err_from_code(n.to_i32())
+        }
+        if n == 0 {
+            return []
+        }
+        let text = std.text.from_utf8_lossy(buf[0u64..n.to_u64()])
+        parse_device_list(text)
+    }
+
+    fn open(found: oc.core.Found) -> oc.core.HidHandle fails { oc.core.DeviceError } {
+        // Double-check vendor interface rule before touching any IOKit open call.
+        let _ = found.openable()?
+        let err_buf: [i32; 1] = [0]
+        let path_bytes = std.bytes.of_str(found.path)
+        let id = Native.open(path_bytes, mut err_buf)
+        if id == 0u64 {
+            fail err_from_code(err_buf[0])
+        }
+        oc.core.HidHandle.new(id, found.path.clone())
+    }
+
+    fn write(handle: oc.core.HidHandle, report: [u8]) -> () fails { oc.core.DeviceError } {
+        let rc = Native.write(handle.id, report)
+        if rc != 0 {
+            fail err_from_code(rc)
+        }
+    }
+
+    fn read_timeout(
+        handle: oc.core.HidHandle,
+        max_len: u64,
+        timeout_ms: u64,
+    ) -> Option<Vec<u8>> fails { oc.core.DeviceError } {
+        let buf: Vec<u8> = Vec.filled(max_len, 0u8)
+        let n = Native.read_timeout(handle.id, mut buf.view_of_mut(), timeout_ms)
+        if n == 0 {
+            .None
+        } else if n < 0 {
+            fail err_from_code(n.to_i32())
+        } else {
+            .Some(buf[0u64..n.to_u64()].to_vec())
+        }
+    }
+
+    fn get_feature_report(
+        handle: oc.core.HidHandle,
+        report_id: u8,
+        max_len: u64,
+    ) -> Vec<u8> fails { oc.core.DeviceError } {
+        let buf: Vec<u8> = Vec.filled(max_len, 0u8)
+        let n = Native.get_feature_report(handle.id, report_id, mut buf.view_of_mut())
+        if n < 0 {
+            fail err_from_code(n.to_i32())
+        }
+        buf[0u64..n.to_u64()].to_vec()
+    }
+
+    fn close(move handle: oc.core.HidHandle) -> () {
+        let id = handle.id
+        handle.release()
+        Native.close(id)
+    }
+}
+
+/// Live macOS sleep-aware clock layer (`CLOCK_UPTIME_RAW` + `CLOCK_MONOTONIC_RAW`).
+pub layer SleepClock.Live: oc.core.SleepClock needs { Native } {
+    fn now_ns() -> u64 {
+        Native.uptime_ns()
+    }
+    fn sleep_ms(ms: u64) -> () {
+        Native.sleep_ms(ms)
+    }
+    fn asleep_ns() -> Option<u64> {
+        let total = Native.monotonic_ns()
+        let awake = Native.uptime_ns()
+        if total >= awake {
+            .Some(total - awake)
+        } else {
+            .Some(0u64)
+        }
+    }
+}

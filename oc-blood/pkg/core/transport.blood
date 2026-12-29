@@ -68,6 +68,11 @@ pub linear struct HidHandle {
     pub path: str,
 }
 
+/// Construct a `HidHandle` from a transport layer implementation.
+pub fn HidHandle.new(id: u64, move path: str) -> HidHandle {
+    HidHandle { id, path: move path }
+}
+
 /// Consume a `HidHandle` inside a `HidTransport.close` implementation.
 pub fn HidHandle.release(move h: HidHandle) {
     let HidHandle { .. } = move h

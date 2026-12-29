@@ -1,0 +1,14 @@
+Package {
+    name: "oc.hid"
+    caps: []
+    deps: [
+        Dep { name: "oc.core" }
+    ]
+    ffi: Ffi {
+        symbols: ["oc_hid_*", "oc_clock_*"]
+        macos: Link {
+            c_sources: ["src/hid_macos.c"]
+            frameworks: ["IOKit", "CoreFoundation"]
+        }
+    }
+}

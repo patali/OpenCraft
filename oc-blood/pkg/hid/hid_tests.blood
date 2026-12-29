@@ -1,0 +1,34 @@
+namespace oc.hid
+
+test "parse_device_list handles empty and normal entries" {
+    let tsv = "21832\t4131\t65440\t0\tregid:1a2b\tStreamDock N4 Pro\t\n4660\t22136\t1\t1\tregid:3c4d\tKeyboard\tABC\n"
+    let found = parse_device_list(tsv)
+    assert found.len() == 2u64
+    assert found[0].vid == 0x5548u16
+    assert found[0].pid == 0x1023u16
+    assert found[0].usage_page == 0xFFA0u16
+    assert found[0].interface == 0
+    assert found[0].path == "regid:1a2b"
+    assert found[0].serial.is_none()
+    assert found[0].is_vendor_interface()
+    assert found[1].serial == .Some("ABC")
+    assert !found[1].is_vendor_interface()
+}
+
+test "live sleep clock is monotonic and non-negative" {
+    provide { Native, SleepClock.Live } {
+        let t0 = oc.core.SleepClock.now_ns()
+        oc.core.SleepClock.sleep_ms(5u64)
+        let t1 = oc.core.SleepClock.now_ns()
+        assert t1 >= t0
+        assert oc.core.SleepClock.asleep_ns().is_some()
+    }
+}
+
+test "live hid list enumerates without opening any device" {
+    provide { Native, HidTransport.Live } {
+        let devices = oc.core.HidTransport.list_devices()?
+        // Safe assertion: enumeration succeeds (may be 0+ devices depending on host).
+        assert devices.len() >= 0u64
+    }
+}
