@@ -1,0 +1,152 @@
+namespace oc.engine
+
+pub const POLL_INTERVAL_MS: u64 = 20u64
+pub const MESSAGES_PER_POLL: u64 = 64u64
+
+/// Configuration to start an engine instance.
+pub struct Config {
+    pub profiles_dir: str,
+    pub no_device: bool,
+    pub icons_tsv: str,
+}
+
+/// A command submitted to the engine loop with an optional one-shot reply sink.
+pub linear struct PendingCommand {
+    pub command: Command,
+    pub reply: Option<std.sync.Sink<Result<(), str>>>,
+}
+
+pub fn PendingCommand.release(move pc: PendingCommand) {
+    let PendingCommand { reply, .. } = move pc
+    match move reply {
+        .Some(s) => std.sync.Sink.release(move s),
+        .None => {},
+    }
+}
+
+/// Shareable command sender handle that does not own the engine loop.
+pub linear struct EngineSender {
+    commands: std.sync.Sink<PendingCommand>,
+}
+
+pub fn EngineSender.new(move sink: std.sync.Sink<PendingCommand>) -> EngineSender {
+    EngineSender { commands: move sink }
+}
+
+pub fn EngineSender.share(s: EngineSender) -> EngineSender {
+    EngineSender { commands: std.sync.Sink.share(s.commands) }
+}
+
+pub fn EngineSender.send(s: EngineSender, move cmd: Command) {
+    match s.commands.try_send(PendingCommand { command: move cmd, reply: .None }) {
+        .Ok(()) => {},
+        .Err(.Full { item }) => PendingCommand.release(move item),
+        .Err(.Closed { item }) => PendingCommand.release(move item),
+    }
+}
+
+pub fn EngineSender.send_with_result(s: EngineSender, move cmd: Command) -> std.sync.Channel<Result<(), str>> {
+    let reply_ch: std.sync.Channel<Result<(), str>> = std.sync.Channel.new(1u64)
+    let reply_sink = reply_ch.sink()
+    match s.commands.try_send(PendingCommand { command: move cmd, reply: .Some(move reply_sink) }) {
+        .Ok(()) => {},
+        .Err(.Full { item }) => {
+            PendingCommand.release(move item)
+            std.sync.Channel.close(reply_ch)
+        },
+        .Err(.Closed { item }) => {
+            PendingCommand.release(move item)
+            std.sync.Channel.close(reply_ch)
+        },
+    }
+    reply_ch
+}
+
+pub fn EngineSender.release(move s: EngineSender) {
+    let EngineSender { commands } = move s
+    std.sync.Sink.release(move commands)
+}
+
+/// Choose the initial device descriptor from `state.toml` (falling back to the first built-in model).
+pub fn start_descriptor(profiles: ProfilesDir) -> oc.core.Descriptor needs { std.sys.Fs } {
+    let st = profiles.load_state()
+    let all = oc.core.descriptors()
+    if st.last_model is .Some(m) {
+        for i in 0u64..all.len() {
+            if all[i].model == m { return all[i].clone() }
+        }
+    }
+    all[0].clone()
+}
+
+priv fn forward_events(mut engine: Engine, events: std.sync.Sink<Event>) {
+    let batch = engine.drain_events()
+    while !batch.is_empty() {
+        if vec_take(mut batch, 0u64) is .Some(ev) {
+            let _ = events.try_send(move ev)
+        }
+    }
+}
+
+/// Run the engine loop until `Command.Stop` or the command channel closes.
+/// Drains up to `MESSAGES_PER_POLL` commands and handler messages per tick,
+/// forwards all emitted events to `events`, polls the device link, and calls
+/// `Engine.finish` on exit so dirty files are flushed and the device goes dark.
+pub fn run_engine_loop(
+    move engine: Engine,
+    commands: std.sync.Channel<PendingCommand>,
+    messages: std.sync.Channel<Message>,
+    events: std.sync.Sink<Event>,
+) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    forward_events(mut engine, events)
+    let running = true
+    while running {
+        for _ in 0u64..MESSAGES_PER_POLL {
+            match commands.try_recv() {
+                .Ok(pc) => {
+                    let PendingCommand { command, reply } = move pc
+                    let go_on = match move reply {
+                        .Some(sink) => {
+                            let (g, res) = engine.command_with_result(move command)
+                            forward_events(mut engine, events)
+                            let _ = sink.try_send(move res)
+                            std.sync.Sink.release(move sink)
+                            g
+                        },
+                        .None => {
+                            let g = engine.command(move command)
+                            forward_events(mut engine, events)
+                            g
+                        },
+                    }
+                    if !go_on {
+                        running = false
+                        break
+                    }
+                },
+                .Err(.Empty) => break,
+                .Err(.Closed) => {
+                    running = false
+                    break
+                },
+            }
+        }
+        if !running { break }
+
+        for _ in 0u64..MESSAGES_PER_POLL {
+            let msg_res = messages.try_recv()
+            match move msg_res {
+                .Ok(msg) => {
+                    engine.handler_message(msg.clone())
+                    forward_events(mut engine, events)
+                },
+                .Err(.Empty) | .Err(.Closed) => break,
+            }
+        }
+
+        engine.poll(POLL_INTERVAL_MS)
+        forward_events(mut engine, events)
+    }
+
+    engine.finish()
+}

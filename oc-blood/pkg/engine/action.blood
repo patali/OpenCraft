@@ -537,6 +537,7 @@ pub struct BindingState {
 
 /// Rendered Off/On state images for a two-state surface.
 pub struct StateImages {
+    pub now: FeedbackState,
     pub off: image.Image,
     pub on: image.Image,
 }

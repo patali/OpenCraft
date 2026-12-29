@@ -1,0 +1,2822 @@
+namespace oc.engine
+
+pub const NO_UNDO_STEP: str = "There is no step to undo."
+pub const NO_REDO_STEP: str = "There is no step to do again."
+pub const IMAGE_IMPORT_MAX: u32 = 512u32
+
+/// A page reference verified by both index and stable identity.
+@derive(Copy, Eq, Show)
+pub struct PageRef {
+    pub number: u64,
+    pub id: u64,
+}
+
+/// A target place identified by profile ID, optional page ref, and optional folder path.
+@derive(Eq, Show)
+pub struct Place {
+    pub profile: str,
+    pub page: Option<PageRef>,
+    pub open: Option<Vec<u64>>,
+}
+
+/// Surface appearance edits that can target either the base face or the On replacement face.
+@derive(Eq, Show)
+pub enum FaceEdit {
+    SetLabel { label: Option<str> },
+    SetLabelStyle { change: LabelChange },
+    SetColor { color: Option<Color> },
+    SetImage { path: Option<str> },
+    SetIcon { icon: Option<SurfaceIcon> },
+    SetImageCrop { crop: Option<ImageCrop> },
+}
+
+/// New background setting for a page.
+@derive(Eq, Show)
+pub enum NewBackground {
+    Color(Color),
+    Image { path: str, fit: BackgroundFit },
+}
+
+/// Background state emitted to shells.
+pub struct BackgroundState {
+    pub background: Option<Background>,
+    pub image: Option<image.Image>,
+}
+
+pub fn BackgroundState.empty() -> BackgroundState {
+    BackgroundState { background: .None, image: .None }
+}
+
+/// Monotonic counters since engine startup.
+@derive(Copy, Eq, Show)
+pub struct Counters {
+    pub reports_received: u64,
+    pub input_events: u64,
+    pub invokes_sent: u64,
+}
+
+pub fn Counters.zero() -> Counters {
+    Counters {
+        reports_received: 0u64,
+        input_events: 0u64,
+        invokes_sent: 0u64,
+    }
+}
+
+/// Commands from a shell or control client to the engine.
+/// Non-recursive: `OnFace` carries `FaceEdit`, while `Group`, `InProfile`,
+/// and `AtPlace` carry `Vec<Command>`.
+@derive(Eq, Show)
+pub enum Command {
+    OnFace { surface: oc.core.SurfaceId, edit: FaceEdit },
+    SetLabel { surface: oc.core.SurfaceId, label: Option<str> },
+    SetLabelStyle { surface: oc.core.SurfaceId, change: LabelChange },
+    SetColor { surface: oc.core.SurfaceId, color: Option<Color> },
+    SetImage { surface: oc.core.SurfaceId, path: Option<str> },
+    SetIcon { surface: oc.core.SurfaceId, icon: Option<SurfaceIcon> },
+    SetImageCrop { surface: oc.core.SurfaceId, crop: Option<ImageCrop> },
+    SetBinding { binding: BindingId, action: Option<Action> },
+    SetBackground { page: u64, background: Option<NewBackground> },
+    SetBackgroundFit { page: u64, fit: BackgroundFit },
+    SelectPage { page: u64 },
+    AddPage { copy_of: Option<u64> },
+    RenamePage { page: u64, name: str },
+    MovePage { page: u64, to: u64 },
+    RemovePage { page: u64 },
+    AddFolder { id: u64, name: Option<str>, copy_of: Option<u64> },
+    RenameFolder { folder: u64, name: str },
+    MoveFolder { folder: u64, to: u64 },
+    RemoveFolder { folder: u64 },
+    OpenFolder { folder: u64 },
+    CloseFolder,
+    SelectProfile { profile: str },
+    AddProfile { name: str, copy_of: Option<str> },
+    RenameProfile { profile: str, name: str },
+    RemoveProfile { profile: str },
+    SetProfileColor { profile: str, color: Option<Color> },
+    SetProfileDefaultLabelStyle { profile: str, style: LabelStyle },
+    SetFirstPage { profile: str, page: u64 },
+    ExportProfile { profile: str, path: str },
+    ImportProfile { path: str },
+    AddStarterProfile { profile: Profile },
+    Undo,
+    Redo,
+    StartTextEdit,
+    EndTextEdit,
+    Group { name: str, commands: Vec<Command> },
+    CopyControl { control: oc.core.ControlId },
+    PasteControl { control: oc.core.ControlId },
+    ClearControl { control: oc.core.ControlId },
+    CopyToAllPages { control: oc.core.ControlId },
+    MoveControl { from: oc.core.ControlId, to: oc.core.ControlId },
+    SetDeviceSettings(DeviceSettings),
+    PowerNotice(PowerNotice),
+    FrontApplication(FrontApplication),
+    LinkApplication { profile: str, link: ApplicationLink },
+    UnlinkApplication { profile: str, bundle_id: str },
+    SetDefaultProfile { profile: str },
+    SetFollowFrontApplication(bool),
+    WakeDevice,
+    Resolve { kind: str },
+    Choices { id: u64, action: Action, field: str },
+    TestAction { binding: BindingId },
+    ReadCounters,
+    InProfile { profile: str, commands: Vec<Command> },
+    AtPlace { place: Place, commands: Vec<Command> },
+    ReadProfile { id: u64, profile: str },
+    Stop,
+}
+
+pub fn Command.in_profile(move profile: str, move cmd: Command) -> Command {
+    .InProfile { profile: move profile, commands: [move cmd] }
+}
+
+pub fn Command.at_place(move place: Place, move cmd: Command) -> Command {
+    .AtPlace { place: move place, commands: [move cmd] }
+}
+
+/// Rendered state of a single surface emitted to shells (rule 11).
+pub struct SurfaceState {
+    pub id: oc.core.SurfaceId,
+    pub content: SurfaceContent,
+    pub image: image.Image,
+    pub image_size: Option<(u32, u32)>,
+    pub on_image_size: Option<(u32, u32)>,
+    pub states: Option<StateImages>,
+}
+
+/// Events emitted by the engine to connected shells.
+pub enum Event {
+    Step { binding: BindingId, step: Option<u64> },
+    ProfileRead { id: u64, profile: Result<Profile, str> },
+    Layout(DeviceLayout),
+    Kinds(Vec<KindDescription>),
+    Choices { id: u64, options: Vec<ChoiceOption> },
+    Profiles {
+        profiles: Vec<ProfileEntry>,
+        active: str,
+        default: str,
+        cause: ActiveCause,
+    },
+    FollowFrontApplication(bool),
+    Pages {
+        names: Vec<str>,
+        ids: Vec<u64>,
+        location: Location,
+        first: u64,
+        folders: Vec<FolderEntry>,
+    },
+    Binding(BindingState),
+    History { undo: Option<str>, redo: Option<str> },
+    Clipboard(oc.core.ControlKind),
+    Status { kind: str, status: Status },
+    Counters(Counters),
+    DeviceSettings(DeviceSettings),
+    Surface(SurfaceState),
+    Background(BackgroundState),
+    Connected,
+    Firmware(Option<str>),
+    Disconnected,
+    Input(oc.core.InputEvent),
+    ProfileExported { profile: str, path: str },
+    ProfileImported { profile: str },
+    Problem(str),
+}
+
+priv struct SavedPlace {
+    profile_id: str,
+    location: Location,
+    cause: ActiveCause,
+    front_switch: FrontSwitch,
+}
+
+priv struct BindingSnapshot {
+    profile_id: str,
+    holders: Vec<(oc.core.ControlKind, Holder)>,
+    pages: Vec<(Holder, Page)>,
+    bindings: Vec<(BindingId, Action)>,
+}
+
+priv struct FeedbackEntry {
+    binding: BindingId,
+    order: u64,
+    feedback: Feedback,
+}
+
+priv struct HeldEntry {
+    control: oc.core.ControlId,
+    binding: BindingId,
+    kind: str,
+}
+
+priv struct SurfaceCacheEntry {
+    id: oc.core.SurfaceId,
+    image: image.Image,
+    content: SurfaceContent,
+    has_feedback: bool,
+}
+
+priv struct DecodedImageEntry {
+    path: str,
+    img: image.Image,
+}
+
+priv struct StepEntry {
+    binding: BindingId,
+    step: u64,
+}
+
+/// Core OpenCraft engine state machine.
+/// Owns the device `Link`, active `Profile`, `DeviceSettings`, `Location`,
+/// `History`, `Gestures`, `PowerState`, `FrontSwitch`, `IconSet`, rendered
+/// surface cache (rule 11), and action handler ports (rule 8).
+pub linear struct Engine {
+    link: oc.core.Link,
+    profiles: ProfilesDir,
+    list: ProfileList,
+    profile_id: str,
+    store: ProfileStore,
+    profile: SavedDoc<Profile>,
+    settings: SavedDoc<DeviceSettings>,
+    location: Location,
+    descriptor: oc.core.Descriptor,
+    icons: IconSet,
+    images: Vec<SurfaceCacheEntry>,
+    decoded_images: Vec<DecodedImageEntry>,
+    background: Option<image.Image>,
+    background_sent: bool,
+    background_spec: Option<Background>,
+    needs_draw: bool,
+    link_problem: Option<str>,
+    power: PowerState,
+    gestures: Gestures,
+    held: Vec<HeldEntry>,
+    front_switch: FrontSwitch,
+    cause: ActiveCause,
+    history: History,
+    clipboard: Option<(ControlContent, str)>,
+    ports: Vec<HandlerPort>,
+    feedback: Vec<FeedbackEntry>,
+    steps: Vec<StepEntry>,
+    feedback_order: u64,
+    counters: Counters,
+    command_result: Option<Result<(), str>>,
+    events: Vec<Event>,
+}
+
+priv fn release_ports(move ports: Vec<HandlerPort>) {
+    std.Vec.drain_with(move ports) { move port => HandlerPort.release(move port) }
+}
+
+priv fn device_problem_text(err: oc.core.DeviceError) -> str {
+    match err {
+        .PermissionDenied =>
+            "OpenCraft cannot open the device. Another application may be holding it. Disconnect the device, and connect it again.",
+        .NoVendorInterface | .DeviceNotFound =>
+            "OpenCraft found the device, but cannot open it. Disconnect the device, and connect it again.",
+        .Disconnected =>
+            "The device is disconnected. Connect the device again.",
+        _ =>
+            "OpenCraft has a problem with the device. Disconnect the device, and connect it again.",
+    }
+}
+
+priv fn free_profile_name(name: str, entries: [ProfileEntry]) -> str {
+    let taken = for e in entries {
+        if e.name == name { break true }
+    } else {
+        false
+    }
+    if !taken { return name.clone() }
+    let n: u64 = 2u64
+    loop {
+        let candidate = "${name} ${n}"
+        let exists = for e in entries {
+            if e.name == candidate { break true }
+        } else {
+            false
+        }
+        if !exists { return candidate }
+        n += 1u64
+    }
+}
+
+priv fn step_of_face_edit(edit: FaceEdit, page: u64, folder: Option<u64>, surface: oc.core.SurfaceId, on: bool) -> (str, Option<EditTarget>) {
+    match edit {
+        .SetLabel { .. } => ("Set Title", .Some(.Label { page, folder, surface, on })),
+        .SetLabelStyle { change } => {
+            let name = match change {
+                .Font(_) => "Set Title Font",
+                .Position(_) => "Set Title Position",
+                .Size(_) => "Set Title Size",
+                .Color(_) => "Set Title Colour",
+                .Bold(_) => "Set Title Weight",
+                .Italic(_) => "Set Title Italic",
+                .Underline(_) => "Set Title Underline",
+            }
+            (name, .None)
+        },
+        .SetColor { .. } => ("Set Fill", .None),
+        .SetImage { path: .Some(_) } => ("Set Image", .None),
+        .SetImage { path: .None } => ("Remove the Image", .None),
+        .SetIcon { icon: .Some(_) } => ("Set Icon", .None),
+        .SetIcon { icon: .None } => ("Remove the Icon", .None),
+        .SetImageCrop { crop: .Some(_) } => ("Set Image Crop", .None),
+        .SetImageCrop { crop: .None } => ("Reset the Image Crop", .None),
+    }
+}
+
+priv fn step_of(cmd: Command, location: Location) -> Option<(str, Option<EditTarget>)> {
+    match cmd {
+        .OnFace { surface, edit } => {
+            .Some(step_of_face_edit(edit, location.page, location.folder_of_surface(surface), surface, true))
+        },
+        .SetLabel { surface, .. } => {
+            .Some(("Set Title", .Some(.Label {
+                page: location.page,
+                folder: location.folder_of_surface(surface),
+                surface,
+                on: false,
+            })))
+        },
+        .SetLabelStyle { change, .. } => {
+            .Some(step_of_face_edit(.SetLabelStyle { change: change.clone() }, location.page, .None, oc.core.SurfaceId.new(.KeyFace, 0u8), false))
+        },
+        .SetColor { .. } => .Some(("Set Fill", .None)),
+        .SetImage { path: .Some(_), .. } => .Some(("Set Image", .None)),
+        .SetImage { path: .None, .. } => .Some(("Remove the Image", .None)),
+        .SetIcon { icon: .Some(_), .. } => .Some(("Set Icon", .None)),
+        .SetIcon { icon: .None, .. } => .Some(("Remove the Icon", .None)),
+        .SetImageCrop { crop: .Some(_), .. } => .Some(("Set Image Crop", .None)),
+        .SetImageCrop { crop: .None, .. } => .Some(("Reset the Image Crop", .None)),
+        .SetBackground { background: .Some(_), .. } => .Some(("Set Background", .None)),
+        .SetBackground { background: .None, .. } => .Some(("Remove the Background", .None)),
+        .SetBackgroundFit { .. } => .Some(("Set Background Fit", .None)),
+        .SetBinding { binding, action: .Some(_) } => .Some(("Set Action", .Some(.Binding(binding)))),
+        .SetBinding { action: .None, .. } => .Some(("Remove the Action", .None)),
+        .AddPage { copy_of: .None } => .Some(("Add Page", .None)),
+        .AddPage { copy_of: .Some(_) } => .Some(("Duplicate Page", .None)),
+        .RenamePage { page, .. } => .Some(("Rename Page", .Some(.PageName { page }))),
+        .MovePage { .. } => .Some(("Move Page", .None)),
+        .RemovePage { .. } => .Some(("Remove Page", .None)),
+        .AddFolder { copy_of: .None, .. } => .Some(("Add Folder", .None)),
+        .AddFolder { copy_of: .Some(_), .. } => .Some(("Duplicate Folder", .None)),
+        .RenameFolder { folder, .. } => .Some(("Rename Folder", .Some(.FolderName { folder }))),
+        .MoveFolder { .. } => .Some(("Move Folder", .None)),
+        .RemoveFolder { .. } => .Some(("Remove Folder", .None)),
+        .SetFirstPage { .. } => .Some(("Set First Page", .None)),
+        .Group { name, commands } => {
+            let target: Option<EditTarget> = if commands.is_empty() {
+                .None
+            } else {
+                match step_of(commands[0], location) {
+                    .Some(pair) => pair.1,
+                    .None => .None,
+                }
+            }
+            .Some((name.clone(), target))
+        },
+        .InProfile { commands, .. } => {
+            if commands.len() == 1u64 {
+                step_of(commands[0], location)
+            } else {
+                .None
+            }
+        },
+        .PasteControl { .. } => .Some(("Paste", .None)),
+        .ClearControl { .. } => .Some(("Clear", .None)),
+        .CopyToAllPages { .. } => .Some(("Copy to All Pages", .None)),
+        .MoveControl { from, .. } => {
+            let label = if from.kind == .Key { "Move Key" } else { "Move Control" }
+            .Some((label, .None))
+        },
+        _ => .None,
+    }
+}
+
+priv fn other_feedback(fb: Feedback) -> Feedback {
+    let flipped: Option<FeedbackState> = match fb.state {
+        .Some(.On) => .Some(.Off),
+        .Some(.Off) => .Some(.On),
+        .None => .None,
+    }
+    let next_label: Option<str> = match fb.other_label {
+        .Some(s) => .Some(s.clone()),
+        .None => fb.label.clone(),
+    }
+    let next_level: Option<u8> = match fb.other_level {
+        .Some(lv) => .Some(lv),
+        .None => fb.level,
+    }
+    let next_state: Option<FeedbackState> = match fb.other_state {
+        .Some(st) => .Some(st),
+        .None => flipped,
+    }
+    Feedback {
+        label: move next_label,
+        level: next_level,
+        state: next_state,
+        other_label: .None,
+        other_level: .None,
+        other_state: .None,
+        step: .None,
+    }
+}
+
+priv fn snapshot_holder(snap: BindingSnapshot, kind: oc.core.ControlKind) -> Option<Holder> {
+    for pair in snap.holders {
+        if pair.0 == kind { return .Some(pair.1) }
+    }
+    .None
+}
+
+priv fn snapshot_page(snap: BindingSnapshot, holder: Holder) -> Option<view Page> from { snap } {
+    for i in 0u64..snap.pages.len() {
+        if snap.pages[i].0 == holder {
+            return .Some(snap.pages[i].1)
+        }
+    }
+    .None
+}
+
+priv fn same_holder(binding: BindingId, left: BindingSnapshot, right: BindingSnapshot) -> bool {
+    if left.profile_id != right.profile_id { return false }
+    let kind = binding.control.kind
+    let .Some(lh) = snapshot_holder(left, kind) else { return false }
+    let .Some(rh) = snapshot_holder(right, kind) else { return false }
+    if lh != rh { return false }
+    let .Some(lp) = snapshot_page(left, lh) else { return false }
+    let .Some(rp) = snapshot_page(right, rh) else { return false }
+    lp == rp
+}
+
+priv fn bindings_diff(
+    source: BindingSnapshot,
+    other: BindingSnapshot,
+) -> Vec<(BindingId, Action)> {
+    let out: Vec<(BindingId, Action)> = []
+    for pair in source.bindings {
+        let same = same_holder(pair.0, source, other)
+        let kept = if same {
+            for op in other.bindings {
+                if op.0 == pair.0 && op.1 == pair.1 { break true }
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+        if !kept {
+            out.push((pair.0, pair.1.clone()))
+        }
+    }
+    out
+}
+
+priv fn check_place(profile: Profile, place: Place) -> Result<(), str> {
+    if place.page is .Some(pref) {
+        if profile.page_number(pref.id) != .Some(pref.number) {
+            return .Err("The page is not there, or it has a different place now. Read the pages again.")
+        }
+    }
+    if place.open is .Some(open) {
+        if restored_open(profile, open) != open {
+            return .Err("The profile does not have the requested folders.")
+        }
+    }
+    .Ok(())
+}
+
+priv fn all_kind_descriptions(ports: [HandlerPort]) -> Vec<KindDescription> {
+    let out: Vec<KindDescription> = []
+    for port in ports {
+        for desc in port.kinds {
+            out.push(desc.clone())
+        }
+    }
+    out
+}
+
+priv fn port_index_for_kind(ports: [HandlerPort], kind: str) -> Option<u64> {
+    for i in 0u64..ports.len() {
+        for d in ports[i].kinds {
+            if d.kind == kind { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn kind_has_capability(ports: [HandlerPort], kind: str, want_hold: bool, want_long: bool) -> bool {
+    for port in ports {
+        for d in port.kinds {
+            if d.kind == kind {
+                if want_hold { return d.receives_release }
+                if want_long { return d.handles_long_press }
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn send_to_port(ports: [HandlerPort], kind: str, move req: Request) -> bool {
+    let .Some(idx) = port_index_for_kind(ports, kind) else { return false }
+    let r = ports[idx].sender.try_send(move req)
+    match move r {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn emit_event(mut e: Engine, move ev: Event) {
+    e.events.push(move ev)
+}
+
+priv fn record_problem(mut e: Engine, move text: str) {
+    if e.command_result is .Some(.Ok(())) {
+        e.command_result = .Some(.Err(text.clone()))
+    }
+    emit_event(mut e, .Problem(move text))
+}
+
+priv fn record_refuse(mut e: Engine, text: str) {
+    if e.command_result is .Some(.Ok(())) {
+        e.command_result = .Some(.Err(text.clone()))
+    }
+}
+
+priv fn record_notice(mut e: Engine, move text: str) {
+    emit_event(mut e, .Problem(move text))
+}
+
+priv fn find_control_holder(profile: Profile, location: Location, control: oc.core.ControlId) -> Holder {
+    location.holder(profile, control)
+}
+
+priv fn active_page_ref_mut(mut profile: Profile, location: Location, control: oc.core.ControlId) -> Option<u64> {
+    match location.holder(profile, control) {
+        .Folder(fid) => profile.folder_index(fid),
+        .Page(_) => .None,
+    }
+}
+
+priv fn get_page_for_surface(profile: Profile, location: Location, surface: oc.core.SurfaceId) -> Option<view Page> from { profile } {
+    match location.surface_holder(profile, surface) {
+        .Folder(fid) => match profile.folder_index(fid) {
+            .Some(fi) => .Some(profile.folders[fi].page),
+            .None => .None,
+        },
+        .Page(pi) => if pi < profile.pages.len() { .Some(profile.pages[pi]) } else { .None },
+    }
+}
+
+priv fn get_decoded_image(mut e: Engine, rel_path: str) -> Option<view image.Image> from { e } {
+    for i in 0u64..e.decoded_images.len() {
+        if e.decoded_images[i].path == rel_path {
+            return .Some(e.decoded_images[i].img)
+        }
+    }
+    .None
+}
+
+priv fn ensure_decoded_image(mut e: Engine, rel_path: str) needs { std.sys.Fs } {
+    for entry in e.decoded_images {
+        if entry.path == rel_path { return }
+    }
+    if e.store.load_image(rel_path) is .Some(img) {
+        e.decoded_images.push(DecodedImageEntry { path: rel_path.clone(), img: move img })
+    }
+}
+
+priv fn lookup_decoded_copy(entries: [DecodedImageEntry], rel_path: Option<str>) -> Option<image.Image> {
+    let .Some(p) = rel_path else { return .None }
+    for entry in entries {
+        if entry.path == p {
+            return .Some(image.Image {
+                w: entry.img.w,
+                h: entry.img.h,
+                pixels: entry.img.pixels.clone(),
+            })
+        }
+    }
+    .None
+}
+
+priv fn feedback_surface_of(descriptor: oc.core.Descriptor, control: oc.core.ControlId) -> Option<oc.core.SurfaceId> {
+    match descriptor.control(control) {
+        .Some(ctrl) => ctrl.feedback(),
+        .None => .None,
+    }
+}
+
+priv fn newest_feedback_for(
+    descriptor: oc.core.Descriptor,
+    feedback: [FeedbackEntry],
+    surface_id: oc.core.SurfaceId,
+) -> Option<Feedback> {
+    let best_order: u64 = 0u64
+    let best_idx: Option<u64> = .None
+    for i in 0u64..feedback.len() {
+        let entry = feedback[i]
+        if feedback_surface_of(descriptor, entry.binding.control) == .Some(surface_id) {
+            if best_idx.is_none() || entry.order >= best_order {
+                best_order = entry.order
+                best_idx = .Some(i)
+            }
+        }
+    }
+    match best_idx {
+        .Some(idx) => .Some(feedback[idx].feedback.clone()),
+        .None => .None,
+    }
+}
+
+priv fn surface_has_feedback(
+    descriptor: oc.core.Descriptor,
+    feedback: [FeedbackEntry],
+    surface_id: oc.core.SurfaceId,
+) -> bool {
+    for entry in feedback {
+        if feedback_surface_of(descriptor, entry.binding.control) == .Some(surface_id) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn take_snapshot(profile: Profile, profile_id: str, location: Location) -> BindingSnapshot {
+    let holders: Vec<(oc.core.ControlKind, Holder)> = []
+    let pages: Vec<(Holder, Page)> = []
+    let kinds: [oc.core.ControlKind; 4] = [.Key, .Knob, .BarPanel, .TouchBar]
+    for kind in kinds {
+        let ctrl = oc.core.ControlId.new(kind, 0u8)
+        let h = location.holder(profile, ctrl)
+        let seen = for hp in pages {
+            if hp.0 == h { break true }
+        } else {
+            false
+        }
+        if !seen {
+            let pg: Page = match h {
+                .Folder(fid) => match profile.folder_index(fid) {
+                    .Some(fi) => profile.folders[fi].page.clone(),
+                    .None => Page.new(0u64, ""),
+                },
+                .Page(pi) => if pi < profile.pages.len() { profile.pages[pi].clone() } else { Page.new(0u64, "") },
+            }
+            pages.push((h, move pg))
+        }
+        holders.push((kind, h))
+    }
+    let bindings = location.bindings(profile)
+    BindingSnapshot {
+        profile_id: profile_id.clone(),
+        holders: move holders,
+        pages: move pages,
+        bindings: move bindings,
+    }
+}
+
+priv fn cached_image_eq(a: image.Image, b: image.Image) -> bool {
+    a.w == b.w && a.h == b.h && a.pixels == b.pixels
+}
+
+priv fn save_settings_now(mut e: Engine, now_ns: u64) needs { std.sys.Fs } {
+    if !e.settings.should_flush(now_ns) { return }
+    let all = try { load_device_settings_file(e.profiles.dir)? }
+    let entries: Vec<(str, DeviceSettings)> = match move all {
+        .Ok(v) => move v,
+        .Err(_) => [],
+    }
+    let found = false
+    for i in 0u64..entries.len() {
+        if entries[i].0 == e.descriptor.model {
+            entries[i].1 = e.settings.value.clone()
+            found = true
+            break
+        }
+    }
+    if !found {
+        entries.push((e.descriptor.model.clone(), e.settings.value.clone()))
+    }
+    let res = try { save_device_settings_file(e.profiles.dir, entries)? }
+    match move res {
+        .Ok(()) => e.settings.record_saved(),
+        .Err(err) => {
+            if e.settings.record_failed(now_ns) {
+                record_notice(mut e, "OpenCraft could not save the device settings: ${err.describe()}")
+            }
+        },
+    }
+}
+
+priv fn save_profile_now(mut e: Engine, now_ns: u64) needs { std.sys.Fs } {
+    if !e.profile.should_flush(now_ns) { return }
+    let res = try { e.store.save(e.profile.value)? }
+    match move res {
+        .Ok(()) => e.profile.record_saved(),
+        .Err(err) => {
+            if e.profile.record_failed(now_ns) {
+                record_notice(mut e, "OpenCraft could not save the profile: ${err.describe()}")
+            }
+        },
+    }
+}
+
+priv fn load_settings_for_model(mut e: Engine) needs { std.sys.Fs } {
+    let support = e.descriptor.settings
+    let res = try { load_device_settings_file(e.profiles.dir)? }
+    match move res {
+        .Ok(entries) => {
+            let loaded: DeviceSettings = for pair in entries {
+                if pair.0 == e.descriptor.model { break pair.1.fit(support) }
+            } else {
+                DeviceSettings.defaults(support)
+            }
+            e.settings.load(move loaded, true)
+        },
+        .Err(err) => {
+            e.settings.load(DeviceSettings.defaults(support), false)
+            record_notice(mut e, "OpenCraft could not use the device settings file: ${err.describe()}")
+        },
+    }
+}
+
+priv fn send_settings_event(mut e: Engine) {
+    emit_event(mut e, .DeviceSettings(e.settings.value.clone()))
+}
+
+priv fn send_profiles_event(mut e: Engine) {
+    let default_id = e.list.default_id() ?? e.profile_id.clone()
+    emit_event(mut e, .Profiles {
+        profiles: e.list.entries.clone(),
+        active: e.profile_id.clone(),
+        default: move default_id,
+        cause: e.cause.clone(),
+    })
+}
+
+priv fn send_follow_event(mut e: Engine) {
+    emit_event(mut e, .FollowFrontApplication(e.front_switch.follow))
+}
+
+priv fn send_history_event(mut e: Engine) {
+    let (u, r) = e.history.names()
+    emit_event(mut e, .History { undo: move u, redo: move r })
+}
+
+priv fn send_pages_and_bindings(mut e: Engine) {
+    let names: Vec<str> = []
+    let ids: Vec<u64> = []
+    for pg in e.profile.value.pages {
+        names.push(pg.name.clone())
+        ids.push(pg.id)
+    }
+    let folders: Vec<FolderEntry> = []
+    for f in e.profile.value.folders {
+        folders.push(FolderEntry { id: f.id, name: f.page.name.clone() })
+    }
+    emit_event(mut e, .Pages {
+        names: move names,
+        ids: move ids,
+        location: e.location.clone(),
+        first: e.profile.value.first_page(),
+        folders: move folders,
+    })
+    let bindings = e.location.bindings(e.profile.value)
+    for pair in bindings {
+        let available = port_index_for_kind(e.ports, pair.1.kind).is_some()
+        emit_event(mut e, .Binding(BindingState {
+            binding: pair.0,
+            action: .Some(pair.1.clone()),
+            available,
+            inert_by: .None,
+        }))
+    }
+}
+
+priv fn send_model_event(mut e: Engine) {
+    emit_event(mut e, .Layout(DeviceLayout.from_descriptor(e.descriptor)))
+    emit_event(mut e, .Kinds(all_kind_descriptions(e.ports)))
+}
+
+priv fn disappear_bindings(e: Engine, bindings: [(BindingId, Action)]) {
+    for pair in bindings {
+        let _ = send_to_port(e.ports, pair.1.kind, .Disappear { binding: pair.0 })
+    }
+}
+
+priv fn appear_bindings(e: Engine, bindings: [(BindingId, Action)]) {
+    for pair in bindings {
+        let _ = send_to_port(e.ports, pair.1.kind, .Appear { binding: pair.0, action: pair.1.clone() })
+    }
+}
+
+priv fn set_step(mut e: Engine, binding: BindingId, step: Option<u64>) {
+    let existing: Option<u64> = for i in 0u64..e.steps.len() {
+        if e.steps[i].binding == binding { break .Some(i) }
+    } else {
+        .None
+    }
+    let changed = match (existing, step) {
+        (.Some(i), .Some(val)) => {
+            let diff = e.steps[i].step != val
+            e.steps[i].step = val
+            diff
+        },
+        (.Some(i), .None) => {
+            let _ = vec_drop(mut e.steps, i)
+            true
+        },
+        (.None, .Some(val)) => {
+            e.steps.push(StepEntry { binding, step: val })
+            true
+        },
+        (.None, .None) => false,
+    }
+    if changed {
+        emit_event(mut e, .Step { binding, step })
+    }
+}
+
+priv fn cancel_hold(mut e: Engine, control: oc.core.ControlId) {
+    for i in 0u64..e.held.len() {
+        if e.held[i].control == control {
+            let .Some(h) = vec_take(mut e.held, i) else { return }
+            let _ = send_to_port(e.ports, h.kind, .HoldEnd { binding: h.binding })
+            return
+        }
+    }
+}
+
+priv fn cancel_control(mut e: Engine, control: oc.core.ControlId) {
+    e.gestures.cancel(control)
+    cancel_hold(mut e, control)
+}
+
+priv fn cancel_all_gestures(mut e: Engine) {
+    e.gestures.cancel_all()
+    let held = std.mem.replace(mut e.held, [])
+    while !held.is_empty() {
+        if vec_pop(mut held) is .Some(h) {
+            let _ = send_to_port(e.ports, h.kind, .HoldEnd { binding: h.binding })
+        }
+    }
+}
+
+priv fn refresh_background(mut e: Engine) needs { std.sys.Fs } {
+    let active_bg: Option<Background> = if e.location.page < e.profile.value.pages.len() {
+        e.profile.value.pages[e.location.page].background.clone()
+    } else {
+        .None
+    }
+    if e.background_sent && e.background_spec == active_bg {
+        return
+    }
+    e.background_spec = active_bg.clone()
+    e.background_sent = true
+
+    match e.descriptor.background() {
+        .None => {
+            e.background = .None
+            emit_event(mut e, .Background(BackgroundState.empty()))
+        },
+        .Some(bg_surf) => {
+            match active_bg {
+                .None => {
+                    e.background = .None
+                    emit_event(mut e, .Background(BackgroundState.empty()))
+                },
+                .Some(bg) => {
+                    let pic_copy: Option<image.Image> = match bg {
+                        .Image { image: path, .. } => {
+                            let path_owned = path.clone()
+                            ensure_decoded_image(mut e, path_owned)
+                            lookup_decoded_copy(e.decoded_images, .Some(path_owned))
+                        },
+                        .Color(_) => .None,
+                    }
+                    let pic_view: Option<view image.Image> = match pic_copy {
+                        .Some(p) => .Some(p),
+                        .None => .None,
+                    }
+                    let rendered = render_background_image(
+                        Size { width: bg_surf.width.to_u32(), height: bg_surf.height.to_u32() },
+                        bg.clone(),
+                        pic_view,
+                    )
+                    e.background = .Some(image.Image {
+                        w: rendered.w,
+                        h: rendered.h,
+                        pixels: rendered.pixels.clone(),
+                    })
+                    emit_event(mut e, .Background(BackgroundState {
+                        background: .Some(bg),
+                        image: .Some(move rendered),
+                    }))
+                },
+            }
+        },
+    }
+}
+
+priv fn render_surface_at(mut e: Engine, surf: oc.core.Surface) -> Option<oc.core.SurfaceId> needs { std.sys.Fs, TextRenderer } {
+    let content = e.location.content(e.profile.value, surf.id)
+    if content.base.image is .Some(p) { ensure_decoded_image(mut e, p) }
+    if content.on_face is .Some(onf) {
+        if onf.image is .Some(p) { ensure_decoded_image(mut e, p) }
+    }
+    let base_copy = lookup_decoded_copy(e.decoded_images, content.base.image)
+    let on_copy: Option<image.Image> = match content.on_face {
+        .Some(onf) => lookup_decoded_copy(e.decoded_images, onf.image),
+        .None => .None,
+    }
+    let base_size: Option<(u32, u32)> = match base_copy {
+        .Some(b) => .Some((b.w, b.h)),
+        .None => .None,
+    }
+    let on_size: Option<(u32, u32)> = match on_copy {
+        .Some(o) => .Some((o.w, o.h)),
+        .None => .None,
+    }
+    let base_view: Option<view image.Image> = match base_copy {
+        .Some(b) => .Some(b),
+        .None => .None,
+    }
+    let on_view: Option<view image.Image> = match on_copy {
+        .Some(o) => .Some(o),
+        .None => .None,
+    }
+
+    let sz = Size { width: surf.width.to_u32(), height: surf.height.to_u32() }
+    let backdrop_copy: Option<image.Image> = match e.background {
+        .Some(bg) => .Some(crop_image(bg, surf.x.to_u32(), surf.y.to_u32(), sz.width, sz.height)),
+        .None => .None,
+    }
+    let backdrop_view: Option<view image.Image> = match backdrop_copy {
+        .Some(b) => .Some(b),
+        .None => .None,
+    }
+    let fb = newest_feedback_for(e.descriptor, e.feedback, surf.id)
+    let has_fb = surface_has_feedback(e.descriptor, e.feedback, surf.id)
+    let img = surface_image_with_on(
+        sz,
+        content,
+        e.profile.value.default_label_style,
+        base_view,
+        on_view,
+        e.icons,
+        fb.clone(),
+        backdrop_view,
+    )
+
+    let states: Option<StateImages> = match fb {
+        .Some(f) => match f.state {
+            .Some(now_st) => {
+                let alt = other_feedback(f)
+                let alt_img = surface_image_with_on(
+                    sz,
+                    content,
+                    e.profile.value.default_label_style,
+                    base_view,
+                    on_view,
+                    e.icons,
+                    .Some(alt),
+                    backdrop_view,
+                )
+                let (off_img, on_img): (image.Image, image.Image) = if now_st == .On {
+                    (move alt_img, image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() })
+                } else {
+                    (image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() }, move alt_img)
+                }
+                .Some(StateImages { now: now_st, off: move off_img, on: move on_img })
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+
+    let changed = true
+    let found_idx: Option<u64> = for i in 0u64..e.images.len() {
+        if e.images[i].id == surf.id { break .Some(i) }
+    } else {
+        .None
+    }
+    match found_idx {
+        .Some(idx) => {
+            if cached_image_eq(e.images[idx].image, img)
+                && e.images[idx].content == content
+                && e.images[idx].has_feedback == has_fb
+            {
+                changed = false
+            } else {
+                e.images[idx].image = image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() }
+                e.images[idx].content = content.clone()
+                e.images[idx].has_feedback = has_fb
+            }
+        },
+        .None => {
+            e.images.push(SurfaceCacheEntry {
+                id: surf.id,
+                image: image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() },
+                content: content.clone(),
+                has_feedback: has_fb,
+            })
+        },
+    }
+
+    if changed {
+        emit_event(mut e, .Surface(SurfaceState {
+            id: surf.id,
+            content: move content,
+            image: move img,
+            image_size: base_size,
+            on_image_size: on_size,
+            states: move states,
+        }))
+        .Some(surf.id)
+    } else {
+        .None
+    }
+}
+
+priv fn link_error(mut e: Engine, err: oc.core.DeviceError) {
+    let detail = err.describe()
+    if e.link_problem != .Some(detail.clone()) {
+        e.link_problem = .Some(move detail)
+        record_notice(mut e, device_problem_text(err))
+    }
+}
+
+priv fn encode_surface_image(e: Engine, surf: oc.core.Surface) -> Option<(u8, Vec<u8>)> {
+    let .Some(slot) = surf.slot else { return .None }
+    let img_opt: Option<view image.Image> = for i in 0u64..e.images.len() {
+        if e.images[i].id == surf.id { break .Some(e.images[i].image) }
+    } else {
+        .None
+    }
+    let .Some(img) = img_opt else { return .None }
+    let q = oc.core.jpeg_quality_for(surf)
+    let res = try { oc.core.encode_for(surf, img, q)? }
+    match move res {
+        .Ok(bytes) => .Some((slot, move bytes)),
+        .Err(_) => .None,
+    }
+}
+
+priv fn send_surface_batch(mut e: Engine, send_bg: bool, ids: [oc.core.SurfaceId]) needs { oc.core.HidTransport } {
+    if e.power.state != .Awake || !e.link.is_connected() || e.needs_draw { return }
+    let encoded: Vec<(u8, Vec<u8>)> = []
+    for id in ids {
+        if e.descriptor.surface(id) is .Some(surf) {
+            if encode_surface_image(e, surf) is .Some(pair) {
+                encoded.push(move pair)
+            }
+        }
+    }
+    let bg_data: Option<Vec<u8>> = if send_bg {
+        match e.descriptor.background() {
+            .Some(bg_surf) => match e.background {
+                .Some(img) => {
+                    let q = oc.core.jpeg_quality_for(bg_surf)
+                    let r = try { oc.core.encode_for(bg_surf, img, q)? }
+                    match move r {
+                        .Ok(b) => .Some(move b),
+                        .Err(_) => .None,
+                    }
+                },
+                .None => .None,
+            },
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    let clear_bg = send_bg && e.descriptor.background().is_some() && e.background.is_none()
+    if encoded.is_empty() && bg_data.is_none() && !clear_bg { return }
+
+    let dev_res = try {
+        let dev = e.link.device_view()?
+        if bg_data is .Some(bd) { dev.send_background(bd)? }
+        else if clear_bg { dev.clear_background()? }
+        for pair in encoded {
+            dev.send_image(pair.0, pair.1)?
+        }
+        dev.commit()?
+    }
+    let err_opt: Option<oc.core.DeviceError> = match move dev_res {
+        .Ok(()) => .None,
+        .Err(err) => .Some(err),
+    }
+    let need_redraw = match err_opt {
+        .None => false,
+        .Some(.Disconnected) => false,
+        .Some(err) => {
+            link_error(mut e, err)
+            true
+        },
+    }
+    e.link.finish_device_op(err_opt)
+    if need_redraw { e.needs_draw = true }
+}
+
+priv fn draw_all_surfaces(mut e: Engine) needs { oc.core.HidTransport, oc.core.SleepClock } {
+    if e.power.state != .Awake {
+        apply_dark(mut e)
+        return
+    }
+    let now = oc.core.SleepClock.now_ns()
+    if e.power.ready_after_ns is .Some(at) && now < at {
+        e.needs_draw = true
+        return
+    }
+    e.power.ready_after_ns = .None
+
+    let encoded: Vec<(u8, Vec<u8>)> = []
+    for surf in e.descriptor.slot_surfaces() {
+        if encode_surface_image(e, surf) is .Some(pair) {
+            encoded.push(move pair)
+        }
+    }
+    let bg_data: Option<Vec<u8>> = match e.descriptor.background() {
+        .Some(bg_surf) => match e.background {
+            .Some(img) => {
+                let q = oc.core.jpeg_quality_for(bg_surf)
+                let r = try { oc.core.encode_for(bg_surf, img, q)? }
+                match move r {
+                    .Ok(b) => .Some(move b),
+                    .Err(_) => .None,
+                }
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let cmds = SettingCommands.from_settings(e.settings.value, e.descriptor.settings)
+    let brightness = e.settings.value.brightness
+
+    let dev_res = try {
+        let dev = e.link.device_view()?
+        dev.start(brightness)?
+        for c in cmds.after_start() {
+            dev.send(c)?
+        }
+        if bg_data is .Some(bd) {
+            dev.send_background(bd)?
+        } else if e.descriptor.background().is_some() {
+            dev.clear_background()?
+        }
+        for pair in encoded {
+            dev.send_image(pair.0, pair.1)?
+        }
+        dev.commit()?
+    }
+    let err_opt: Option<oc.core.DeviceError> = match move dev_res {
+        .Ok(()) => .None,
+        .Err(err) => .Some(err),
+    }
+    let failed = match err_opt {
+        .None => {
+            e.link_problem = .None
+            false
+        },
+        .Some(.Disconnected) => false,
+        .Some(err) => {
+            link_error(mut e, err)
+            true
+        },
+    }
+    e.link.finish_device_op(err_opt)
+    e.needs_draw = failed
+}
+
+priv fn apply_dark(mut e: Engine) needs { oc.core.HidTransport } {
+    if !e.link.is_connected() { return }
+    let dev_res = try {
+        let dev = e.link.device_view()?
+        dev.stop()?
+    }
+    let err_opt: Option<oc.core.DeviceError> = match move dev_res {
+        .Ok(()) => .None,
+        .Err(err) => .Some(err),
+    }
+    e.link.finish_device_op(err_opt)
+}
+
+priv fn redraw_all(mut e: Engine, only_ids: Option<[oc.core.SurfaceId]>) needs { std.sys.Fs, oc.core.HidTransport, TextRenderer } {
+    let bg_before = e.background_spec.clone()
+    let bg_sent_before = e.background_sent
+    if only_ids.is_none() {
+        refresh_background(mut e)
+    }
+    let bg_changed = !bg_sent_before || bg_before != e.background_spec
+    let dirty: Vec<oc.core.SurfaceId> = []
+    match only_ids {
+        .Some(ids) => {
+            for id in ids {
+                if e.descriptor.surface(id) is .Some(surf) && surf.slot.is_some() {
+                    if render_surface_at(mut e, surf) is .Some(did) {
+                        dirty.push(did)
+                    }
+                }
+            }
+        },
+        .None => {
+            for surf in e.descriptor.slot_surfaces() {
+                if render_surface_at(mut e, surf) is .Some(did) {
+                    dirty.push(did)
+                }
+            }
+        },
+    }
+    if e.link.is_connected() && !e.needs_draw && (bg_changed || !dirty.is_empty()) {
+        send_surface_batch(mut e, bg_changed, dirty)
+    }
+}
+
+priv fn load_profile_into_engine(mut e: Engine, id: str) needs { std.sys.Fs } {
+    let store = e.profiles.store(id)
+    let res = try { store.load()? }
+    let (prof, writable): (Profile, bool) = match move res {
+        .Ok(loaded) => {
+            if loaded.backup is .Some(bak) {
+                record_notice(mut e, "OpenCraft backed up an unusable profile file to ${bak.path}.")
+            }
+            (move loaded.profile, true)
+        },
+        .Err(err) => {
+            record_notice(mut e, "OpenCraft could not read profile ${id}: ${err.describe()}")
+            (Profile.for_model(e.descriptor.model.clone(), DEFAULT_PROFILE_NAME.clone(), []), false)
+        },
+    }
+    e.profile_id = id.clone()
+    e.store = move store
+    e.profile.load(move prof, writable)
+    e.decoded_images = []
+    e.background_sent = false
+    e.background_spec = .None
+    e.location = Location.start()
+    e.location.page = e.profile.value.first_page()
+}
+
+priv fn open_profiles(mut e: Engine) needs { std.sys.Fs } {
+    let model = e.descriptor.model
+    let state = e.profiles.load_state()
+    e.front_switch = FrontSwitch.new(state.follow_front)
+    e.cause = .Selected
+    let entries = e.profiles.list(model)
+    e.list = ProfileList.new(move entries, state.get_default(model))
+    let recorded: Option<str> = match state.get_active(model) {
+        .Some(id) if e.list.find_index(id).is_some() => .Some(id.clone()),
+        _ => .None,
+    }
+    let chosen: Option<str> = match recorded {
+        .Some(id) => .Some(move id),
+        .None => if !e.list.entries.is_empty() { .Some(e.list.entries[0].id.clone()) } else { .None },
+    }
+    match move chosen {
+        .Some(id) => load_profile_into_engine(mut e, id),
+        .None => {
+            let id = e.profiles.new_id(DEFAULT_PROFILE_NAME.clone())
+            let prof = Profile.for_model(model.clone(), DEFAULT_PROFILE_NAME.clone(), [])
+            e.profile_id = id.clone()
+            e.store = e.profiles.store(id.clone())
+            e.profile.load(move prof, true)
+            e.list.upsert(ProfileEntry.empty(move id, DEFAULT_PROFILE_NAME.clone()))
+            e.decoded_images = []
+            e.background_sent = false
+            e.background_spec = .None
+            e.location = Location.start()
+        },
+    }
+}
+
+priv fn save_state_active(mut e: Engine) needs { std.sys.Fs } {
+    let st = e.profiles.load_state()
+    st.set_active(e.descriptor.model.clone(), e.profile_id.clone())
+    st.follow_front = e.front_switch.follow
+    if e.list.default_id() is .Some(did) {
+        st.set_default(e.descriptor.model.clone(), did)
+    }
+    let r = try { e.profiles.save_state(st)? }
+    match move r {
+        .Ok(()) => {},
+        .Err(err) => record_notice(mut e, "OpenCraft could not save state: ${err.describe()}"),
+    }
+}
+
+priv fn restart_idle(mut e: Engine) needs { oc.core.SleepClock } {
+    let now = oc.core.SleepClock.now_ns()
+    let off_ns = e.settings.value.screen_off_minutes.to_u64() * 60_000_000_000u64
+    e.power.idle_deadline_ns = if off_ns > 0u64 { .Some(now + off_ns) } else { .None }
+}
+
+priv fn set_display_state(mut e: Engine, next_state: DisplayState) needs { oc.core.HidTransport, oc.core.SleepClock } {
+    if e.power.state == next_state { return }
+    e.power.state = next_state
+    if next_state == .Awake {
+        e.power.ready_after_ns = .None
+        restart_idle(mut e)
+        e.needs_draw = true
+    } else {
+        cancel_all_gestures(mut e)
+        apply_dark(mut e)
+    }
+}
+
+priv fn handle_power_notice(mut e: Engine, notice: PowerNotice) needs { oc.core.HidTransport, oc.core.SleepClock } {
+    match notice {
+        .WillSleep => {
+            e.power.sleeping = true
+            cancel_all_gestures(mut e)
+            set_display_state(mut e, .DeviceSleep)
+            emit_event(mut e, .Disconnected)
+        },
+        .DidWake => {
+            e.power.sleeping = false
+            e.power.ready_after_ns = .Some(oc.core.SleepClock.now_ns() + 1_000_000_000u64)
+            if !e.power.system_off() {
+                set_display_state(mut e, .Awake)
+            }
+        },
+        .DisplaysSleep => {
+            e.power.displays_asleep = true
+            set_display_state(mut e, .DeviceSleep)
+        },
+        .DisplaysWake => {
+            e.power.displays_asleep = false
+            if !e.power.system_off() {
+                set_display_state(mut e, .Awake)
+            }
+        },
+        .Locked => {
+            e.power.locked = true
+            set_display_state(mut e, .DeviceSleep)
+        },
+        .Unlocked => {
+            e.power.locked = false
+            if !e.power.system_off() {
+                set_display_state(mut e, .Awake)
+            }
+        },
+    }
+}
+
+priv fn consume_dark_input(mut e: Engine, ev: oc.core.InputEvent) -> bool needs { oc.core.HidTransport, oc.core.SleepClock } {
+    if e.power.state == .Awake {
+        restart_idle(mut e)
+        return false
+    }
+    // Never wake while locked or asleep.
+    if e.power.system_off() { return true }
+    // Idle-dark device: consume the waking press (and matching release) to avoid accidental invocation.
+    match ev.gesture {
+        .Press | .Push => {
+            e.power.consumed_key = .Some(ev.control)
+            set_display_state(mut e, .Awake)
+            true
+        },
+        .Release => {
+            if e.power.consumed_key == .Some(ev.control) {
+                e.power.consumed_key = .None
+            }
+            true
+        },
+        _ => {
+            set_display_state(mut e, .Awake)
+            true
+        },
+    }
+}
+
+priv fn dispatch_gestures(mut e: Engine, dispatches: [Dispatch]) {
+    for d in dispatches {
+        match d {
+            .Invoke { control, gesture } => {
+                match e.location.binding(e.profile.value, control, gesture) {
+                    .Some((binding, action)) => {
+                        if send_to_port(e.ports, action.kind, .Invoke { binding, action: action.clone() }) {
+                            e.counters.invokes_sent += 1u64
+                        }
+                    },
+                    .None => {
+                        if gesture == .LongPress && control.kind == .Key {
+                            if e.location.binding(e.profile.value, control, .Press) is .Some((binding, action)) {
+                                if kind_has_capability(e.ports, action.kind, false, true) {
+                                    if send_to_port(e.ports, action.kind, .LongPress { binding, action: action.clone() }) {
+                                        e.counters.invokes_sent += 1u64
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            },
+            .HoldStart(control) => {
+                if !kind_has_capability(e.ports, match e.location.binding(e.profile.value, control, .Press) {
+                    .Some(p) => p.1.kind,
+                    .None => "",
+                }, true, false) {
+                    continue
+                }
+                cancel_hold(mut e, control)
+                if e.location.binding(e.profile.value, control, .Press) is .Some((binding, action)) {
+                    let kind = action.kind.clone()
+                    if send_to_port(e.ports, kind, .HoldStart { binding, action: action.clone() }) {
+                        e.counters.invokes_sent += 1u64
+                        e.held.push(HeldEntry { control, binding, kind })
+                    }
+                }
+            },
+            .HoldEnd(control) => {
+                cancel_hold(mut e, control)
+            },
+        }
+    }
+}
+
+priv fn handle_input(mut e: Engine, ev: oc.core.InputEvent) needs { oc.core.SleepClock } {
+    let now = oc.core.SleepClock.now_ns()
+    let has_long: bool = e.location.binding(e.profile.value, ev.control, .LongPress).is_some()
+        || (ev.control.kind == .Key && match e.location.binding(e.profile.value, ev.control, .Press) {
+            .Some(p) => kind_has_capability(e.ports, p.1.kind, false, true),
+            .None => false,
+        })
+    let has_double = e.location.binding(e.profile.value, ev.control, .DoublePress).is_some()
+    let press_holds: bool = match e.location.binding(e.profile.value, ev.control, .Press) {
+        .Some(p) => kind_has_capability(e.ports, p.1.kind, true, false),
+        .None => false,
+    }
+    let facts = KeyFacts {
+        press_receives_release: press_holds,
+        long_press: has_long,
+        double_press: has_double,
+    }
+    let dispatches = e.gestures.input(ev, now, facts)
+    dispatch_gestures(mut e, dispatches)
+}
+
+priv fn apply_face_edit_to_face(mut e: Engine, mut face: SurfaceFace, edit: FaceEdit) -> bool needs { std.sys.Fs } {
+    match edit {
+        .SetLabel { label } => {
+            let next: Option<str> = match label {
+                .Some(s) if !s.is_empty() => .Some(s.clone()),
+                _ => .None,
+            }
+            if face.label == next { return false }
+            face.label = move next
+            true
+        },
+        .SetLabelStyle { change } => {
+            let before = face.label_style.clone()
+            face.label_style.apply(change.clone())
+            face.label_style != before
+        },
+        .SetColor { color } => {
+            if face.color == color { return false }
+            face.color = color
+            true
+        },
+        .SetIcon { icon } => {
+            if icon is .Some(ic) {
+                if e.icons.get(ic.name).is_none() {
+                    record_problem(mut e, "Unknown icon \"${ic.name}\".")
+                    return false
+                }
+                face.image = .None
+                face.image_crop = .None
+                face.icon = .Some(ic.clone())
+                true
+            } else {
+                let changed = face.icon.is_some() || face.image.is_some()
+                face.icon = .None
+                face.image = .None
+                face.image_crop = .None
+                changed
+            }
+        },
+        .SetImage { path } => {
+            match path {
+                .None => {
+                    let changed = face.image.is_some()
+                    face.image = .None
+                    face.image_crop = .None
+                    changed
+                },
+                .Some(src_path) => {
+                    let bytes_res = try { std.sys.Fs.read(src_path)? }
+                    let bytes = match move bytes_res {
+                        .Ok(b) => move b,
+                        .Err(err) => {
+                            record_problem(mut e, "Could not read image ${src_path}: $err")
+                            return false
+                        },
+                    }
+                    let imp_res = try { e.store.import_image(bytes, IMAGE_IMPORT_MAX, IMAGE_IMPORT_MAX)? }
+                    match move imp_res {
+                        .Ok(rel) => {
+                            face.icon = .None
+                            face.image = .Some(move rel)
+                            true
+                        },
+                        .Err(err) => {
+                            record_problem(mut e, "Could not import image: ${err.describe()}")
+                            false
+                        },
+                    }
+                },
+            }
+        },
+        .SetImageCrop { crop } => {
+            if face.image.is_none() { return false }
+            let next: Option<ImageCrop> = match crop {
+                .Some(c) => {
+                    let cl = c.clamped()
+                    if cl.is_fit() { .None } else { .Some(cl) }
+                },
+                .None => .None,
+            }
+            if face.image_crop == next { return false }
+            face.image_crop = next
+            true
+        },
+    }
+}
+
+priv fn apply_face_command(
+    mut e: Engine,
+    surface: oc.core.SurfaceId,
+    edit: FaceEdit,
+    on_face: bool,
+) -> bool needs { std.sys.Fs } {
+    if e.descriptor.surface(surface).is_none() {
+        record_problem(mut e, "Unknown surface ${surface.label()}.")
+        return false
+    }
+    let content = e.location.content(e.profile.value, surface)
+    let changed = if on_face {
+        content.ensure_on_face()
+        match content.on_face {
+            .Some(f) => {
+                let owned_f = f.clone()
+                let ch = apply_face_edit_to_face(mut e, mut owned_f, edit)
+                if ch { content.on_face = .Some(move owned_f) }
+                ch
+            },
+            .None => false,
+        }
+    } else {
+        apply_face_edit_to_face(mut e, mut content.base, edit)
+    }
+    if !changed { return false }
+
+    match e.location.surface_holder(e.profile.value, surface) {
+        .Folder(fid) => {
+            if e.profile.value.folder_index(fid) is .Some(fi) {
+                let _ = e.profile.value.folders[fi].page.set_content(surface, move content)
+                true
+            } else {
+                false
+            }
+        },
+        .Page(pi) => {
+            if pi < e.profile.value.pages.len() {
+                let _ = e.profile.value.pages[pi].set_content(surface, move content)
+                true
+            } else {
+                false
+            }
+        },
+    }
+}
+
+priv fn apply_profile_switch(mut e: Engine, id: str, cause: ActiveCause) needs { std.sys.Fs, oc.core.HidTransport, TextRenderer, oc.core.SleepClock } {
+    if id == e.profile_id {
+        e.cause = cause.clone()
+        send_profiles_event(mut e)
+        return
+    }
+    let before = take_snapshot(e.profile.value, e.profile_id, e.location)
+    let now = oc.core.SleepClock.now_ns()
+    if e.profile.writable && !e.store.exists() {
+        e.profile.mark()
+    }
+    save_profile_now(mut e, now)
+    e.history.switch_profile(e.profile_id.clone(), id)
+    load_profile_into_engine(mut e, id.clone())
+    e.cause = cause.clone()
+    let after = take_snapshot(e.profile.value, e.profile_id, e.location)
+    let gone = bindings_diff(before, after)
+    let arrived = bindings_diff(after, before)
+    for pair in gone { cancel_control(mut e, pair.0.control) }
+    for pair in arrived { cancel_control(mut e, pair.0.control) }
+    disappear_bindings(e, gone)
+    e.feedback = []
+    e.steps = []
+    redraw_all(mut e, .None)
+    send_profiles_event(mut e)
+    send_pages_and_bindings(mut e)
+    send_history_event(mut e)
+    appear_bindings(e, arrived)
+    save_state_active(mut e)
+}
+
+priv fn execute_inner(mut e: Engine, move cmd: Command, in_group: bool) -> (bool, bool) needs { std.sys.Fs, oc.core.HidTransport, TextRenderer, oc.core.SleepClock } {
+    // Returns (go_on, mutated_pages).
+    let before_pages: Option<(SavedProfile, Location)> = if !in_group && step_of(cmd, e.location).is_some() {
+        .Some((
+            SavedProfile {
+                pages: e.profile.value.pages.clone(),
+                folders: e.profile.value.folders.clone(),
+            },
+            e.location.clone(),
+        ))
+    } else {
+        .None
+    }
+    let step_meta: Option<(str, Option<EditTarget>)> = if !in_group { step_of(cmd, e.location) } else { .None }
+    let before_snap = take_snapshot(e.profile.value, e.profile_id, e.location)
+    let page_before = e.location.page
+    let profile_before = e.profile_id.clone()
+    let mutated = false
+    let go_on = true
+
+    match move cmd {
+        .Stop => {
+            go_on = false
+        },
+        .OnFace { surface, edit } => {
+            mutated = apply_face_command(mut e, surface, edit, true)
+        },
+        .SetLabel { surface, label } => {
+            mutated = apply_face_command(mut e, surface, .SetLabel { label }, false)
+        },
+        .SetLabelStyle { surface, change } => {
+            mutated = apply_face_command(mut e, surface, .SetLabelStyle { change }, false)
+        },
+        .SetColor { surface, color } => {
+            mutated = apply_face_command(mut e, surface, .SetColor { color }, false)
+        },
+        .SetImage { surface, path } => {
+            mutated = apply_face_command(mut e, surface, .SetImage { path }, false)
+        },
+        .SetIcon { surface, icon } => {
+            mutated = apply_face_command(mut e, surface, .SetIcon { icon }, false)
+        },
+        .SetImageCrop { surface, crop } => {
+            mutated = apply_face_command(mut e, surface, .SetImageCrop { crop }, false)
+        },
+        .SetBinding { binding, action } => {
+            if !e.location.shows(binding) {
+                record_problem(mut e, "Binding page does not match active location.")
+            } else {
+                mutated = match e.location.holder(e.profile.value, binding.control) {
+                    .Folder(fid) => match e.profile.value.folder_index(fid) {
+                        .Some(fi) => e.profile.value.folders[fi].page.set_binding(binding.control, binding.gesture, move action),
+                        .None => false,
+                    },
+                    .Page(pi) => if pi < e.profile.value.pages.len() {
+                        e.profile.value.pages[pi].set_binding(binding.control, binding.gesture, move action)
+                    } else {
+                        false
+                    },
+                }
+            }
+        },
+        .SetBackground { page, background } => {
+            if e.descriptor.background().is_none() {
+                record_problem(mut e, "This device model does not support a page background.")
+            } else if page >= e.profile.value.pages.len() {
+                record_problem(mut e, "Page ${page} does not exist.")
+            } else {
+                match background {
+                    .None => {
+                        if e.profile.value.pages[page].background.is_some() {
+                            e.profile.value.pages[page].background = .None
+                            mutated = true
+                        }
+                    },
+                    .Some(.Color(c)) => {
+                        e.profile.value.pages[page].background = .Some(.Color(c))
+                        mutated = true
+                    },
+                    .Some(.Image { path, fit }) => {
+                        let bytes_res = try { std.sys.Fs.read(path)? }
+                        match move bytes_res {
+                            .Ok(bytes) => {
+                                let (bw, bh) = e.descriptor.display_size()
+                                let imp = try { e.store.import_image(bytes, bw.to_u32() * 2u32, bh.to_u32() * 2u32)? }
+                                match move imp {
+                                    .Ok(rel) => {
+                                        e.profile.value.pages[page].background = .Some(.Image { image: move rel, fit })
+                                        mutated = true
+                                    },
+                                    .Err(err) => record_problem(mut e, "Could not import background: ${err.describe()}"),
+                                }
+                            },
+                            .Err(err) => record_problem(mut e, "Could not read background ${path}: $err"),
+                        }
+                    },
+                }
+            }
+        },
+        .SetBackgroundFit { page, fit } => {
+            if page < e.profile.value.pages.len() {
+                if e.profile.value.pages[page].background is .Some(.Image { image: img_p, .. }) {
+                    e.profile.value.pages[page].background = .Some(.Image { image: img_p.clone(), fit })
+                    mutated = true
+                }
+            }
+        },
+        .SelectPage { page } => {
+            if page >= e.profile.value.pages.len() {
+                record_problem(mut e, "Page ${page} does not exist.")
+            } else if e.location.page != page || !e.location.open.is_empty() {
+                e.location.page = page
+                e.location.open = []
+            }
+        },
+        .AddPage { copy_of } => {
+            let new_id = next_id_from_seed(e.profile.value.pages.len() + 100u64)
+            let name = e.profile.value.new_page_name()
+            let new_page: Page = match copy_of {
+                .Some(idx) if idx < e.profile.value.pages.len() => {
+                    let cp = e.profile.value.pages[idx].clone()
+                    cp.id = new_id
+                    cp.name = move name
+                    move cp
+                },
+                .Some(_) => {
+                    record_problem(mut e, "Source page does not exist.")
+                    Page.new(new_id, move name)
+                },
+                .None => Page.new(new_id, move name),
+            }
+            let at = e.profile.value.add_page(move new_page)
+            e.location.page = at
+            e.location.open = []
+            mutated = true
+        },
+        .RenamePage { page, name } => {
+            let trimmed = name.trim()
+            if trimmed.is_empty() {
+                record_problem(mut e, "Page name cannot be empty.")
+            } else if page >= e.profile.value.pages.len() {
+                record_problem(mut e, "Page ${page} does not exist.")
+            } else if e.profile.value.pages[page].name != trimmed {
+                e.profile.value.pages[page].name = move trimmed
+                mutated = true
+            }
+        },
+        .MovePage { page, to } => {
+            let active_id: Option<u64> = if e.location.page < e.profile.value.pages.len() {
+                .Some(e.profile.value.pages[e.location.page].id)
+            } else {
+                .None
+            }
+            if e.profile.value.move_page(page, to) {
+                if active_id is .Some(aid) {
+                    if e.profile.value.page_number(aid) is .Some(np) {
+                        e.location.page = np
+                    }
+                }
+                mutated = true
+            }
+        },
+        .RemovePage { page } => {
+            if e.profile.value.pages.len() <= 1u64 {
+                record_problem(mut e, "A profile must keep at least one page.")
+            } else if page >= e.profile.value.pages.len() {
+                record_problem(mut e, "Page ${page} does not exist.")
+            } else {
+                if e.profile.value.remove_page(page) {
+                    let count = e.profile.value.pages.len()
+                    if e.location.page >= count {
+                        e.location.page = count - 1u64
+                    }
+                    if page == page_before {
+                        e.location.open = []
+                    }
+                    mutated = true
+                }
+            }
+        },
+        .AddFolder { id, name, copy_of } => {
+            if e.profile.value.folder_index(id).is_some() {
+                record_problem(mut e, "Folder id already exists.")
+            } else {
+                let fname = match name {
+                    .Some(s) if !s.trim().is_empty() => s.trim(),
+                    _ => e.profile.value.new_folder_name(),
+                }
+                let fpage: Option<Page> = match copy_of {
+                    .None => .Some(Page.new(id, move fname)),
+                    .Some(cid) => match e.profile.value.folder_index(cid) {
+                        .Some(fi) => {
+                            let cp = e.profile.value.folders[fi].page.clone()
+                            cp.id = id
+                            cp.name = move fname
+                            cp.keep_keys_only()
+                            .Some(move cp)
+                        },
+                        .None => {
+                            record_problem(mut e, "Source folder does not exist.")
+                            .None
+                        },
+                    },
+                }
+                if fpage is .Some(fp) {
+                    if e.profile.value.add_folder(Folder { id, page: move fp }) {
+                        e.location = e.location.opened(id)
+                        mutated = true
+                    }
+                }
+            }
+        },
+        .RenameFolder { folder, name } => {
+            let trimmed = name.trim()
+            if trimmed.is_empty() {
+                record_problem(mut e, "Folder name cannot be empty.")
+            } else if e.profile.value.folder_index(folder) is .Some(fi) {
+                if e.profile.value.folders[fi].page.name != trimmed {
+                    e.profile.value.folders[fi].page.name = move trimmed
+                    mutated = true
+                }
+            } else {
+                record_problem(mut e, "Folder does not exist.")
+            }
+        },
+        .MoveFolder { folder, to } => {
+            mutated = e.profile.value.move_folder(folder, to)
+        },
+        .RemoveFolder { folder } => {
+            if e.profile.value.remove_folder(folder) {
+                e.location.open = restored_open(e.profile.value, e.location.open)
+                mutated = true
+            }
+        },
+        .OpenFolder { folder } => {
+            if e.profile.value.folder_index(folder).is_none() {
+                record_problem(mut e, "Folder does not exist.")
+            } else {
+                e.location = e.location.opened(folder)
+            }
+        },
+        .CloseFolder => {
+            let _ = vec_pop(mut e.location.open)
+        },
+        .SelectProfile { profile } => {
+            if e.list.find_index(profile).is_none() {
+                record_problem(mut e, "Profile \"${profile}\" does not exist.")
+            } else {
+                e.front_switch.manual_selection()
+                apply_profile_switch(mut e, profile, .Selected)
+            }
+        },
+        .AddProfile { name, copy_of } => {
+            let trimmed = name.trim()
+            if trimmed.is_empty() {
+                record_problem(mut e, "Profile name cannot be empty.")
+            } else {
+                let final_name = free_profile_name(trimmed, e.list.entries)
+                let id = e.profiles.new_id(final_name)
+                let new_prof: Option<Profile> = match copy_of {
+                    .None => .Some(Profile.for_model(e.descriptor.model.clone(), final_name.clone(), [])),
+                    .Some(src_id) => {
+                        let st = e.profiles.store(src_id)
+                        let r = try { st.read()? }
+                        match move r {
+                            .Ok(sp) => {
+                                sp.name = final_name.clone()
+                                .Some(move sp)
+                            },
+                            .Err(err) => {
+                                record_problem(mut e, "Could not copy profile: ${err.describe()}")
+                                .None
+                            },
+                        }
+                    },
+                }
+                if new_prof is .Some(np) {
+                    let st = e.profiles.store(id.clone())
+                    let wr = try { st.save(np)? }
+                    match move wr {
+                        .Ok(()) => {
+                            e.list.upsert(ProfileEntry.empty(id.clone(), final_name))
+                            e.front_switch.manual_selection()
+                            apply_profile_switch(mut e, id, .Selected)
+                        },
+                        .Err(err) => record_problem(mut e, "Could not save new profile: ${err.describe()}"),
+                    }
+                }
+            }
+        },
+        .RenameProfile { profile, name } => {
+            let trimmed = name.trim()
+            if trimmed.is_empty() {
+                record_problem(mut e, "Profile name cannot be empty.")
+            } else if e.list.find_index(profile) is .Some(idx) {
+                e.list.entries[idx].name = trimmed.clone()
+                if profile == e.profile_id {
+                    e.profile.value.name = trimmed
+                    e.profile.mark()
+                } else {
+                    let st = e.profiles.store(profile)
+                    if (try { st.read()? }) is .Ok(sp) {
+                        sp.name = trimmed
+                        let _ = try { st.save(sp)? }
+                    }
+                }
+                send_profiles_event(mut e)
+            } else {
+                record_problem(mut e, "Profile \"${profile}\" does not exist.")
+            }
+        },
+        .RemoveProfile { profile } => {
+            if e.list.entries.len() <= 1u64 {
+                record_problem(mut e, "At least one profile must remain.")
+            } else if e.list.find_index(profile).is_none() {
+                record_problem(mut e, "Profile \"${profile}\" does not exist.")
+            } else {
+                let rm_res = try { e.profiles.remove(profile)? }
+                match move rm_res {
+                    .Ok(()) => {
+                        let was_active = profile == e.profile_id
+                        let _ = e.list.remove(profile)
+                        e.history.forget(profile)
+                        if was_active {
+                            let next_id = e.list.entries[0].id.clone()
+                            apply_profile_switch(mut e, next_id, .Selected)
+                        } else {
+                            send_profiles_event(mut e)
+                        }
+                    },
+                    .Err(err) => record_problem(mut e, "Could not remove profile: ${err.describe()}"),
+                }
+            }
+        },
+        .SetProfileColor { profile, color } => {
+            if e.list.find_index(profile) is .Some(idx) {
+                e.list.entries[idx].color = color
+                if profile == e.profile_id {
+                    e.profile.value.color = color
+                    e.profile.mark()
+                }
+                send_profiles_event(mut e)
+            }
+        },
+        .SetProfileDefaultLabelStyle { profile, style } => {
+            if e.list.find_index(profile).is_some() && profile == e.profile_id {
+                e.profile.value.default_label_style = style.normalized()
+                e.profile.mark()
+                redraw_all(mut e, .None)
+                send_profiles_event(mut e)
+            }
+        },
+        .SetFirstPage { profile, page } => {
+            if profile == e.profile_id {
+                mutated = e.profile.value.set_first_page(page)
+            }
+        },
+        .ExportProfile { profile, path } => {
+            let prof_res: Result<Profile, Error> = if profile == e.profile_id {
+                .Ok(e.profile.value.clone())
+            } else {
+                try { e.profiles.store(profile).read()? }
+            }
+            match move prof_res {
+                .Ok(p) => {
+                    let pkg = SharePackage { profile: move p, images: [] }
+                    let text = encode_share_package(pkg)
+                    let wr = try { write_atomic(path, std.bytes.of_str(text))? }
+                    match move wr {
+                        .Ok(()) => emit_event(mut e, .ProfileExported { profile, path }),
+                        .Err(err) => record_problem(mut e, "Could not export profile: ${err.describe()}"),
+                    }
+                },
+                .Err(err) => record_problem(mut e, "Could not read profile to export: ${err.describe()}"),
+            }
+        },
+        .ImportProfile { path } => {
+            let txt_res: Result<str, str> = try {
+                .Ok(std.sys.Fs.read_text(path)?)
+            } catch {
+                std.sys.IoError { path: p, kind } => .Err("cannot read ${p}: $kind"),
+                std.Malformed { at } => .Err("invalid UTF-8 at byte ${at}"),
+            }
+            match move txt_res {
+                .Ok(text) => {
+                    let dec_res = try { decode_share_package(text)? }
+                    match move dec_res {
+                        .Ok(pkg) => {
+                            if pkg.profile.model != e.descriptor.model {
+                                record_problem(mut e, "Imported profile is for a different device model.")
+                            } else {
+                                let final_name = free_profile_name(pkg.profile.name, e.list.entries)
+                                let id = e.profiles.new_id(final_name)
+                                let st = e.profiles.store(id.clone())
+                                pkg.profile.name = final_name.clone()
+                                let wr = try { st.save(pkg.profile)? }
+                                match move wr {
+                                    .Ok(()) => {
+                                        e.list.upsert(ProfileEntry.empty(id.clone(), final_name))
+                                        apply_profile_switch(mut e, id.clone(), .Selected)
+                                        emit_event(mut e, .ProfileImported { profile: id })
+                                    },
+                                    .Err(err) => record_problem(mut e, "Could not save imported profile: ${err.describe()}"),
+                                }
+                            }
+                        },
+                        .Err(err) => record_problem(mut e, "Could not decode share package: ${err.describe()}"),
+                    }
+                },
+                .Err(err) => record_problem(mut e, "Could not read share file: ${err}"),
+            }
+        },
+        .AddStarterProfile { profile } => {
+            if profile.model != e.descriptor.model {
+                record_problem(mut e, "Starter profile is for a different device model.")
+            } else {
+                let final_name = free_profile_name(profile.name, e.list.entries)
+                let id = e.profiles.new_id(final_name)
+                let st = e.profiles.store(id.clone())
+                profile.name = final_name.clone()
+                let wr = try { st.save(profile)? }
+                match move wr {
+                    .Ok(()) => {
+                        e.list.upsert(ProfileEntry.empty(id.clone(), final_name))
+                        apply_profile_switch(mut e, id, .Selected)
+                    },
+                    .Err(err) => record_problem(mut e, "Could not save starter profile: ${err.describe()}"),
+                }
+            }
+        },
+        .Undo => {
+            match e.history.pop_undo() {
+                .None => record_refuse(mut e, NO_UNDO_STEP),
+                .Some((name, saved_prof, before_loc, after_loc)) => {
+                    let cur = SavedProfile {
+                        pages: e.profile.value.pages.clone(),
+                        folders: e.profile.value.folders.clone(),
+                    }
+                    e.history.push_redo(name, move cur, before_loc.clone(), after_loc)
+                    e.profile.value.pages = move saved_prof.pages
+                    e.profile.value.folders = move saved_prof.folders
+                    e.profile.mark()
+                    e.location = move before_loc
+                    send_history_event(mut e)
+                    mutated = true
+                },
+            }
+        },
+        .Redo => {
+            match e.history.pop_redo() {
+                .None => record_refuse(mut e, NO_REDO_STEP),
+                .Some((name, saved_prof, before_loc, after_loc)) => {
+                    let cur = SavedProfile {
+                        pages: e.profile.value.pages.clone(),
+                        folders: e.profile.value.folders.clone(),
+                    }
+                    e.history.push_undo_from_redo(name, move cur, before_loc, after_loc.clone())
+                    e.profile.value.pages = move saved_prof.pages
+                    e.profile.value.folders = move saved_prof.folders
+                    e.profile.mark()
+                    e.location = move after_loc
+                    send_history_event(mut e)
+                    mutated = true
+                },
+            }
+        },
+        .StartTextEdit => e.history.start_text_edit(),
+        .EndTextEdit => e.history.end_text_edit(),
+        .Group { name, commands } => {
+            let group_before = SavedProfile {
+                pages: e.profile.value.pages.clone(),
+                folders: e.profile.value.folders.clone(),
+            }
+            let group_loc = e.location.clone()
+            let any_mutated = false
+            while !commands.is_empty() {
+                if vec_take(mut commands, 0u64) is .Some(sub) {
+                    let (sub_go, sub_mut) = execute_inner(mut e, move sub, true)
+                    if sub_mut { any_mutated = true }
+                    if !sub_go {
+                        go_on = false
+                        break
+                    }
+                }
+            }
+            if any_mutated {
+                e.history.push(name, .None, move group_before, move group_loc, e.location.clone())
+                send_history_event(mut e)
+                mutated = true
+            }
+        },
+        .CopyControl { control } => {
+            if ControlParts.of(e.descriptor, control) is .Some(parts) {
+                let holder = find_control_holder(e.profile.value, e.location, control)
+                let content: Option<ControlContent> = match holder {
+                    .Folder(fid) => match e.profile.value.folder_index(fid) {
+                        .Some(fi) => .Some(ControlContent.read(e.profile.value.folders[fi].page, control, parts)),
+                        .None => .None,
+                    },
+                    .Page(pi) => if pi < e.profile.value.pages.len() {
+                        .Some(ControlContent.read(e.profile.value.pages[pi], control, parts))
+                    } else {
+                        .None
+                    },
+                }
+                if content is .Some(cc) {
+                    let kind = control.kind
+                    e.clipboard = .Some((move cc, e.store.dir.clone()))
+                    emit_event(mut e, .Clipboard(kind))
+                }
+            }
+        },
+        .PasteControl { control } => {
+            let .Some(parts) = ControlParts.of(e.descriptor, control) else {
+                record_problem(mut e, "Unknown control.")
+                return (true, false)
+            }
+            let .Some((cc, _)) = e.clipboard else {
+                record_problem(mut e, "Clipboard is empty.")
+                return (true, false)
+            }
+            if cc.kind != control.kind {
+                record_problem(mut e, "Clipboard content does not match this control kind.")
+            } else {
+                mutated = match find_control_holder(e.profile.value, e.location, control) {
+                    .Folder(fid) => match e.profile.value.folder_index(fid) {
+                        .Some(fi) => cc.write(mut e.profile.value.folders[fi].page, control, parts),
+                        .None => false,
+                    },
+                    .Page(pi) => if pi < e.profile.value.pages.len() {
+                        cc.write(mut e.profile.value.pages[pi], control, parts)
+                    } else {
+                        false
+                    },
+                }
+            }
+        },
+        .ClearControl { control } => {
+            if ControlParts.of(e.descriptor, control) is .Some(parts) {
+                let empty = ControlContent.empty(control.kind)
+                mutated = match find_control_holder(e.profile.value, e.location, control) {
+                    .Folder(fid) => match e.profile.value.folder_index(fid) {
+                        .Some(fi) => empty.write(mut e.profile.value.folders[fi].page, control, parts),
+                        .None => false,
+                    },
+                    .Page(pi) => if pi < e.profile.value.pages.len() {
+                        empty.write(mut e.profile.value.pages[pi], control, parts)
+                    } else {
+                        false
+                    },
+                }
+            }
+        },
+        .CopyToAllPages { control } => {
+            if ControlParts.of(e.descriptor, control) is .Some(parts) {
+                if e.location.page < e.profile.value.pages.len() {
+                    let cc = ControlContent.read(e.profile.value.pages[e.location.page], control, parts)
+                    for i in 0u64..e.profile.value.pages.len() {
+                        if i != e.location.page {
+                            if cc.write(mut e.profile.value.pages[i], control, parts) {
+                                mutated = true
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .MoveControl { from, to } => {
+            if from.kind != to.kind {
+                record_problem(mut e, "Cannot move between different control kinds.")
+            } else if from != to {
+                if ControlParts.of(e.descriptor, from) is .Some(pf) {
+                    if ControlParts.of(e.descriptor, to) is .Some(pt) {
+                        cancel_control(mut e, from)
+                        cancel_control(mut e, to)
+                        mutated = match find_control_holder(e.profile.value, e.location, from) {
+                            .Folder(fid) => match e.profile.value.folder_index(fid) {
+                                .Some(fi) => {
+                                    let a = ControlContent.read(e.profile.value.folders[fi].page, from, pf)
+                                    let b = ControlContent.read(e.profile.value.folders[fi].page, to, pt)
+                                    let c1 = a.write(mut e.profile.value.folders[fi].page, to, pt)
+                                    let c2 = b.write(mut e.profile.value.folders[fi].page, from, pf)
+                                    c1 || c2
+                                },
+                                .None => false,
+                            },
+                            .Page(pi) => if pi < e.profile.value.pages.len() {
+                                let a = ControlContent.read(e.profile.value.pages[pi], from, pf)
+                                let b = ControlContent.read(e.profile.value.pages[pi], to, pt)
+                                let c1 = a.write(mut e.profile.value.pages[pi], to, pt)
+                                let c2 = b.write(mut e.profile.value.pages[pi], from, pf)
+                                c1 || c2
+                            } else {
+                                false
+                            },
+                        }
+                    }
+                }
+            }
+        },
+        .SetDeviceSettings(next_in) => {
+            let support = e.descriptor.settings
+            let fitted = next_in.fit(support)
+            if fitted != e.settings.value {
+                let before_cmds = SettingCommands.from_settings(e.settings.value, support)
+                let after_cmds = SettingCommands.from_settings(fitted, support)
+                let timer_changed = e.settings.value.screen_off_minutes != fitted.screen_off_minutes
+                e.settings.allow_writes()
+                e.settings.value = move fitted
+                e.settings.mark()
+                if timer_changed { restart_idle(mut e) }
+                send_settings_event(mut e)
+                let changes = before_cmds.changes(after_cmds)
+                if !changes.is_empty() && e.link.is_connected() && !e.needs_draw && e.power.state == .Awake {
+                    let dr = try {
+                        let dev = e.link.device_view()?
+                        for c in changes { dev.send(c)? }
+                    }
+                    let err_opt: Option<oc.core.DeviceError> = match move dr {
+                        .Ok(()) => .None,
+                        .Err(err) => .Some(err),
+                    }
+                    e.link.finish_device_op(err_opt)
+                }
+            }
+        },
+        .PowerNotice(notice) => handle_power_notice(mut e, notice),
+        .FrontApplication(app) => {
+            let decision = e.front_switch.notice(
+                app,
+                e.list,
+                e.profile_id,
+                e.cause,
+                e.power.locked,
+                e.power.sleeping,
+            )
+            match move decision {
+                .Nothing => {},
+                .SetCause(cause) => {
+                    e.cause = move cause
+                    send_profiles_event(mut e)
+                },
+                .Select { profile: target_id, cause } => {
+                    apply_profile_switch(mut e, target_id, cause)
+                },
+            }
+        },
+        .LinkApplication { profile, link } => {
+            let plan_res = try { e.list.plan_link(profile, link)? }
+            match move plan_res {
+                .Ok(change) => {
+                    let writes: Vec<LinkWrite> = []
+                    for rw in change.release { writes.push(rw.clone()) }
+                    if change.add is .Some(aw) { writes.push(aw.clone()) }
+                    for w in writes {
+                        if w.profile == e.profile_id {
+                            e.profile.value.applications = w.links.clone()
+                            e.profile.mark()
+                        } else {
+                            let st = e.profiles.store(w.profile)
+                            if (try { st.read()? }) is .Ok(sp) {
+                                sp.applications = w.links.clone()
+                                let _ = try { st.save(sp)? }
+                            }
+                        }
+                        if e.list.find_index(w.profile) is .Some(idx) {
+                            e.list.entries[idx].applications = w.links.clone()
+                        }
+                    }
+                    e.list.refresh()
+                    send_profiles_event(mut e)
+                },
+                .Err(err) => record_problem(mut e, err.describe()),
+            }
+        },
+        .UnlinkApplication { profile, bundle_id } => {
+            if e.list.find_index(profile) is .Some(idx) {
+                let apps = e.list.entries[idx].applications
+                let pos: Option<u64> = for i in 0u64..apps.len() {
+                    if same_bundle(apps[i].bundle_id, bundle_id) { break .Some(i) }
+                } else {
+                    .None
+                }
+                if pos is .Some(pi) {
+                    let _ = vec_drop(mut e.list.entries[idx].applications, pi)
+                    if profile == e.profile_id {
+                        e.profile.value.applications = e.list.entries[idx].applications.clone()
+                        e.profile.mark()
+                    }
+                    e.list.refresh()
+                    send_profiles_event(mut e)
+                }
+            }
+        },
+        .SetDefaultProfile { profile } => {
+            if e.list.set_default_mark(profile) {
+                send_profiles_event(mut e)
+                save_state_active(mut e)
+            } else {
+                record_problem(mut e, "Profile \"${profile}\" does not exist.")
+            }
+        },
+        .SetFollowFrontApplication(follow) => {
+            if e.front_switch.set_follow(follow) {
+                send_follow_event(mut e)
+                save_state_active(mut e)
+            }
+        },
+        .WakeDevice => {
+            if !e.power.system_off() {
+                set_display_state(mut e, .Awake)
+            }
+        },
+        .Resolve { kind } => {
+            let _ = send_to_port(e.ports, kind, .Resolve { kind: kind.clone() })
+        },
+        .Choices { id, action, field } => {
+            let kind = action.kind.clone()
+            let _ = send_to_port(e.ports, kind, .Choices { id, action, field })
+        },
+        .TestAction { binding } => {
+            if !e.location.shows(binding) {
+                record_problem(mut e, "OpenCraft did not test the action, because its page is not active.")
+            } else {
+                match e.location.binding(e.profile.value, binding.control, binding.gesture) {
+                    .None => record_problem(mut e, "OpenCraft did not test the action, because the gesture has none."),
+                    .Some((_, action)) => {
+                        let kind = action.kind.clone()
+                        if !send_to_port(e.ports, kind, .Invoke { binding, action: action.clone() }) {
+                            record_problem(mut e, "Action kind \"${kind}\" is not available.")
+                        }
+                    },
+                }
+            }
+        },
+        .ReadCounters => {
+            emit_event(mut e, .Counters(e.counters))
+        },
+        .ReadProfile { id, profile } => {
+            let res: Result<Profile, str> = if profile == e.profile_id {
+                .Ok(e.profile.value.clone())
+            } else if e.list.find_index(profile).is_some() {
+                let r = try { e.profiles.store(profile).read()? }
+                match move r {
+                    .Ok(p) => .Ok(move p),
+                    .Err(err) => .Err(err.describe()),
+                }
+            } else {
+                .Err("Profile \"${profile}\" does not exist.")
+            }
+            emit_event(mut e, .ProfileRead { id, profile: move res })
+        },
+        .InProfile { profile, commands } => {
+            if profile != e.profile_id {
+                record_problem(mut e, "Active profile changed; command ignored.")
+            } else {
+                while !commands.is_empty() {
+                    if vec_take(mut commands, 0u64) is .Some(sub) {
+                        let (sg, sm) = execute_inner(mut e, move sub, in_group)
+                        if sm { mutated = true }
+                        if !sg {
+                            go_on = false
+                            break
+                        }
+                    }
+                }
+            }
+        },
+        .AtPlace { place, commands } => {
+            if e.list.find_index(place.profile).is_none() {
+                record_problem(mut e, "Profile \"${place.profile}\" does not exist.")
+            } else {
+                let check_res: Result<(), str> = if place.profile == e.profile_id {
+                    check_place(e.profile.value, place)
+                } else {
+                    let r = try { e.profiles.store(place.profile).read()? }
+                    match move r {
+                        .Ok(sp) => check_place(sp, place),
+                        .Err(err) => .Err(err.describe()),
+                    }
+                }
+                match move check_res {
+                    .Err(msg) => record_problem(mut e, move msg),
+                    .Ok(()) => {
+                        let saved_way = SavedPlace {
+                            profile_id: e.profile_id.clone(),
+                            location: e.location.clone(),
+                            cause: e.cause.clone(),
+                            front_switch: e.front_switch.clone(),
+                        }
+                        if place.profile != e.profile_id {
+                            apply_profile_switch(mut e, place.profile.clone(), .Selected)
+                        }
+                        if place.page is .Some(pref) {
+                            e.location.page = pref.number
+                            if place.open.is_none() { e.location.open = [] }
+                        }
+                        if place.open is .Some(open) {
+                            e.location.open = restored_open(e.profile.value, open)
+                        }
+                        let had_err = false
+                        let prev_res = std.mem.replace(mut e.command_result, .Some(.Ok(())))
+                        while !commands.is_empty() {
+                            if vec_take(mut commands, 0u64) is .Some(sub) {
+                                let (sg, sm) = execute_inner(mut e, move sub, in_group)
+                                if sm { mutated = true }
+                                if !sg {
+                                    go_on = false
+                                    break
+                                }
+                            }
+                        }
+                        if e.command_result is .Some(.Err(_)) {
+                            had_err = true
+                        }
+                        let sub_res = std.mem.replace(mut e.command_result, move prev_res)
+                        if had_err {
+                            // Roll back to prior profile/location on refusal.
+                            if saved_way.profile_id != e.profile_id {
+                                apply_profile_switch(mut e, saved_way.profile_id, saved_way.cause)
+                            }
+                            e.location = saved_way.location
+                            e.front_switch = saved_way.front_switch
+                            if sub_res is .Some(.Err(msg)) && e.command_result is .Some(.Ok(())) {
+                                e.command_result = .Some(.Err(move msg))
+                            }
+                        }
+                    },
+                }
+            }
+        },
+    }
+
+    if mutated {
+        e.profile.mark()
+    }
+    if !in_group && mutated {
+        match (move before_pages, move step_meta) {
+            (.Some((bp, bl)), .Some((name, target))) => {
+                if e.history.joins(target) {
+                    e.history.joined(e.profile.value.pages, e.profile.value.folders, e.location)
+                } else {
+                    e.history.push(move name, target, move bp, move bl, e.location.clone())
+                }
+                send_history_event(mut e)
+            },
+            _ => {},
+        }
+    }
+
+    // Apply binding transitions and surface redraws when profile stayed the same.
+    if profile_before == e.profile_id {
+        let after_snap = take_snapshot(e.profile.value, e.profile_id, e.location)
+        let gone = bindings_diff(before_snap, after_snap)
+        let arrived = bindings_diff(after_snap, before_snap)
+        let loc_changed = page_before != e.location.page || before_snap.holders != after_snap.holders
+        if mutated || loc_changed || !gone.is_empty() || !arrived.is_empty() {
+            for pair in gone { cancel_control(mut e, pair.0.control) }
+            for pair in arrived { cancel_control(mut e, pair.0.control) }
+            disappear_bindings(e, gone)
+            for pair in gone {
+                let b = pair.0
+                for i in 0u64..e.feedback.len() {
+                    if e.feedback[i].binding == b {
+                        let _ = vec_drop(mut e.feedback, i)
+                        break
+                    }
+                }
+                set_step(mut e, b, .None)
+            }
+            redraw_all(mut e, .None)
+            send_pages_and_bindings(mut e)
+            appear_bindings(e, arrived)
+        }
+    }
+
+    (go_on, mutated)
+}
+
+/// Construct and initialize a new `Engine`, loading the active profile and
+/// device settings and emitting the initial event snapshot.
+pub fn Engine.new(
+    move link: oc.core.Link,
+    move profiles: ProfilesDir,
+    default_model: oc.core.Descriptor,
+    move icons: IconSet,
+    move ports: Vec<HandlerPort>,
+) -> Engine needs { std.sys.Fs, oc.core.SleepClock, oc.core.HidTransport, TextRenderer } {
+    let now = oc.core.SleepClock.now_ns()
+    let store = profiles.store("")
+    let e = Engine {
+        link: move link,
+        profiles: move profiles,
+        list: ProfileList.new([], .None),
+        profile_id: "",
+        store: move store,
+        profile: SavedDoc.new(Profile.empty(DEFAULT_PROFILE_NAME.clone()), true, now),
+        settings: SavedDoc.new(DeviceSettings.defaults(default_model.settings), true, now),
+        location: Location.start(),
+        descriptor: default_model.clone(),
+        icons: move icons,
+        images: [],
+        decoded_images: [],
+        background: .None,
+        background_sent: false,
+        background_spec: .None,
+        needs_draw: false,
+        link_problem: .None,
+        power: PowerState.new(),
+        gestures: Gestures.new(),
+        held: [],
+        front_switch: FrontSwitch.new(true),
+        cause: .Selected,
+        history: History.new(),
+        clipboard: .None,
+        ports: move ports,
+        feedback: [],
+        steps: [],
+        feedback_order: 0u64,
+        counters: Counters.zero(),
+        command_result: .None,
+        events: [],
+    }
+    open_profiles(mut e)
+    load_settings_for_model(mut e)
+    restart_idle(mut e)
+    send_model_event(mut e)
+    send_profiles_event(mut e)
+    send_follow_event(mut e)
+    send_pages_and_bindings(mut e)
+    send_history_event(mut e)
+    redraw_all(mut e, .None)
+    appear_bindings(e, e.location.bindings(e.profile.value))
+    send_settings_event(mut e)
+    e
+}
+
+/// Process one command. Returns `false` if the engine should stop.
+pub fn Engine.command(mut e: Engine, move cmd: Command) -> bool needs { std.sys.Fs, oc.core.HidTransport, TextRenderer, oc.core.SleepClock } {
+    let (go_on, _) = execute_inner(mut e, move cmd, false)
+    go_on
+}
+
+/// Process one command and return both `go_on` and its private result.
+pub fn Engine.command_with_result(mut e: Engine, move cmd: Command) -> (bool, Result<(), str>) needs { std.sys.Fs, oc.core.HidTransport, TextRenderer, oc.core.SleepClock } {
+    e.command_result = .Some(.Ok(()))
+    let (go_on, _) = execute_inner(mut e, move cmd, false)
+    let result: Result<(), str> = match std.mem.replace(mut e.command_result, .None) {
+        .Some(r) => move r,
+        .None => .Ok(()),
+    }
+    (go_on, move result)
+}
+
+/// Accept one message from an action handler.
+pub fn Engine.handler_message(mut e: Engine, move msg: Message) needs { std.sys.Fs, oc.core.HidTransport, TextRenderer, oc.core.SleepClock } {
+    match move msg {
+        .Feedback { binding, feedback } => {
+            if !e.location.shows(binding) || e.location.binding(e.profile.value, binding.control, binding.gesture).is_none() {
+                return
+            }
+            match move feedback {
+                .None => {
+                    set_step(mut e, binding, .None)
+                    let removed = false
+                    for i in 0u64..e.feedback.len() {
+                        if e.feedback[i].binding == binding {
+                            let _ = vec_drop(mut e.feedback, i)
+                            removed = true
+                            break
+                        }
+                    }
+                    if removed {
+                        if feedback_surface_of(e.descriptor, binding.control) is .Some(sid) {
+                            redraw_all(mut e, .Some([sid]))
+                        }
+                    }
+                },
+                .Some(fb) => {
+                    if fb.step is .Some(st) {
+                        set_step(mut e, binding, .Some(st))
+                        fb.step = .None
+                    }
+                    if fb.level is .Some(lv) {
+                        fb.level = .Some(std.num.min(lv, 100u8))
+                    }
+                    if fb.other_level is .Some(ol) {
+                        fb.other_level = .Some(std.num.min(ol, 100u8))
+                    }
+                    if feedback_surface_of(e.descriptor, binding.control) is .Some(sid) {
+                        e.feedback_order += 1u64
+                        let updated = false
+                        for i in 0u64..e.feedback.len() {
+                            if e.feedback[i].binding == binding {
+                                e.feedback[i].order = e.feedback_order
+                                e.feedback[i].feedback = fb.clone()
+                                updated = true
+                                break
+                            }
+                        }
+                        if !updated {
+                            e.feedback.push(FeedbackEntry {
+                                binding,
+                                order: e.feedback_order,
+                                feedback: move fb,
+                            })
+                        }
+                        redraw_all(mut e, .Some([sid]))
+                    }
+                },
+            }
+        },
+        .Choices { id, options } => emit_event(mut e, .Choices { id, options: move options }),
+        .Status { kind, status } => emit_event(mut e, .Status { kind: move kind, status: move status }),
+        .Problem(text) => record_problem(mut e, move text),
+        .Engine(req) => match move req {
+            .DeviceBrightness(change) => {
+                let s = e.settings.value.clone()
+                let next_b: u8 = match change {
+                    .Set(v) => v,
+                    .Step(delta) => std.num.clamp(s.brightness.to_i32() + delta.to_i32(), 0, 100).to_u8(),
+                }
+                s.brightness = next_b
+                let _ = e.command(.SetDeviceSettings(move s))
+            },
+            .DeviceDisplay(state) => {
+                if !e.power.system_off() {
+                    let _ = e.command(if state == .Awake { .WakeDevice } else { .PowerNotice(.Locked) })
+                }
+            },
+            .SelectPage(target) => {
+                let count = e.profile.value.pages.len()
+                let _ = e.command(.SelectPage { page: target.resolve(e.location.page, count) })
+            },
+            .OpenFolder(fid) => {
+                let _ = e.command(.OpenFolder { folder: fid })
+            },
+            .CloseFolder => {
+                let _ = e.command(.CloseFolder)
+            },
+            .Invoke { binding, action } => {
+                let kind = action.kind.clone()
+                if !send_to_port(e.ports, kind, .Invoke { binding, action }) {
+                    record_problem(mut e, "Nested action kind \"${kind}\" is not available.")
+                }
+            },
+            .SelectProfile { target, page } => {
+                let resolved: Option<str> = match target {
+                    .Profile(target_id) => {
+                        if e.list.find_index(target_id).is_some() {
+                            .Some(target_id.clone())
+                        } else {
+                            let by_name: Option<str> = for entry in e.list.entries {
+                                if entry.name == target_id { break .Some(entry.id.clone()) }
+                            } else {
+                                .None
+                            }
+                            if by_name.is_none() {
+                                record_problem(mut e, "Profile \"${target_id}\" does not exist.")
+                            }
+                            move by_name
+                        }
+                    },
+                    .Next => {
+                        let count = e.list.entries.len()
+                        if count == 0u64 {
+                            .None
+                        } else {
+                            let idx = e.list.find_index(e.profile_id) ?? 0u64
+                            let next_idx = (idx + 1u64) % count
+                            .Some(e.list.entries[next_idx].id.clone())
+                        }
+                    },
+                    .Previous => {
+                        let count = e.list.entries.len()
+                        if count == 0u64 {
+                            .None
+                        } else {
+                            let idx = e.list.find_index(e.profile_id) ?? 0u64
+                            let prev_idx = if idx == 0u64 { count - 1u64 } else { idx - 1u64 }
+                            .Some(e.list.entries[prev_idx].id.clone())
+                        }
+                    },
+                }
+                if resolved is .Some(id) {
+                    apply_profile_switch(mut e, id, .Selected)
+                    if page is .Some(p) {
+                        let _ = e.command(.SelectPage { page: p })
+                    }
+                }
+            },
+        },
+    }
+}
+
+/// Poll the device link, check gestures and idle timer, and flush debounced saves.
+pub fn Engine.poll(mut e: Engine, timeout_ms: u64) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    let now = oc.core.SleepClock.now_ns()
+    if e.power.state == .Awake {
+        if e.power.idle_deadline_ns is .Some(deadline) && now >= deadline {
+            set_display_state(mut e, .ScreenOff)
+        }
+    }
+    if e.needs_draw && e.link.is_connected() {
+        draw_all_surfaces(mut e)
+    }
+
+    let ev_res = try { e.link.next_event(timeout_ms)? }
+    let now2 = oc.core.SleepClock.now_ns()
+    let dispatches = e.gestures.tick(now2)
+    dispatch_gestures(mut e, dispatches)
+
+    match move ev_res {
+        .Ok(.Connected) => {
+            e.link_problem = .None
+            restart_idle(mut e)
+            draw_all_surfaces(mut e)
+            let fw: Option<str> = if e.link.is_connected() {
+                let fr = try { e.link.device_view()?.firmware_version()? }
+                let (fw_val, err_opt): (Option<str>, Option<oc.core.DeviceError>) = match move fr {
+                    .Ok(s) => {
+                        let cleaned: Option<str> = if s.trim().is_empty() { .None } else { .Some(move s) }
+                        (move cleaned, .None)
+                    },
+                    .Err(err) => (.None, .Some(err)),
+                }
+                e.link.finish_device_op(err_opt)
+                move fw_val
+            } else {
+                .None
+            }
+            if e.link.is_connected() {
+                emit_event(mut e, .Firmware(move fw))
+                emit_event(mut e, .Connected)
+            }
+        },
+        .Ok(.Woke { .. }) => {
+            handle_power_notice(mut e, .DidWake)
+        },
+        .Ok(.Disconnected) => {
+            cancel_all_gestures(mut e)
+            e.power.consumed_key = .None
+            e.needs_draw = false
+            emit_event(mut e, .Disconnected)
+        },
+        .Ok(.Input(report)) => {
+            e.counters.reports_received += 1u64
+            if oc.core.decode(e.descriptor, report) is .Input(ie) {
+                e.counters.input_events += 1u64
+                if !consume_dark_input(mut e, ie) {
+                    emit_event(mut e, .Input(ie))
+                    handle_input(mut e, ie)
+                }
+            }
+        },
+        .Ok(.Timeout) => {},
+        .Err(err) => link_error(mut e, err),
+    }
+
+    let save_now = oc.core.SleepClock.now_ns()
+    if e.profile.should_save(save_now) {
+        save_profile_now(mut e, save_now)
+    }
+    if e.settings.should_save(save_now) {
+        save_settings_now(mut e, save_now)
+    }
+}
+
+/// Drain all queued outbound events in FIFO order.
+pub fn Engine.drain_events(mut e: Engine) -> Vec<Event> {
+    std.mem.replace(mut e.events, [])
+}
+
+/// Access active profile view for inspection.
+pub fn Engine.active_profile(e: Engine) -> view Profile from { e } {
+    e.profile.value
+}
+
+/// Access active location.
+pub fn Engine.active_location(e: Engine) -> Location {
+    e.location.clone()
+}
+
+/// Access counters.
+pub fn Engine.counters(e: Engine) -> Counters {
+    e.counters
+}
+
+/// Flush dirty profile & settings, close handler ports, send dark stop sequence, and close the link.
+pub fn Engine.finish(move e: Engine) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock } {
+    cancel_all_gestures(mut e)
+    let now = oc.core.SleepClock.now_ns()
+    save_profile_now(mut e, now)
+    save_settings_now(mut e, now)
+    let Engine { link, ports, .. } = move e
+    release_ports(move ports)
+    let _ = try { link.stop()? }
+    link.close()
+}

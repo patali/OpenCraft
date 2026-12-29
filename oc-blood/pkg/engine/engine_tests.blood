@@ -1,0 +1,399 @@
+namespace oc.engine
+
+priv fn drop_tempdir_e(move td: std.r#test.TempDir) needs { std.sys.Fs } {
+    let r = try { td.close()? }
+    match move r {
+        .Ok(()) => {},
+        .Err(std.sys.IoError { .. }) => {},
+    }
+}
+
+priv fn drop_hid_mu(move m: std.sync.Mutex<oc.core.FakeHidState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn drop_clk_mu(move m: std.sync.Mutex<oc.core.FakeClockState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn make_test_icons() -> IconSet {
+    IconSet.parse("category\tmedia\tMedia\nicon\tplay\tmedia\tstart,run\t<polygon points=\"5 3 19 12 5 21 5 3\"/>\nicon\tmic\tmedia\taudio,sound\t<path d=\"M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z\"/>\n")
+}
+
+priv fn make_test_found() -> oc.core.Found {
+    oc.core.Found {
+        vid: 0x5548u16,
+        pid: 0x1023u16,
+        product: "Test N4 Pro",
+        serial: .None,
+        usage_page: 0xFFA0u16,
+        interface: 0,
+        path: "fake-n4-pro",
+    }
+}
+
+priv fn make_press_report(code: u8, state: u8) -> Vec<u8> {
+    [65u8, 67u8, 75u8, 0u8, 0u8, 79u8, 75u8, 0u8, 0u8, code, state]
+}
+
+priv fn make_test_handler_port(kind: str, handles_long: bool) -> (HandlerPort, std.sync.Channel<Request>) {
+    let ch: std.sync.Channel<Request> = std.sync.Channel.new(64u64)
+    let sink = ch.sink()
+    let desc = KindDescription {
+        kind: kind.clone(),
+        name: "Test Action",
+        group: "Test",
+        help: .Some("Test custom kind"),
+        icon: .Some("play"),
+        needs_accessibility: false,
+        receives_release: false,
+        handles_long_press: handles_long,
+        knob_group: false,
+        fields: [],
+        direction: .None,
+        states: .None,
+        folder_back: false,
+        steps: .None,
+        shown_when: [],
+        permission_when: .None,
+    }
+    (HandlerPort { kinds: [move desc], sender: move sink }, move ch)
+}
+
+priv fn make_engine_at(
+    dir: str,
+    move ports: Vec<HandlerPort>,
+) -> Engine needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    let link = oc.core.Link.new()
+    let pd = ProfilesDir.new(dir.clone())
+    let desc = oc.core.descriptors()[0]
+    Engine.new(move link, move pd, desc, make_test_icons(), move ports)
+}
+
+test "engine custom kind binding, feedback, level, On state, and unavailable kind preserved" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-fb-")?
+        defer drop_tempdir_e(move td)
+        let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let (port, req_ch) = make_test_handler_port("custom.toggle", false)
+            defer std.sync.Channel.release(move req_ch)
+            let eng = make_engine_at(td.path(), [move port])
+            let init_events = eng.drain_events()
+            assert !init_events.is_empty()
+
+            let key1 = oc.core.ControlId.new(.Key, 1u8)
+            let surf1 = oc.core.SurfaceId.new(.KeyFace, 1u8)
+            let b1 = eng.active_location().binding_id(key1, .Press)
+            let act = Action { kind: "custom.toggle", settings: [] }
+            assert eng.command(.SetBinding { binding: b1, action: .Some(act) })
+            assert eng.command(.SetLabel { surface: surf1, label: .Some("Off") })
+            assert eng.command(.OnFace { surface: surf1, edit: .SetLabel { label: .Some("On") } })
+
+            // Handler should receive Appear.
+            assert req_ch.try_recv() is .Ok(.Appear { .. })
+
+            // Send feedback with On state + level 75.
+            eng.handler_message(.Feedback {
+                binding: b1,
+                feedback: .Some(Feedback {
+                    label: .None,
+                    level: .Some(75u8),
+                    state: .Some(.On),
+                    other_label: .None,
+                    other_level: .None,
+                    other_state: .None,
+                    step: .Some(2u64),
+                }),
+            })
+            let evs = eng.drain_events()
+            let saw_step = false
+            let saw_states = false
+            for ev in evs {
+                if ev is .Step { binding, step: .Some(2u64) } && binding == b1 { saw_step = true }
+                if ev is .Surface(ss) && ss.id == surf1 && ss.states is .Some(st) && st.now == .On {
+                    saw_states = true
+                }
+            }
+            assert saw_step
+            assert saw_states
+
+            // Unavailable kind stays in profile and reports available = false.
+            let key2 = oc.core.ControlId.new(.Key, 2u8)
+            let b2 = eng.active_location().binding_id(key2, .Press)
+            assert eng.command(.SetBinding { binding: b2, action: .Some(Action { kind: "missing.kind", settings: [] }) })
+            let evs2 = eng.drain_events()
+            let saw_unavail = false
+            for ev in evs2 {
+                if ev is .Binding(bs) && bs.binding == b2 && !bs.available && bs.action.is_some() {
+                    saw_unavail = true
+                }
+            }
+            assert saw_unavail
+            eng.finish()
+        }
+    }
+}
+
+test "engine pages, folders, move, copy, paste, clear, copy to all, undo, redo, and groups" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-edit-")?
+        defer drop_tempdir_e(move td)
+        let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let eng = make_engine_at(td.path(), [])
+            let _ = eng.drain_events()
+
+            // Undo/Redo when empty returns NO_UNDO_STEP / NO_REDO_STEP.
+            let (_, u_err) = eng.command_with_result(.Undo)
+            assert u_err == .Err(NO_UNDO_STEP)
+            let (_, r_err) = eng.command_with_result(.Redo)
+            assert r_err == .Err(NO_REDO_STEP)
+
+            // Text-edit coalescing: two label edits collapse into one undo step.
+            let k1_s = oc.core.SurfaceId.new(.KeyFace, 1u8)
+            assert eng.command(.StartTextEdit)
+            assert eng.command(.SetLabel { surface: k1_s, label: .Some("A") })
+            assert eng.command(.SetLabel { surface: k1_s, label: .Some("AB") })
+            assert eng.command(.EndTextEdit)
+            assert eng.active_profile().pages[0].content(k1_s).base.label == .Some("AB")
+            assert eng.command(.Undo)
+            assert eng.active_profile().pages[0].content(k1_s).base.label.is_none()
+            assert eng.command(.Redo)
+            assert eng.active_profile().pages[0].content(k1_s).base.label == .Some("AB")
+
+            // Group executes as one history step.
+            assert eng.command(.Group {
+                name: "Style Key",
+                commands: [
+                    .SetLabel { surface: k1_s, label: .Some("Grouped") },
+                    .SetColor { surface: k1_s, color: .Some(Color.rgb(10u8, 20u8, 30u8)) },
+                ],
+            })
+            assert eng.command(.Undo)
+            assert eng.active_profile().pages[0].content(k1_s).base.label == .Some("AB")
+            assert eng.active_profile().pages[0].content(k1_s).base.color.is_none()
+
+            // Add second page, copy control to all pages, move/swap, copy/paste/clear.
+            assert eng.command(.AddPage { copy_of: .None })
+            assert eng.active_profile().pages.len() == 2u64
+            assert eng.command(.SelectPage { page: 0u64 })
+            let k1 = oc.core.ControlId.new(.Key, 1u8)
+            let k2 = oc.core.ControlId.new(.Key, 2u8)
+            assert eng.command(.CopyToAllPages { control: k1 })
+            assert eng.active_profile().pages[1].content(k1_s).base.label == .Some("AB")
+
+            assert eng.command(.MoveControl { from: k1, to: k2 })
+            let k2_s = oc.core.SurfaceId.new(.KeyFace, 2u8)
+            assert eng.active_profile().pages[0].content(k2_s).base.label == .Some("AB")
+            assert eng.active_profile().pages[0].content(k1_s).base.label.is_none()
+
+            assert eng.command(.CopyControl { control: k2 })
+            assert eng.command(.PasteControl { control: k1 })
+            assert eng.active_profile().pages[0].content(k1_s).base.label == .Some("AB")
+            assert eng.command(.ClearControl { control: k2 })
+            assert eng.active_profile().pages[0].content(k2_s).base.label.is_none()
+
+            // Folders open and close cleanly.
+            assert eng.command(.AddFolder { id: 0x1111u64, name: .Some("Tools"), copy_of: .None })
+            assert eng.active_location().last_folder() == .Some(0x1111u64)
+            assert eng.command(.CloseFolder)
+            assert eng.active_location().last_folder().is_none()
+            eng.finish()
+        }
+    }
+}
+
+test "engine InProfile guard, AtPlace rollback, front app switch, and share import/export" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-place-")?
+        defer drop_tempdir_e(move td)
+        let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let eng = make_engine_at(td.path(), [])
+            let first_id = eng.active_profile().name.clone()
+            let _ = first_id
+
+            // InProfile mismatch rejects.
+            let (_, mismatch) = eng.command_with_result(Command.in_profile("no-such-profile", .AddPage { copy_of: .None }))
+            assert mismatch is .Err(_)
+            assert eng.active_profile().pages.len() == 1u64
+
+            // Add a second profile linked to Safari, then test front-app auto-switch.
+            assert eng.command(.AddProfile { name: "Browser", copy_of: .None })
+            assert eng.command(.LinkApplication {
+                profile: "browser",
+                link: ApplicationLink { bundle_id: "com.apple.Safari", name: "Safari" },
+            })
+            assert eng.command(.SetDefaultProfile { profile: "default" })
+            assert eng.command(.SelectProfile { profile: "default" })
+            assert eng.active_profile().name == "Default"
+
+            assert eng.command(.FrontApplication(.Bundle("com.apple.Safari")))
+            assert eng.active_profile().name == "Browser"
+
+            // AtPlace with wrong page identity refuses and leaves active profile unchanged.
+            let bad_place = Place {
+                profile: "default",
+                page: .Some(PageRef { number: 0u64, id: 999999u64 }),
+                open: .None,
+            }
+            let (_, bad_res) = eng.command_with_result(Command.at_place(bad_place, .AddPage { copy_of: .None }))
+            assert bad_res is .Err(_)
+            assert eng.active_profile().name == "Browser"
+
+            // Export and re-import share package.
+            let share_path = std.path.join(td.path(), "browser.opencraft")
+            assert eng.command(.ExportProfile { profile: "browser", path: share_path.clone() })
+            assert fs_exists(share_path)
+            assert eng.command(.ImportProfile { path: share_path })
+            assert eng.active_profile().name == "Browser 2"
+
+            // AddStarterProfile works for matching model.
+            let starter = Profile.for_model("n4-pro", "Starter Deck", [])
+            assert eng.command(.AddStarterProfile { profile: move starter })
+            assert eng.active_profile().name == "Starter Deck"
+
+            // Device settings clamped and persisted.
+            let sup = oc.core.descriptors()[0].settings
+            let ds = DeviceSettings.defaults(sup)
+            ds.brightness = 5u8
+            assert eng.command(.SetDeviceSettings(move ds))
+            let evs = eng.drain_events()
+            let saw_ds = false
+            for ev in evs {
+                if ev is .DeviceSettings(s) && s.brightness == sup.lowest_brightness {
+                    saw_ds = true
+                }
+            }
+            assert saw_ds
+
+            // ReadProfile reads inactive profile without switching.
+            assert eng.command(.ReadProfile { id: 7u64, profile: "default" })
+            let evs2 = eng.drain_events()
+            let saw_read = false
+            for ev in evs2 {
+                if ev is .ProfileRead { id: 7u64, profile: .Ok(p) } && p.name == "Default" {
+                    saw_read = true
+                }
+            }
+            assert saw_read
+            assert eng.active_profile().name == "Starter Deck"
+            eng.finish()
+        }
+    }
+}
+
+test "engine power wake, waking press consumed, gestures, and dark stop sequence" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-pow-")?
+        defer drop_tempdir_e(move td)
+        let h = oc.core.FakeHidState.new()
+        h.devices = [make_test_found()]
+        let hid_state = std.sync.Mutex.new(move h)
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let (port, req_ch) = make_test_handler_port("custom.act", false)
+            defer std.sync.Channel.release(move req_ch)
+            let eng = make_engine_at(td.path(), [move port])
+            let key1 = oc.core.ControlId.new(.Key, 1u8)
+            let b1 = eng.active_location().binding_id(key1, .Press)
+            assert eng.command(.SetBinding { binding: b1, action: .Some(Action { kind: "custom.act", settings: [] }) })
+            let _ = req_ch.try_recv() // Appear
+
+            // First poll connects the fake device.
+            eng.poll(10u64)
+            assert eng.command(.ReadCounters)
+            let _ = eng.drain_events()
+
+            // Set screen_off_minutes = 1 and advance clock past idle timeout -> Idle.
+            let sup = oc.core.descriptors()[0].settings
+            let ds = DeviceSettings.defaults(sup)
+            ds.screen_off_minutes = 1u16
+            assert eng.command(.SetDeviceSettings(move ds))
+            clk_state.with { c => c.now_ns += 61_000_000_000u64 }
+            eng.poll(5u64)
+
+            // Waking press wakes device and is CONSUMED (does not fire action).
+            hid_state.with { s => s.inputs.push(make_press_report(0x01u8, 0x01u8)) }
+            eng.poll(5u64)
+            assert req_ch.try_recv() is .Err(.Empty)
+
+            // Subsequent press + release invokes the bound action.
+            hid_state.with { s => s.inputs.push(make_press_report(0x01u8, 0x01u8)) }
+            eng.poll(5u64)
+            hid_state.with { s => s.inputs.push(make_press_report(0x01u8, 0x00u8)) }
+            eng.poll(5u64)
+            assert req_ch.try_recv() is .Ok(.Invoke { binding, .. }) && binding == b1
+            assert eng.counters().invokes_sent == 1u64
+
+            // Stop sends DC + HAN stop sequence.
+            hid_state.with { s => s.writes = [] }
+            eng.finish()
+            let writes = hid_state.with { s => s.writes.clone() }
+            assert writes.len() >= 2u64
+        }
+    }
+}
+
+test "run_engine_loop processes commands with EngineSender" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-rt-")?
+        defer drop_tempdir_e(move td)
+        let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let eng = make_engine_at(td.path(), [])
+            let cmd_ch: std.sync.Channel<PendingCommand> = std.sync.Channel.new(16u64)
+            defer std.sync.Channel.close_drain(move cmd_ch) { move pc => PendingCommand.release(move pc) }
+            let msg_ch: std.sync.Channel<Message> = std.sync.Channel.new(16u64)
+            defer std.sync.Channel.release(move msg_ch)
+            let ev_ch: std.sync.Channel<Event> = std.sync.Channel.new(64u64)
+            defer std.sync.Channel.release(move ev_ch)
+            let sender = EngineSender.new(cmd_ch.sink())
+            defer EngineSender.release(move sender)
+            let ev_sink = ev_ch.sink()
+            defer std.sync.Sink.release(move ev_sink)
+
+            let reply = sender.send_with_result(.AddPage { copy_of: .None })
+            defer std.sync.Channel.release(move reply)
+            let stop_reply = sender.send_with_result(.Stop)
+            defer std.sync.Channel.release(move stop_reply)
+
+            run_engine_loop(move eng, cmd_ch, msg_ch, ev_sink)
+
+            assert reply.try_recv() == .Ok(.Ok(()))
+            assert stop_reply.try_recv() == .Ok(.Ok(()))
+
+            let saw_pages = false
+            loop {
+                match ev_ch.try_recv() {
+                    .Ok(.Pages { names, .. }) => {
+                        if names.len() == 2u64 { saw_pages = true }
+                    },
+                    .Ok(_) => {},
+                    .Err(_) => break,
+                }
+            }
+            assert saw_pages
+        }
+    }
+}
