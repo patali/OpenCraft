@@ -1,0 +1,241 @@
+namespace oc.engine
+
+pub const STATE_FILE: str = "state.toml"
+pub const REMOVED_DIR: str = "removed"
+priv const ID_LIMIT: u64 = 64u64
+priv const FALLBACK_ID: str = "profile"
+
+/// Manages the directory containing all profile folders and `state.toml`.
+pub struct ProfilesDir {
+    pub dir: str,
+}
+
+pub fn ProfilesDir.new(move dir: str) -> ProfilesDir {
+    ProfilesDir { dir: move dir }
+}
+
+pub fn ProfilesDir.store(pd: ProfilesDir, id: str) -> ProfileStore {
+    ProfileStore.new(std.path.join(pd.dir, id))
+}
+
+pub fn ProfilesDir.state_path(pd: ProfilesDir) -> str {
+    std.path.join(pd.dir, STATE_FILE)
+}
+
+/// Slugify a human profile name into a safe filesystem id (<= 64 ASCII chars).
+pub fn slugify_profile_id(name: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(ID_LIMIT)
+    let prev_dash = true
+    for i in 0u64..name.len() {
+        if b.len() >= ID_LIMIT { break }
+        let ch = name.byte(i)
+        let is_lower = ch >= 97u8 && ch <= 122u8
+        let is_upper = ch >= 65u8 && ch <= 90u8
+        let is_digit = ch >= 48u8 && ch <= 57u8
+        if is_lower || is_digit {
+            b.push_byte(ch)
+            prev_dash = false
+        } else if is_upper {
+            b.push_byte(ch + 32u8)
+            prev_dash = false
+        } else if !prev_dash {
+            b.push_byte(45u8) // '-'
+            prev_dash = true
+        }
+    }
+    let s = (b.to_str() ?? "").trim()
+    while s.ends_with("-") {
+        s = s[0u64..s.len() - 1u64].clone()
+    }
+    if s.is_empty() { FALLBACK_ID.clone() } else { s }
+}
+
+pub fn ProfilesDir.ids(pd: ProfilesDir) -> Vec<str> needs { std.sys.Fs } {
+    if !fs_exists(pd.dir) {
+        return []
+    }
+    let res = try { std.sys.Fs.list(pd.dir)? }
+    let .Ok(entries) = move res else { return [] }
+    let out: Vec<str> = []
+    for entry in entries {
+        let name = entry.name
+        if name == REMOVED_DIR || name.starts_with(".") { continue }
+        let profile_toml = std.path.join(std.path.join(pd.dir, name), PROFILE_FILE)
+        if fs_exists(profile_toml) {
+            out.push(name.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn ProfilesDir.has_profiles(pd: ProfilesDir) -> bool needs { std.sys.Fs } {
+    !pd.ids().is_empty()
+}
+
+pub fn ProfilesDir.new_id(pd: ProfilesDir, name: str) -> str needs { std.sys.Fs } {
+    let base = slugify_profile_id(name)
+    let existing = pd.ids()
+    let taken = for e in existing {
+        if e == base { break true }
+    } else {
+        false
+    }
+    if !taken { return base }
+    let n: u64 = 2u64
+    loop {
+        let cand = "${base}-${n}"
+        let dup = for e in existing {
+            if e == cand { break true }
+        } else {
+            false
+        }
+        if !dup { return cand }
+        n += 1u64
+    }
+}
+
+pub fn ProfilesDir.list(pd: ProfilesDir, model: str) -> Vec<ProfileEntry> needs { std.sys.Fs } {
+    let out: Vec<ProfileEntry> = []
+    for id in pd.ids() {
+        let sum = pd.store(id).summary()
+        let m = sum.model ?? default_model()
+        if m == model {
+            out.push(ProfileEntry {
+                id: id.clone(),
+                name: sum.name ?? id.clone(),
+                color: sum.color,
+                applications: sum.applications,
+                applied: [],
+                link_owners: [],
+                is_default: false,
+            })
+        }
+    }
+    out
+}
+
+/// Soft-remove a profile directory by moving it into `removed/`.
+pub fn ProfilesDir.remove(pd: ProfilesDir, id: str) needs { std.sys.Fs } fails { Error } {
+    let src = std.path.join(pd.dir, id)
+    if !fs_exists(src) {
+        return
+    }
+    let rem_root = std.path.join(pd.dir, REMOVED_DIR)
+    try { std.sys.Fs.make_dir_all(rem_root)? } catch { e => fail .Io { message: "$e" } }
+    let dst = std.path.join(rem_root, id)
+    let n: u64 = 2u64
+    while fs_exists(dst) {
+        dst = std.path.join(rem_root, "${id}-${n}")
+        n += 1u64
+    }
+    try { std.sys.Fs.rename(src, dst)? } catch { e => fail .Io { message: "$e" } }
+}
+
+/// Persistent `state.toml` contents.
+@derive(Eq, Show)
+pub struct DirState {
+    pub last_model: Option<str>,
+    pub active: Vec<(str, str)>,
+    pub default_profile: Vec<(str, str)>,
+    pub follow_front: bool,
+}
+
+pub fn DirState.empty() -> DirState {
+    DirState {
+        last_model: .None,
+        active: [],
+        default_profile: [],
+        follow_front: true,
+    }
+}
+
+pub fn DirState.get_active(st: DirState, model: str) -> Option<str> {
+    for p in st.active {
+        if p.0 == model { return .Some(p.1.clone()) }
+    }
+    .None
+}
+
+pub fn DirState.set_active(mut st: DirState, move model: str, move id: str) {
+    for i in 0u64..st.active.len() {
+        if st.active[i].0 == model {
+            st.active[i].1 = move id
+            return
+        }
+    }
+    st.active.push((move model, move id))
+}
+
+pub fn DirState.get_default(st: DirState, model: str) -> Option<str> {
+    for p in st.default_profile {
+        if p.0 == model { return .Some(p.1.clone()) }
+    }
+    .None
+}
+
+pub fn DirState.set_default(mut st: DirState, move model: str, move id: str) {
+    for i in 0u64..st.default_profile.len() {
+        if st.default_profile[i].0 == model {
+            st.default_profile[i].1 = move id
+            return
+        }
+    }
+    st.default_profile.push((move model, move id))
+}
+
+pub fn ProfilesDir.load_state(pd: ProfilesDir) -> DirState needs { std.sys.Fs } {
+    let path = pd.state_path()
+    if !fs_exists(path) {
+        return DirState.empty()
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return DirState.empty(),
+    }
+    let pr = try { toml.parse(text)? }
+    let .Ok(parsed) = move pr else { return DirState.empty() }
+    let toml.Value.Table { entries: root } = parsed else { return DirState.empty() }
+    let st = DirState.empty()
+    for e in root {
+        if e.key == "last_model" {
+            if e.value is .Str { v } { st.last_model = .Some(v.clone()) }
+        } else if e.key == "follow_front_application" {
+            if e.value is .Bool { v } { st.follow_front = v }
+        } else if e.key == "active" {
+            if e.value is .Table { entries: ae } {
+                for a in ae {
+                    if a.value is .Str { v } { st.set_active(a.key.clone(), v.clone()) }
+                }
+            }
+        } else if e.key == "default" {
+            if e.value is .Table { entries: de } {
+                for d in de {
+                    if d.value is .Str { v } { st.set_default(d.key.clone(), v.clone()) }
+                }
+            }
+        }
+    }
+    st
+}
+
+pub fn ProfilesDir.save_state(pd: ProfilesDir, st: DirState) needs { std.sys.Fs } fails { Error } {
+    let out = "follow_front_application = ${if st.follow_front { "true" } else { "false" }}\n"
+    if st.last_model is .Some(m) {
+        out.push("last_model = ${toml.format_toml_string(m)}\n")
+    }
+    if !st.active.is_empty() {
+        out.push("\n[active]\n")
+        for p in st.active {
+            out.push("${toml.format_toml_string(p.0)} = ${toml.format_toml_string(p.1)}\n")
+        }
+    }
+    if !st.default_profile.is_empty() {
+        out.push("\n[default]\n")
+        for p in st.default_profile {
+            out.push("${toml.format_toml_string(p.0)} = ${toml.format_toml_string(p.1)}\n")
+        }
+    }
+    write_atomic(pd.state_path(), std.bytes.of_str(out))?
+}

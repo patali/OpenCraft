@@ -1,0 +1,215 @@
+namespace oc.engine
+
+priv fn drop_tempdir(move td: std.r#test.TempDir) needs { std.sys.Fs } {
+    let r = try { td.close()? }
+    match move r {
+        .Ok(()) => {},
+        .Err(std.sys.IoError { .. }) => {},
+    }
+}
+
+test "all 4 starter profiles and all 6 ready profiles load cleanly" {
+    provide { std.sys.Host } {
+        let starters = [
+            "assets/starters/empty.toml",
+            "assets/starters/everyday-mac.toml",
+            "assets/starters/media-and-sound.toml",
+            "assets/starters/video-calls.toml",
+        ]
+        for path in starters {
+            let text = std.sys.Fs.read_text(path)?
+            let p = profile_from_text(text)?
+            assert p.model == "n4-pro"
+            assert !p.pages.is_empty()
+            let rt = profile_from_text(profile_to_toml(p))?
+            assert rt.name == p.name
+            assert rt.pages.len() == p.pages.len()
+            assert rt.folders.len() == p.folders.len()
+        }
+        let ready = [
+            "assets/ready/final-cut-pro.toml",
+            "assets/ready/finder.toml",
+            "assets/ready/keynote.toml",
+            "assets/ready/safari.toml",
+            "assets/ready/xcode.toml",
+            "assets/ready/zoom.toml",
+        ]
+        for path in ready {
+            let text = std.sys.Fs.read_text(path)?
+            let p = profile_from_text(text)?
+            assert p.model == "n4-pro"
+            assert !p.applications.is_empty()
+            let rt = profile_from_text(profile_to_toml(p))?
+            assert rt.applications.len() == p.applications.len()
+        }
+    }
+}
+
+test "schema v1 through v8 migrations and rejections" {
+    // v1: no model, no bindings.
+    let v1 = "schema_version = 1\nname = \"Old\"\n[[pages]]\nname = \"Main\"\n"
+    let p1 = profile_from_text(v1)?
+    assert p1.model == "n4-pro"
+    assert p1.name == "Old"
+    assert p1.pages[0].id == 1u64
+
+    // v1 with bindings rejected.
+    let v1_bad = "schema_version = 1\nname = \"Bad\"\n[[pages]]\nname = \"Main\"\n[pages.bindings.key-1.press]\nkind = \"a\"\n"
+    assert (try { profile_from_text(v1_bad)? }) is .Err(.Schema { .. })
+
+    // v4 with applications rejected.
+    let v4_bad = "schema_version = 4\nname = \"Bad\"\n[[applications]]\nbundle_id = \"a.b\"\nname = \"A\"\n[[pages]]\nname = \"Main\"\n"
+    assert (try { profile_from_text(v4_bad)? }) is .Err(.Schema { .. })
+
+    // v6 with label_font rejected.
+    let v6_bad = "schema_version = 6\nname = \"Bad\"\n[[pages]]\nid = \"0000000000000001\"\nname = \"M\"\n[pages.surfaces.key-face-1]\nlabel_font = \"Menlo\"\n"
+    assert (try { profile_from_text(v6_bad)? }) is .Err(.Schema { .. })
+
+    // v8 full round trip with crop, on face, default_label_style, and long-press.
+    let v8 = "schema_version = 8\nname = \"Full\"\nmodel = \"n4-pro\"\ncolor = \"#3B82F6\"\nfirst_page = 1\n\n[default_label_style]\nlabel_font = \"Avenir Next\"\nlabel_italic = true\nlabel_underline = true\n\n[[pages]]\nid = \"0f3a9c27d41b8e65\"\nname = \"Main\"\n\n[pages.surfaces.key-face-1]\nlabel = \"Mic\"\nimage = \"images/abc.png\"\nimage_zoom = 150\nimage_offset_x = -200\nimage_offset_y = 100\nlabel_position = \"auto\"\nlabel_color = \"auto\"\n\n[pages.surfaces.key-face-1.on]\nlabel = \"Live\"\ncolor = \"#FF0000\"\n\n[pages.bindings.key-1.long-press]\nkind = \"opencraft.hotkey\"\n[pages.bindings.key-1.long-press.settings]\nhotkey = \"cmd+k\"\n"
+    let p8 = profile_from_text(v8)?
+    assert p8.default_label_style.font == .Some(.Value("Avenir Next"))
+    assert p8.default_label_style.italic == .Some(true)
+    let k1 = p8.pages[0].content(oc.core.SurfaceId.new(.KeyFace, 1u8))
+    assert k1.base.image_crop == .Some(ImageCrop { zoom: 150u16, x: -200, y: 100 })
+    assert k1.base.label_style.position == .Some(.Auto)
+    assert k1.on_face is .Some(onf) && onf.label == .Some("Live")
+    assert p8.pages[0].binding(oc.core.ControlId.new(.Key, 1u8), .LongPress).is_some()
+    let rt8 = profile_from_text(profile_to_toml(p8))?
+    assert rt8 == p8
+}
+
+test "profile store atomic save load backup and profiles dir" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-store-")?
+        defer drop_tempdir(move td)
+        let pd = ProfilesDir.new(td.path())
+        assert !pd.has_profiles()
+
+        let id = pd.new_id("Work Profile!")
+        assert id == "work-profile"
+        let st = pd.store(id)
+        let p = Profile.for_model("n4-pro", "Work Profile!", [])
+        st.save(p)?
+        assert pd.has_profiles()
+        assert pd.new_id("Work Profile!") == "work-profile-2"
+
+        let list = pd.list("n4-pro")
+        assert list.len() == 1u64
+        assert list[0].name == "Work Profile!"
+
+        let loaded = st.load()?
+        assert loaded.backup.is_none()
+        assert loaded.profile.name == "Work Profile!"
+
+        // Corrupt file gets backed up rather than silently overwritten.
+        std.sys.write_text(st.profile_path(), "not valid toml = = =")?
+        let recovered = st.load()?
+        assert recovered.backup.is_some()
+        assert fs_exists("${st.profile_path()}.bak")
+
+        // Soft-remove moves into removed/.
+        pd.remove(id)?
+        assert !pd.has_profiles()
+        assert fs_exists(std.path.join(std.path.join(td.path(), REMOVED_DIR), id))
+
+        // state.toml round trip.
+        let ds = DirState.empty()
+        ds.last_model = .Some("n4-pro")
+        ds.set_active("n4-pro", "default")
+        ds.set_default("n4-pro", "default")
+        pd.save_state(ds)?
+        let ds2 = pd.load_state()
+        assert ds2.last_model == .Some("n4-pro")
+        assert ds2.get_active("n4-pro") == .Some("default")
+    }
+}
+
+test "device settings file and all-black knob light rule" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-ds-")?
+        defer drop_tempdir(move td)
+        let sup = oc.core.SettingsSupport { lowest_brightness: 15u8, knob_lights: 4u8, haptic: true }
+        let s = DeviceSettings.defaults(sup)
+        s.brightness = 5u8 // below lowest_brightness
+        let fitted = s.fit(sup)
+        assert fitted.brightness == 15u8
+        assert fitted.knob_lights.colors.len() == 4u64
+
+        save_device_settings_file(td.path(), [("n4-pro", fitted.clone())])?
+        let loaded = load_device_settings_file(td.path())?
+        assert loaded.len() == 1u64
+        assert loaded[0].1.brightness == 15u8
+
+        // All-black Colors mode emits LBLIG 0 (Off).
+        let black_mode = fitted.clone()
+        black_mode.knob_lights.mode = .Colors
+        black_mode.knob_lights.colors = [Color.black(), Color.black(), Color.black(), Color.black()]
+        let cmds = SettingCommands.from_settings(black_mode, sup)
+        assert cmds.knob_lights.len() == 1u64
+        assert cmds.knob_lights[0] == oc.core.cmd_set_led_brightness(0u8)
+    }
+}
+
+test "saved document debounce retry and single problem per streak" {
+    let doc = SavedDoc.new(10u64, true, 0u64)
+    assert !doc.should_save(SAVE_DELAY_NS)
+    doc.value = 20u64
+    doc.mark()
+    assert doc.is_changed()
+    assert !doc.should_save(SAVE_DELAY_NS * 2u64 - 1u64)
+    assert doc.should_save(SAVE_DELAY_NS * 2u64)
+    assert doc.record_failed(SAVE_DELAY_NS * 2u64) == true
+    assert doc.record_failed(SAVE_DELAY_NS * 3u64) == false
+    doc.record_saved()
+    assert !doc.is_changed()
+    assert !doc.failed
+}
+
+test "share package round trip and home path hiding" {
+    assert hide_home_path("/Users/demo/Docs/a.txt", "/Users/demo/") == "~/Docs/a.txt"
+    assert hide_home_path("/Users/demo2/a.txt", "/Users/demo") == "/Users/demo2/a.txt"
+    assert expand_home_path("~/Docs/a.txt", "/Users/demo/") == "/Users/demo/Docs/a.txt"
+
+    let p = Profile.empty("Shared")
+    let sample_bytes: Vec<u8> = [0x89u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    let pkg = SharePackage {
+        profile: p.clone(),
+        images: [("images/0000000000000001.png", sample_bytes.clone())],
+    }
+    let encoded = encode_share_package(pkg)
+    let decoded = decode_share_package(encoded)?
+    assert decoded.profile.name == "Shared"
+    assert decoded.images.len() == 1u64
+    assert decoded.images[0].1 == sample_bytes
+}
+
+test "profile store import_image load_image and newer schema backup" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-img-")?
+        defer drop_tempdir(move td)
+        let st = ProfileStore.new(td.path())
+
+        // Create a 200x100 solid PNG and import with max 100x100 -> resampled to 100x50.
+        let src_img = oc.core.solid_image(200u32, 100u32, [0x33u8, 0x66u8, 0x99u8])
+        let src_png = image.png_encode(src_img)?
+        let rel = st.import_image(src_png, 100u32, 100u32)?
+        assert rel.starts_with("images/")
+        assert rel.ends_with(".png")
+
+        let .Some(loaded_img) = st.load_image(rel) else { fail Error.Invalid { message: "expected image to load" } }
+        assert loaded_img.w == 100u32
+        assert loaded_img.h == 50u32
+
+        // Reject path traversal.
+        assert st.load_image("../secret.png").is_none()
+        assert st.load_image("images/../secret.png").is_none()
+        assert st.load_image("other/0000000000000001.png").is_none()
+
+        // Newer schema triggers BackupReason.NewerSchema.
+        std.sys.write_text(st.profile_path(), "schema_version = 99\nname = \"Future\"\n")?
+        let loaded = st.load()?
+        let .Some(bak) = loaded.backup else { fail Error.Invalid { message: "expected backup" } }
+        assert bak.reason == .NewerSchema { found: 99u32 }
+    }
+}

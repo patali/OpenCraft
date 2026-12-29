@@ -1,0 +1,194 @@
+namespace oc.engine
+
+pub const SHARE_FORMAT: str = "OpenCraft profile"
+pub const SHARE_VERSION: i64 = 1
+pub const SHARE_EXTENSION: str = "opencraft"
+pub const SHARE_IMAGE_COUNT_LIMIT: u64 = 1024u64
+pub const SHARE_IMAGE_DATA_LIMIT: u64 = 4u64 * 1024u64 * 1024u64
+
+/// Exported/imported profile archive with Base64 image blobs (decisions 0031, 0037).
+@derive(Eq, Show)
+pub struct SharePackage {
+    pub profile: Profile,
+    pub images: Vec<(str, Vec<u8>)>,
+}
+
+/// Replace leading home directory prefix with `~` (boundary-aware).
+pub fn hide_home_path(path: str, home_raw: str) -> str {
+    let home = home_raw.clone()
+    while home.ends_with("/") {
+        home = home[0u64..home.len() - 1u64].clone()
+    }
+    if home.is_empty() { return path.clone() }
+    if path == home {
+        return "~"
+    }
+    if path.starts_with("${home}/") {
+        return "~${path[home.len()..path.len()]}"
+    }
+    path.clone()
+}
+
+/// Expand leading `~` or `~/` using `home_raw`.
+pub fn expand_home_path(path: str, home_raw: str) -> str {
+    let home = home_raw.clone()
+    while home.ends_with("/") {
+        home = home[0u64..home.len() - 1u64].clone()
+    }
+    if home.is_empty() { return path.clone() }
+    if path == "~" {
+        return home
+    }
+    if path.starts_with("~/") {
+        return "${home}${path[1u64..path.len()]}"
+    }
+    path.clone()
+}
+
+/// Serialize a profile and its image bytes into an `.opencraft` TOML document.
+pub fn encode_share_package(pkg: SharePackage) -> str {
+    let out = "format = \"${SHARE_FORMAT}\"\nversion = ${SHARE_VERSION}\n"
+    if !pkg.images.is_empty() {
+        out.push("\n[images]\n")
+        for pair in pkg.images {
+            let b64 = std.enc.base64_str(pair.1, .Standard)
+            out.push("${toml.format_toml_string(pair.0)} = \"${b64}\"\n")
+        }
+    }
+    let body = profile_to_toml(pkg.profile)
+    let parsed_res = try { toml.parse(body)? }
+    match move parsed_res {
+        .Ok(.Table { entries }) => {
+            out.push("\n[profile]\n")
+            emit_toml_table(mut out, entries, "profile")
+        },
+        _ => out.push("\n[profile]\n${body}"),
+    }
+    out
+}
+
+/// Parse an `.opencraft` TOML archive into a `SharePackage`.
+pub fn decode_share_package(text: str) -> SharePackage fails { Error } {
+    let parsed = try { toml.parse(text)? } catch { e => fail .Toml { message: "$e" } }
+    let toml.Value.Table { entries: root } = parsed else {
+        fail .Schema { message: "export file root must be a table" }
+    }
+    let fmt = ""
+    let ver: i64 = 0
+    let images: Vec<(str, Vec<u8>)> = []
+    let profile_opt: Option<Profile> = .None
+
+    for entry in root {
+        if entry.key == "format" {
+            if entry.value is .Str { v } { fmt = v.clone() }
+        } else if entry.key == "version" {
+            if entry.value is .Int { v } { ver = v }
+        } else if entry.key == "images" {
+            let toml.Value.Table { entries: ie } = entry.value else {
+                fail .Schema { message: "images must be a table" }
+            }
+            if ie.len() > SHARE_IMAGE_COUNT_LIMIT {
+                fail .Schema { message: "too many images in export file" }
+            }
+            for pair in ie {
+                let toml.Value.Str { v: b64 } = pair.value else {
+                    fail .Schema { message: "image entry must be base64 text" }
+                }
+                if !pair.key.starts_with("${IMAGE_DIR}/") || pair.key.contains("..") {
+                    fail .Schema { message: "invalid image path \"${pair.key}\"" }
+                }
+                let decoded = try {
+                    std.enc.base64_decode_vec(std.bytes.of_str(b64), .Standard)?
+                } catch {
+                    std.Malformed { .. } => fail .Schema { message: "invalid base64 for image \"${pair.key}\"" }
+                }
+                if decoded.len() > SHARE_IMAGE_DATA_LIMIT {
+                    fail .Schema { message: "image \"${pair.key}\" exceeds size limit" }
+                }
+                images.push((pair.key.clone(), move decoded))
+            }
+        } else if entry.key == "profile" {
+            // Re-serialize the profile subtable cleanly via `toml.encode_json`? Wait: simpler,
+            // extract the `[profile]` section slice from the original text so schema parser reuses 100%!
+            profile_opt = .Some(parse_profile_from_subtable(entry.value)?)
+        }
+    }
+    if fmt != SHARE_FORMAT {
+        fail .Schema { message: "not an OpenCraft profile export file" }
+    }
+    if ver != SHARE_VERSION {
+        fail .Schema { message: "unsupported export format version ${ver}" }
+    }
+    let .Some(profile) = profile_opt else {
+        fail .Schema { message: "export file missing [profile] table" }
+    }
+    SharePackage { profile: move profile, images: move images }
+}
+
+priv fn parse_profile_from_subtable(v: toml.Value) -> Profile fails { Error } {
+    let toml.Value.Table { entries } = v else {
+        fail .Schema { message: "profile must be a table" }
+    }
+    // Emit flat TOML text from the subtable so all v1..v8 validation rules run uniformly.
+    let buf = ""
+    emit_toml_table(mut buf, entries, "")
+    profile_from_text(buf)?
+}
+
+priv fn emit_toml_scalar(v: toml.Value) -> str {
+    match v {
+        .Str { v: s } => toml.format_toml_string(s),
+        .Int { v: n } => "$n",
+        .Bool { v: b } => if b { "true" } else { "false" },
+        .Array { items } => {
+            let parts: Vec<str> = []
+            for it in items { parts.push(emit_toml_scalar(it)) }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Table { entries } => {
+            let parts: Vec<str> = []
+            for e in entries {
+                let k = if toml.is_valid_bare_key(e.key) { e.key.clone() } else { toml.format_toml_string(e.key) }
+                parts.push("${k} = ${emit_toml_scalar(e.value)}")
+            }
+            "{ ${std.text.join(parts, ", ")} }"
+        },
+        _ => "\"\"",
+    }
+}
+
+priv fn emit_toml_table(mut out: str, entries: [toml.Entry], prefix: str) {
+    // Emit scalars first so they belong to the current table header.
+    for e in entries {
+        if !(e.value is .Table { .. }) && !is_table_array(e.value) {
+            let k = if toml.is_valid_bare_key(e.key) { e.key.clone() } else { toml.format_toml_string(e.key) }
+            out.push("${k} = ${emit_toml_scalar(e.value)}\n")
+        }
+    }
+    for e in entries {
+        let k = if toml.is_valid_bare_key(e.key) { e.key.clone() } else { toml.format_toml_string(e.key) }
+        let full = if prefix.is_empty() { k } else { "${prefix}.${k}" }
+        match e.value {
+            .Table { entries: sub } => {
+                out.push("\n[${full}]\n")
+                emit_toml_table(mut out, sub, full)
+            },
+            .Array { items } if is_table_array(e.value) => {
+                for it in items {
+                    if it is .Table { entries: sub } {
+                        out.push("\n[[${full}]]\n")
+                        emit_toml_table(mut out, sub, full)
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn is_table_array(v: toml.Value) -> bool {
+    match v {
+        .Array { items } => !items.is_empty() && (items[0] is .Table { .. }),
+        _ => false,
+    }
+}

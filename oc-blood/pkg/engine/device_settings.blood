@@ -1,0 +1,188 @@
+namespace oc.engine
+
+pub const SETTINGS_FILE: str = "device-settings.toml"
+pub const SETTINGS_SCHEMA_VERSION: i64 = 1
+pub const DEFAULT_BRIGHTNESS: u8 = 80u8
+pub const MAX_BRIGHTNESS: u8 = 100u8
+pub const LOWEST_KNOB_BRIGHTNESS: u8 = 1u8
+pub const DEFAULT_KNOB_BRIGHTNESS: u8 = 100u8
+pub const MAX_SCREEN_OFF_MINUTES: u16 = 1440u16
+
+/// What the knob lights display.
+@derive(Copy, Eq, Hash, Show)
+pub enum KnobLightMode {
+    Effect,
+    Colors,
+    Off,
+}
+
+pub fn KnobLightMode.name(m: KnobLightMode) -> str {
+    match m {
+        .Effect => "effect",
+        .Colors => "colors",
+        .Off => "off",
+    }
+}
+
+pub fn KnobLightMode.from_name(name: str) -> Option<KnobLightMode> {
+    if name == "effect" { .Some(.Effect) }
+    else if name == "colors" { .Some(.Colors) }
+    else if name == "off" { .Some(.Off) }
+    else { .None }
+}
+
+/// Knob light configuration for one device model.
+@derive(Eq, Hash, Show)
+pub struct KnobLights {
+    pub mode: KnobLightMode,
+    pub brightness: u8,
+    pub colors: Vec<Color>,
+}
+
+/// Stored hardware settings for one device model (decision 0022).
+@derive(Eq, Hash, Show)
+pub struct DeviceSettings {
+    pub brightness: u8,
+    pub screen_off_minutes: u16,
+    pub haptic: bool,
+    pub knob_lights: KnobLights,
+}
+
+pub fn DeviceSettings.fit(s: DeviceSettings, support: oc.core.SettingsSupport) -> DeviceSettings {
+    let lowest = std.num.min(support.lowest_brightness, MAX_BRIGHTNESS)
+    let brightness = std.num.clamp(s.brightness, lowest, MAX_BRIGHTNESS)
+    let screen_off_minutes = std.num.min(s.screen_off_minutes, MAX_SCREEN_OFF_MINUTES)
+    let kb = std.num.clamp(s.knob_lights.brightness, LOWEST_KNOB_BRIGHTNESS, MAX_BRIGHTNESS)
+    let target_len = support.knob_lights.to_u64()
+    let colors: Vec<Color> = Vec.with_capacity(target_len)
+    for i in 0u64..target_len {
+        if i < s.knob_lights.colors.len() {
+            colors.push(s.knob_lights.colors[i])
+        } else {
+            colors.push(Color.white())
+        }
+    }
+    DeviceSettings {
+        brightness,
+        screen_off_minutes,
+        haptic: s.haptic,
+        knob_lights: KnobLights {
+            mode: s.knob_lights.mode,
+            brightness: kb,
+            colors: move colors,
+        },
+    }
+}
+
+pub fn DeviceSettings.defaults(support: oc.core.SettingsSupport) -> DeviceSettings {
+    DeviceSettings.fit(
+        DeviceSettings {
+            brightness: DEFAULT_BRIGHTNESS,
+            screen_off_minutes: 0u16,
+            haptic: true,
+            knob_lights: KnobLights {
+                mode: .Effect,
+                brightness: DEFAULT_KNOB_BRIGHTNESS,
+                colors: [],
+            },
+        },
+        support,
+    )
+}
+
+/// Device protocol commands representing one `DeviceSettings` value.
+@derive(Eq, Show)
+pub struct SettingCommands {
+    pub brightness: Vec<u8>,
+    pub knob_lights: Vec<Vec<u8>>,
+    pub haptic: Vec<Vec<u8>>,
+}
+
+pub fn SettingCommands.from_settings(s: DeviceSettings, support: oc.core.SettingsSupport) -> SettingCommands {
+    let count = support.knob_lights.to_u64()
+    let all_black = true
+    for c in s.knob_lights.colors {
+        if c != Color.black() { all_black = false; break }
+    }
+    let effective_mode = match s.knob_lights.mode {
+        .Colors if all_black => KnobLightMode.Off,
+        other => other,
+    }
+    let knob_lights: Vec<Vec<u8>> = []
+    if count > 0u64 {
+        match effective_mode {
+            .Effect => {
+                let zeros: Vec<[u8; 3]> = Vec.filled(count, [0u8, 0u8, 0u8])
+                knob_lights.push(oc.core.cmd_set_led_colors(zeros))
+                knob_lights.push(oc.core.cmd_set_led_brightness(s.knob_lights.brightness))
+            },
+            .Colors => {
+                let rgb: Vec<[u8; 3]> = Vec.with_capacity(count)
+                for i in 0u64..count {
+                    let c = if i < s.knob_lights.colors.len() { s.knob_lights.colors[i] } else { Color.white() }
+                    rgb.push(c.to_bytes())
+                }
+                knob_lights.push(oc.core.cmd_set_led_colors(rgb))
+                knob_lights.push(oc.core.cmd_set_led_brightness(s.knob_lights.brightness))
+            },
+            .Off => knob_lights.push(oc.core.cmd_set_led_brightness(0u8)),
+        }
+    }
+    let haptic: Vec<Vec<u8>> = if support.haptic {
+        [oc.core.cmd_set_vibration(s.haptic)]
+    } else {
+        []
+    }
+    SettingCommands {
+        brightness: oc.core.cmd_set_brightness(s.brightness),
+        knob_lights: move knob_lights,
+        haptic: move haptic,
+    }
+}
+
+/// Commands to send after the start sequence (start already sends brightness).
+pub fn SettingCommands.after_start(c: SettingCommands) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for k in c.knob_lights { out.push(k.clone()) }
+    for h in c.haptic { out.push(h.clone()) }
+    out
+}
+
+/// Commands that changed between `prev` and `next`.
+pub fn SettingCommands.changes(prev: SettingCommands, next: SettingCommands) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if next.brightness != prev.brightness {
+        out.push(next.brightness.clone())
+    }
+    if next.knob_lights != prev.knob_lights {
+        for k in next.knob_lights { out.push(k.clone()) }
+    }
+    if next.haptic != prev.haptic {
+        for h in next.haptic { out.push(h.clone()) }
+    }
+    out
+}
+
+/// Write `device-settings.toml` content for all models.
+pub fn format_device_settings_file(entries: [(str, DeviceSettings)]) -> str {
+    let out = "schema_version = ${SETTINGS_SCHEMA_VERSION}\n"
+    for pair in entries {
+        let model = pair.0
+        let s = pair.1
+        out.push("\n[${model}]\n")
+        out.push("brightness = ${s.brightness}\n")
+        if s.screen_off_minutes > 0u16 {
+            out.push("screen_off_minutes = ${s.screen_off_minutes}\n")
+        }
+        out.push("haptic = ${if s.haptic { "true" } else { "false" }}\n")
+        out.push("\n[${model}.knob_lights]\n")
+        out.push("mode = \"${s.knob_lights.mode.name()}\"\n")
+        out.push("brightness = ${s.knob_lights.brightness}\n")
+        let color_strs: Vec<str> = []
+        for c in s.knob_lights.colors {
+            color_strs.push("\"${c.to_hex()}\"")
+        }
+        out.push("colors = [${std.text.join(color_strs, ", ")}]\n")
+    }
+    out
+}

@@ -1,0 +1,1116 @@
+namespace oc.engine
+
+pub const SCHEMA_VERSION: u32 = 8u32
+pub const FACES_VERSION: u32 = 8u32
+pub const GESTURE_TIMERS_VERSION: u32 = 7u32
+pub const STATE_FACES_VERSION: u32 = 7u32
+pub const PAGE_IDS_VERSION: u32 = 6u32
+pub const FOLDERS_VERSION: u32 = 5u32
+pub const APPLICATIONS_VERSION: u32 = 5u32
+pub const LABEL_OPTIONS_VERSION: u32 = 4u32
+pub const MODEL_VERSION: u32 = 3u32
+pub const MAX_LABEL_SIZE_BEFORE_FACES: u8 = 40u8
+priv const AUTO_WORD: str = "auto"
+
+pub const PROFILE_FILE: str = "profile.toml"
+pub const IMAGE_DIR: str = "images"
+pub const IMAGE_LIMIT: u32 = 512u32
+pub const BACKGROUND_LIMIT: u32 = 2u32
+
+/// Default profiles directory on macOS (`~/Library/Application Support/OpenCraft/profiles`).
+pub fn default_profiles_dir() -> Option<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    if home.is_empty() { return .None }
+    .Some(std.path.join(home, "Library/Application Support/OpenCraft/profiles"))
+}
+
+/// Why a profile file was moved aside as a backup.
+@derive(Eq, Show)
+pub enum BackupReason {
+    NewerSchema { found: u32 },
+    Invalid { message: str },
+}
+
+/// Backup metadata when the active profile file could not be loaded.
+@derive(Eq, Show)
+pub struct Backup {
+    pub path: str,
+    pub reason: BackupReason,
+}
+
+/// Result of `ProfileStore.load`.
+@derive(Eq, Show)
+pub struct LoadedProfile {
+    pub profile: Profile,
+    pub backup: Option<Backup>,
+}
+
+/// Lightweight profile metadata for the sidebar list.
+@derive(Eq, Show)
+pub struct ProfileSummary {
+    pub name: Option<str>,
+    pub model: Option<str>,
+    pub color: Option<Color>,
+    pub pages: Vec<str>,
+    pub page_ids: Vec<u64>,
+    pub first_page: u64,
+    pub applications: Vec<ApplicationLink>,
+    pub default_label_style: LabelStyle,
+}
+
+// --- TOML helper accessors ---------------------------------------------------
+
+priv fn tbl_get(entries: [toml.Entry], key: str) -> Option<view toml.Value> from { entries } {
+    for i in 0u64..entries.len() {
+        if entries[i].key == key {
+            return .Some(entries[i].value)
+        }
+    }
+    .None
+}
+
+priv fn tbl_str(entries: [toml.Entry], key: str) -> Option<str> {
+    match tbl_get(entries, key) {
+        .Some(.Str { v }) => .Some(v.clone()),
+        _ => .None,
+    }
+}
+
+priv fn tbl_int(entries: [toml.Entry], key: str) -> Option<i64> {
+    match tbl_get(entries, key) {
+        .Some(.Int { v }) => .Some(v),
+        _ => .None,
+    }
+}
+
+priv fn tbl_bool(entries: [toml.Entry], key: str) -> Option<bool> {
+    match tbl_get(entries, key) {
+        .Some(.Bool { v }) => .Some(v),
+        _ => .None,
+    }
+}
+
+priv fn tbl_table(entries: [toml.Entry], key: str) -> Option<Vec<toml.Entry>> {
+    match tbl_get(entries, key) {
+        .Some(.Table { entries: sub }) => .Some(sub.clone()),
+        _ => .None,
+    }
+}
+
+priv fn tbl_array(entries: [toml.Entry], key: str) -> Option<Vec<toml.Value>> {
+    match tbl_get(entries, key) {
+        .Some(.Array { items }) => .Some(items.clone()),
+        _ => .None,
+    }
+}
+
+pub fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn toml_to_action_value(v: toml.Value) -> Value fails { Error } {
+    match v {
+        .Str { v: s } => .Text(s.clone()),
+        .Int { v: n } => .Integer(n),
+        .Bool { v: b } => .Boolean(b),
+        .Array { items } => {
+            let out: Vec<Value> = Vec.with_capacity(items.len())
+            for item in items {
+                out.push(toml_to_action_value(item)?)
+            }
+            .List(move out)
+        },
+        .Table { entries } => {
+            let out: Vec<(str, Value)> = Vec.with_capacity(entries.len())
+            for e in entries {
+                out.push((e.key.clone(), toml_to_action_value(e.value)?))
+            }
+            .Table(move out)
+        },
+        _ => fail .Schema { message: "unsupported value type in action settings" },
+    }
+}
+
+priv fn check_only_keys(entries: [toml.Entry], allowed: [str], ctx: str) fails { Error } {
+    for e in entries {
+        let ok = for a in allowed {
+            if e.key == a { break true }
+        } else {
+            false
+        }
+        if !ok {
+            fail .Schema { message: "unknown key \"${e.key}\" in ${ctx}" }
+        }
+    }
+}
+
+// --- Surface & control key formatting/parsing --------------------------------
+
+pub fn surface_key(id: oc.core.SurfaceId) -> str {
+    let prefix = match id.kind {
+        .KeyFace => "key-face",
+        .BarPanel => "bar-panel",
+        .Background => "background",
+    }
+    "${prefix}-${id.number}"
+}
+
+pub fn parse_surface_key(key: str) -> Option<oc.core.SurfaceId> {
+    let (kind, rest): (oc.core.SurfaceKind, view str) = if key.starts_with("key-face-") {
+        (.KeyFace, key[9u64..key.len()])
+    } else if key.starts_with("bar-panel-") {
+        (.BarPanel, key[10u64..key.len()])
+    } else if key.starts_with("background-") {
+        (.Background, key[11u64..key.len()])
+    } else {
+        return .None
+    }
+    let n = try {
+        std.num.parse_u64(rest)?
+    } catch {
+        std.Malformed { .. } | std.Overflow => return .None
+    }
+    if n == 0u64 || n > 255u64 { return .None }
+    .Some(oc.core.SurfaceId.new(kind, n.to_u8()))
+}
+
+pub fn control_key(id: oc.core.ControlId) -> str {
+    let prefix = match id.kind {
+        .Key => "key",
+        .Knob => "knob",
+        .BarPanel => "bar-panel",
+        .TouchBar => "touch-bar",
+    }
+    "${prefix}-${id.number}"
+}
+
+pub fn parse_control_key(key: str) -> Option<oc.core.ControlId> {
+    let (kind, rest): (oc.core.ControlKind, view str) = if key.starts_with("key-") {
+        (.Key, key[4u64..key.len()])
+    } else if key.starts_with("knob-") {
+        (.Knob, key[5u64..key.len()])
+    } else if key.starts_with("bar-panel-") {
+        (.BarPanel, key[10u64..key.len()])
+    } else if key.starts_with("touch-bar-") {
+        (.TouchBar, key[10u64..key.len()])
+    } else {
+        return .None
+    }
+    let n = try {
+        std.num.parse_u64(rest)?
+    } catch {
+        std.Malformed { .. } | std.Overflow => return .None
+    }
+    if n == 0u64 || n > 255u64 { return .None }
+    .Some(oc.core.ControlId.new(kind, n.to_u8()))
+}
+
+// --- Schema v1..v8 parsing ---------------------------------------------------
+
+priv fn parse_label_style_fields(entries: [toml.Entry], version: u32, is_default: bool) -> LabelStyle fails { Error } {
+    let max_size: u8 = if version >= FACES_VERSION { MAX_LABEL_SIZE } else { MAX_LABEL_SIZE_BEFORE_FACES }
+    let style = LabelStyle.empty()
+
+    if tbl_get(entries, "label_font") is .Some(v) {
+        if version < FACES_VERSION {
+            fail .Schema { message: "label_font requires schema version 8" }
+        }
+        let .Str { v: name } = v else { fail .Schema { message: "label_font must be text" } }
+        let trimmed = name.trim()
+        if trimmed.is_empty() {
+            fail .Schema { message: "label_font cannot be empty" }
+        }
+        if trimmed == SYSTEM_FONT_WORD {
+            style.font = if is_default { .None } else { .Some(.Auto) }
+        } else {
+            style.font = .Some(.Value(trimmed))
+        }
+    }
+
+    if tbl_get(entries, "label_position") is .Some(v) {
+        if version < LABEL_OPTIONS_VERSION {
+            fail .Schema { message: "label_position requires schema version 4" }
+        }
+        let .Str { v: pstr } = v else { fail .Schema { message: "label_position must be text" } }
+        if pstr == AUTO_WORD {
+            if version < FACES_VERSION {
+                fail .Schema { message: "label_position = \"auto\" requires schema version 8" }
+            }
+            style.position = if is_default { .None } else { .Some(.Auto) }
+        } else {
+            let .Some(pos) = LabelPosition.from_key(pstr) else {
+                fail .Schema { message: "invalid label_position \"${pstr}\"" }
+            }
+            style.position = .Some(.Value(pos))
+        }
+    }
+
+    if tbl_get(entries, "label_size") is .Some(v) {
+        if version < LABEL_OPTIONS_VERSION {
+            fail .Schema { message: "label_size requires schema version 4" }
+        }
+        let .Int { v: sz } = v else { fail .Schema { message: "label_size must be an integer" } }
+        if sz < MIN_LABEL_SIZE.to_i64() || sz > max_size.to_i64() {
+            fail .Schema { message: "label_size ${sz} is out of range" }
+        }
+        style.size = .Some(sz.to_u8())
+    }
+
+    if tbl_get(entries, "label_color") is .Some(v) {
+        if version < LABEL_OPTIONS_VERSION {
+            fail .Schema { message: "label_color requires schema version 4" }
+        }
+        let .Str { v: cstr } = v else { fail .Schema { message: "label_color must be text" } }
+        if cstr == AUTO_WORD {
+            if version < FACES_VERSION {
+                fail .Schema { message: "label_color = \"auto\" requires schema version 8" }
+            }
+            style.color = if is_default { .None } else { .Some(.Auto) }
+        } else {
+            let .Some(c) = Color.parse(cstr) else {
+                fail .Schema { message: "invalid label_color \"${cstr}\"" }
+            }
+            style.color = .Some(.Value(c))
+        }
+    }
+
+    if tbl_get(entries, "label_bold") is .Some(v) {
+        if version < LABEL_OPTIONS_VERSION {
+            fail .Schema { message: "label_bold requires schema version 4" }
+        }
+        let .Bool { v: b } = v else { fail .Schema { message: "label_bold must be boolean" } }
+        style.bold = .Some(b)
+    }
+
+    if tbl_get(entries, "label_italic") is .Some(v) {
+        if version < FACES_VERSION {
+            fail .Schema { message: "label_italic requires schema version 8" }
+        }
+        let .Bool { v: b } = v else { fail .Schema { message: "label_italic must be boolean" } }
+        style.italic = .Some(b)
+    }
+
+    if tbl_get(entries, "label_underline") is .Some(v) {
+        if version < FACES_VERSION {
+            fail .Schema { message: "label_underline requires schema version 8" }
+        }
+        let .Bool { v: b } = v else { fail .Schema { message: "label_underline must be boolean" } }
+        style.underline = .Some(b)
+    }
+
+    style
+}
+
+priv fn parse_face(entries: [toml.Entry], version: u32, allow_on: bool) -> SurfaceContent fails { Error } {
+    let allowed = [
+        "label", "color", "image", "icon", "icon_color",
+        "label_font", "label_position", "label_size", "label_color",
+        "label_bold", "label_italic", "label_underline",
+        "image_zoom", "image_offset_x", "image_offset_y", "on",
+    ]
+    check_only_keys(entries, allowed, "surface")?
+
+    let face = SurfaceFace.empty()
+    if tbl_get(entries, "label") is .Some(v) {
+        let .Str { v: s } = v else { fail .Schema { message: "label must be text" } }
+        if !s.is_empty() { face.label = .Some(s.clone()) }
+    }
+    if tbl_get(entries, "color") is .Some(v) {
+        let .Str { v: s } = v else { fail .Schema { message: "color must be text" } }
+        let .Some(c) = Color.parse(s) else { fail .Schema { message: "invalid color \"${s}\"" } }
+        face.color = .Some(c)
+    }
+    if tbl_get(entries, "image") is .Some(v) {
+        let .Str { v: s } = v else { fail .Schema { message: "image must be text" } }
+        if s.is_empty() { fail .Schema { message: "image path cannot be empty" } }
+        face.image = .Some(s.clone())
+    }
+    if tbl_get(entries, "icon") is .Some(v) {
+        if version < LABEL_OPTIONS_VERSION {
+            fail .Schema { message: "icon requires schema version 4" }
+        }
+        let .Str { v: name } = v else { fail .Schema { message: "icon must be text" } }
+        if !SurfaceIcon.is_name(name) {
+            fail .Schema { message: "invalid icon name \"${name}\"" }
+        }
+        let icon_color: Option<Color> = match tbl_get(entries, "icon_color") {
+            .None => .None,
+            .Some(.Str { v: cs }) => {
+                let .Some(c) = Color.parse(cs) else { fail .Schema { message: "invalid icon_color \"${cs}\"" } }
+                .Some(c)
+            },
+            .Some(_) => fail .Schema { message: "icon_color must be text" },
+        }
+        face.icon = .Some(SurfaceIcon { name: name.clone(), color: icon_color })
+    } else if tbl_get(entries, "icon_color").is_some() {
+        fail .Schema { message: "icon_color requires icon" }
+    }
+    if face.image.is_some() && face.icon.is_some() {
+        fail .Schema { message: "a surface cannot have both image and icon" }
+    }
+
+    face.label_style = parse_label_style_fields(entries, version, false)?
+
+    let has_zoom = tbl_get(entries, "image_zoom").is_some()
+    let has_ox = tbl_get(entries, "image_offset_x").is_some()
+    let has_oy = tbl_get(entries, "image_offset_y").is_some()
+    if has_zoom || has_ox || has_oy {
+        if version < FACES_VERSION {
+            fail .Schema { message: "image crop requires schema version 8" }
+        }
+        if face.image.is_none() {
+            fail .Schema { message: "image crop requires image" }
+        }
+        let zoom: u16 = match tbl_get(entries, "image_zoom") {
+            .None => MIN_IMAGE_ZOOM,
+            .Some(.Int { v: n }) => {
+                if n < MIN_IMAGE_ZOOM.to_i64() || n > MAX_IMAGE_ZOOM.to_i64() {
+                    fail .Schema { message: "image_zoom ${n} out of range" }
+                }
+                n.to_u16()
+            },
+            .Some(_) => fail .Schema { message: "image_zoom must be integer" },
+        }
+        let ox: i16 = match tbl_get(entries, "image_offset_x") {
+            .None => 0,
+            .Some(.Int { v: n }) => {
+                if n < -MAX_IMAGE_PAN.to_i64() || n > MAX_IMAGE_PAN.to_i64() {
+                    fail .Schema { message: "image_offset_x ${n} out of range" }
+                }
+                n.to_i16()
+            },
+            .Some(_) => fail .Schema { message: "image_offset_x must be integer" },
+        }
+        let oy: i16 = match tbl_get(entries, "image_offset_y") {
+            .None => 0,
+            .Some(.Int { v: n }) => {
+                if n < -MAX_IMAGE_PAN.to_i64() || n > MAX_IMAGE_PAN.to_i64() {
+                    fail .Schema { message: "image_offset_y ${n} out of range" }
+                }
+                n.to_i16()
+            },
+            .Some(_) => fail .Schema { message: "image_offset_y must be integer" },
+        }
+        let crop = ImageCrop { zoom, x: ox, y: oy }
+        if !crop.is_fit() {
+            face.image_crop = .Some(crop)
+        }
+    }
+
+    let on_face: Option<SurfaceFace> = match tbl_table(entries, "on") {
+        .None => {
+            if tbl_get(entries, "on").is_some() {
+                fail .Schema { message: "on must be a table" }
+            }
+            .None
+        },
+        .Some(on_entries) => {
+            if !allow_on {
+                fail .Schema { message: "nested on face is not allowed" }
+            }
+            if version < STATE_FACES_VERSION {
+                fail .Schema { message: "on face requires schema version 7" }
+            }
+            let inner = parse_face(on_entries, version, false)?
+            .Some(inner.base)
+        },
+    }
+
+    SurfaceContent { base: move face, on_face: move on_face }
+}
+
+priv fn parse_background(entries: [toml.Entry], version: u32) -> Background fails { Error } {
+    if version < LABEL_OPTIONS_VERSION {
+        fail .Schema { message: "background requires schema version 4" }
+    }
+    check_only_keys(entries, ["color", "image", "fit"], "background")?
+    let has_c = tbl_get(entries, "color").is_some()
+    let has_i = tbl_get(entries, "image").is_some()
+    if has_c && has_i {
+        fail .Schema { message: "background cannot have both color and image" }
+    }
+    if has_c {
+        if tbl_get(entries, "fit").is_some() {
+            fail .Schema { message: "background fit requires image" }
+        }
+        let .Some(cs) = tbl_str(entries, "color") else { fail .Schema { message: "background color must be text" } }
+        let .Some(c) = Color.parse(cs) else { fail .Schema { message: "invalid background color \"${cs}\"" } }
+        .Color(c)
+    } else if has_i {
+        let .Some(path) = tbl_str(entries, "image") else { fail .Schema { message: "background image must be text" } }
+        if path.is_empty() { fail .Schema { message: "background image cannot be empty" } }
+        let fit: BackgroundFit = match tbl_get(entries, "fit") {
+            .None => .Fill,
+            .Some(.Str { v: fs }) => {
+                let .Some(f) = BackgroundFit.from_key(fs) else {
+                    fail .Schema { message: "invalid background fit \"${fs}\"" }
+                }
+                f
+            },
+            .Some(_) => fail .Schema { message: "background fit must be text" },
+        }
+        .Image { image: move path, fit }
+    } else {
+        fail .Schema { message: "background needs color or image" }
+    }
+}
+
+priv fn parse_action_table(entries: [toml.Entry]) -> Action fails { Error } {
+    check_only_keys(entries, ["kind", "settings"], "binding")?
+    let .Some(kind) = tbl_str(entries, "kind") else {
+        fail .Schema { message: "binding missing kind" }
+    }
+    if kind.trim().is_empty() {
+        fail .Schema { message: "binding kind cannot be empty" }
+    }
+    let settings: Vec<(str, Value)> = match tbl_get(entries, "settings") {
+        .None => [],
+        .Some(.Table { entries: se }) => {
+            let out: Vec<(str, Value)> = Vec.with_capacity(se.len())
+            for item in se {
+                out.push((item.key.clone(), toml_to_action_value(item.value)?))
+            }
+            move out
+        },
+        .Some(_) => fail .Schema { message: "binding settings must be a table" },
+    }
+    Action { kind: move kind, settings: move settings }
+}
+
+priv fn parse_applications(items: [toml.Value]) -> Vec<ApplicationLink> fails { Error } {
+    if items.len() > MAX_LINKS {
+        fail .Schema { message: "too many applications linked (max ${MAX_LINKS})" }
+    }
+    let out: Vec<ApplicationLink> = []
+    for item in items {
+        let toml.Value.Table { entries } = item else {
+            fail .Schema { message: "application link must be a table" }
+        }
+        check_only_keys(entries, ["bundle_id", "name"], "applications")?
+        let .Some(bundle_id) = tbl_str(entries, "bundle_id") else {
+            fail .Schema { message: "application link missing bundle_id" }
+        }
+        if !valid_bundle_id(bundle_id) {
+            fail .Schema { message: "invalid bundle_id \"${bundle_id}\"" }
+        }
+        let name = tbl_str(entries, "name") ?? bundle_id.clone()
+        // Reject case-insensitive duplicates.
+        for ex in out {
+            if same_bundle(ex.bundle_id, bundle_id) {
+                fail .Schema { message: "duplicate application link \"${bundle_id}\"" }
+            }
+        }
+        out.push(ApplicationLink { bundle_id: move bundle_id, name: move name })
+    }
+    out
+}
+
+priv fn parse_page_table(entries: [toml.Entry], version: u32, index: u64, is_folder: bool) -> Page fails { Error } {
+    if is_folder {
+        check_only_keys(entries, ["id", "name", "surfaces", "bindings"], "folder")?
+    } else {
+        check_only_keys(entries, ["id", "name", "background", "surfaces", "bindings"], "page")?
+    }
+    let page_id: u64 = if is_folder {
+        let .Some(id_s) = tbl_str(entries, "id") else { fail .Schema { message: "folder missing id" } }
+        let .Some(id_v) = parse_hex_id(id_s) else { fail .Schema { message: "invalid folder id \"${id_s}\"" } }
+        id_v
+    } else if version >= PAGE_IDS_VERSION {
+        let .Some(id_s) = tbl_str(entries, "id") else { fail .Schema { message: "page missing id" } }
+        let .Some(id_v) = parse_hex_id(id_s) else { fail .Schema { message: "invalid page id \"${id_s}\"" } }
+        id_v
+    } else {
+        if tbl_get(entries, "id").is_some() {
+            fail .Schema { message: "page id requires schema version 6" }
+        }
+        index + 1u64
+    }
+
+    let name = tbl_str(entries, "name") ?? if is_folder { "Folder ${index + 1u64}" } else { "Page ${index + 1u64}" }
+    let page = Page.new(page_id, move name)
+
+    if !is_folder && tbl_table(entries, "background") is .Some(bg_entries) {
+        page.background = .Some(parse_background(bg_entries, version)?)
+    }
+
+    if tbl_table(entries, "surfaces") is .Some(surf_entries) {
+        for se in surf_entries {
+            let .Some(sid) = parse_surface_key(se.key) else {
+                fail .Schema { message: "invalid surface key \"${se.key}\"" }
+            }
+            if is_folder && sid.kind != .KeyFace {
+                fail .Schema { message: "folder can only hold key faces" }
+            }
+            let toml.Value.Table { entries: fe } = se.value else {
+                fail .Schema { message: "surface entry must be a table" }
+            }
+            let content = parse_face(fe, version, true)?
+            let _ = page.set_content(sid, move content)
+        }
+    }
+
+    if tbl_table(entries, "bindings") is .Some(bind_entries) {
+        if version < 2u32 {
+            fail .Schema { message: "bindings require schema version 2" }
+        }
+        for ce in bind_entries {
+            let .Some(cid) = parse_control_key(ce.key) else {
+                fail .Schema { message: "invalid control key \"${ce.key}\"" }
+            }
+            if is_folder && cid.kind != .Key {
+                fail .Schema { message: "folder can only hold key bindings" }
+            }
+            let toml.Value.Table { entries: ge } = ce.value else {
+                fail .Schema { message: "control bindings must be a table" }
+            }
+            for g in ge {
+                let .Some(gk) = GestureKind.from_key(g.key) else {
+                    fail .Schema { message: "invalid gesture key \"${g.key}\"" }
+                }
+                if version < GESTURE_TIMERS_VERSION && (gk is .LongPress | .DoublePress) {
+                    fail .Schema { message: "gesture \"${g.key}\" requires schema version 7" }
+                }
+                let toml.Value.Table { entries: ae } = g.value else {
+                    fail .Schema { message: "binding entry must be a table" }
+                }
+                let action = parse_action_table(ae)?
+                let _ = page.set_binding(cid, gk, .Some(move action))
+            }
+        }
+    }
+    page
+}
+
+/// Parse a profile from TOML text (supports all schemas 1 through 8).
+pub fn profile_from_text(text: str) -> Profile fails { Error } {
+    let parsed = try {
+        toml.parse(text)?
+    } catch {
+        e => fail .Toml { message: "$e" }
+    }
+    let toml.Value.Table { entries: root } = parsed else {
+        fail .Schema { message: "profile root must be a table" }
+    }
+    let .Some(ver_i64) = tbl_int(root, "schema_version") else {
+        fail .Schema { message: "missing schema_version" }
+    }
+    if ver_i64 < 1 || ver_i64 > SCHEMA_VERSION.to_i64() {
+        fail .Schema { message: "unsupported schema_version ${ver_i64}" }
+    }
+    let version = ver_i64.to_u32()
+
+    let name = tbl_str(root, "name") ?? DEFAULT_PROFILE_NAME.clone()
+    let model: str = if version >= MODEL_VERSION {
+        tbl_str(root, "model") ?? default_model()
+    } else {
+        if tbl_get(root, "model").is_some() {
+            fail .Schema { message: "model requires schema version 3" }
+        }
+        default_model()
+    }
+
+    let color: Option<Color> = match tbl_get(root, "color") {
+        .None => .None,
+        .Some(.Str { v: cs }) => {
+            if version < LABEL_OPTIONS_VERSION {
+                fail .Schema { message: "color requires schema version 4" }
+            }
+            let .Some(c) = Color.parse(cs) else { fail .Schema { message: "invalid profile color \"${cs}\"" } }
+            .Some(c)
+        },
+        .Some(_) => fail .Schema { message: "color must be text" },
+    }
+
+    let applications: Vec<ApplicationLink> = match tbl_get(root, "applications") {
+        .None => [],
+        .Some(.Array { items }) => {
+            if version < APPLICATIONS_VERSION {
+                fail .Schema { message: "applications requires schema version 5" }
+            }
+            parse_applications(items)?
+        },
+        .Some(_) => fail .Schema { message: "applications must be an array" },
+    }
+
+    let default_label_style = match tbl_table(root, "default_label_style") {
+        .None => LabelStyle.empty(),
+        .Some(de) => {
+            if version < FACES_VERSION {
+                fail .Schema { message: "default_label_style requires schema version 8" }
+            }
+            parse_label_style_fields(de, version, true)?
+        },
+    }
+
+    let pages: Vec<Page> = []
+    if tbl_array(root, "pages") is .Some(page_items) {
+        for i in 0u64..page_items.len() {
+            let toml.Value.Table { entries: pe } = page_items[i] else {
+                fail .Schema { message: "page entry must be a table" }
+            }
+            pages.push(parse_page_table(pe, version, i, false)?)
+        }
+    }
+    if pages.is_empty() {
+        pages.push(Page.new(1u64, DEFAULT_PAGE_NAME.clone()))
+    }
+
+    let folders: Vec<Folder> = []
+    if tbl_get(root, "folders") is .Some(fv) {
+        if version < FOLDERS_VERSION {
+            fail .Schema { message: "folders requires schema version 5" }
+        }
+        let toml.Value.Array { items: folder_items } = fv else {
+            fail .Schema { message: "folders must be an array" }
+        }
+        for i in 0u64..folder_items.len() {
+            let toml.Value.Table { entries: fe } = folder_items[i] else {
+                fail .Schema { message: "folder entry must be a table" }
+            }
+            let fp = parse_page_table(fe, version, i, true)?
+            let fid = fp.id
+            folders.push(Folder { id: fid, page: move fp })
+        }
+    }
+
+    let profile = Profile.for_model(move model, move name, move pages)
+    profile.color = color
+    profile.applications = move applications
+    profile.default_label_style = move default_label_style
+    profile.folders = move folders
+
+    if tbl_int(root, "first_page") is .Some(fp_num) {
+        if version < LABEL_OPTIONS_VERSION {
+            fail .Schema { message: "first_page requires schema version 4" }
+        }
+        if fp_num >= 1 && fp_num.to_u64() <= profile.pages.len() {
+            profile.mark_first_page(fp_num.to_u64() - 1u64)
+        }
+    }
+
+    profile
+}
+
+// --- Canonical schema v8 TOML serialization ----------------------------------
+
+priv fn fmt_str(s: str) -> str {
+    toml.format_toml_string(s)
+}
+
+priv fn fmt_key_seg(k: str) -> str {
+    if toml.is_valid_bare_key(k) { k.clone() } else { toml.format_toml_string(k) }
+}
+
+priv fn fmt_value(v: Value) -> str {
+    match v {
+        .Text(s) => fmt_str(s),
+        .Integer(n) => "$n",
+        .Boolean(b) => if b { "true" } else { "false" },
+        .List(items) => {
+            let parts: Vec<str> = []
+            for item in items {
+                parts.push(fmt_value(item))
+            }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Table(entries) => {
+            let parts: Vec<str> = []
+            for pair in entries {
+                parts.push("${fmt_key_seg(pair.0)} = ${fmt_value(pair.1)}")
+            }
+            "{ ${std.text.join(parts, ", ")} }"
+        },
+    }
+}
+
+priv fn write_label_style(mut out: str, style: LabelStyle, is_default: bool) {
+    match style.font {
+        .Some(.Auto) => if !is_default { out.push("label_font = \"${SYSTEM_FONT_WORD}\"\n") },
+        .Some(.Value(f)) => out.push("label_font = ${fmt_str(f)}\n"),
+        .None => {},
+    }
+    match style.position {
+        .Some(.Auto) => if !is_default { out.push("label_position = \"${AUTO_WORD}\"\n") },
+        .Some(.Value(p)) => out.push("label_position = \"${p.key()}\"\n"),
+        .None => {},
+    }
+    if style.size is .Some(sz) {
+        out.push("label_size = ${sz}\n")
+    }
+    match style.color {
+        .Some(.Auto) => if !is_default { out.push("label_color = \"${AUTO_WORD}\"\n") },
+        .Some(.Value(c)) => out.push("label_color = \"${c.to_hex()}\"\n"),
+        .None => {},
+    }
+    if style.bold is .Some(b) {
+        out.push("label_bold = ${if b { "true" } else { "false" }}\n")
+    }
+    if style.italic is .Some(b) {
+        out.push("label_italic = ${if b { "true" } else { "false" }}\n")
+    }
+    if style.underline is .Some(b) {
+        out.push("label_underline = ${if b { "true" } else { "false" }}\n")
+    }
+}
+
+priv fn write_face_fields(mut out: str, f: SurfaceFace) {
+    if f.label is .Some(lbl) { out.push("label = ${fmt_str(lbl)}\n") }
+    if f.color is .Some(c) { out.push("color = \"${c.to_hex()}\"\n") }
+    if f.image is .Some(img) { out.push("image = ${fmt_str(img)}\n") }
+    if f.icon is .Some(ic) {
+        out.push("icon = ${fmt_str(ic.name)}\n")
+        if ic.color is .Some(c) {
+            out.push("icon_color = \"${c.to_hex()}\"\n")
+        }
+    }
+    write_label_style(mut out, f.label_style, false)
+    if f.image_crop is .Some(crop) && !crop.is_fit() {
+        if crop.zoom != MIN_IMAGE_ZOOM { out.push("image_zoom = ${crop.zoom}\n") }
+        if crop.x != 0 { out.push("image_offset_x = ${crop.x}\n") }
+        if crop.y != 0 { out.push("image_offset_y = ${crop.y}\n") }
+    }
+}
+
+priv fn write_page_section(mut out: str, prefix: str, pg: Page, is_folder: bool) {
+    out.push("\n[[${prefix}]]\n")
+    out.push("id = \"${format_hex_id(pg.id)}\"\n")
+    out.push("name = ${fmt_str(pg.name)}\n")
+    if !is_folder && pg.background is .Some(bg) {
+        out.push("\n[${prefix}.background]\n")
+        match bg {
+            .Color(c) => out.push("color = \"${c.to_hex()}\"\n"),
+            .Image { image, fit } => {
+                out.push("image = ${fmt_str(image)}\n")
+                if fit != .Fill {
+                    out.push("fit = \"${fit.key()}\"\n")
+                }
+            },
+        }
+    }
+    for sp in pg.surfaces {
+        let sk = surface_key(sp.0)
+        out.push("\n[${prefix}.surfaces.${sk}]\n")
+        write_face_fields(mut out, sp.1.base)
+        if sp.1.on_face is .Some(onf) {
+            out.push("\n[${prefix}.surfaces.${sk}.on]\n")
+            write_face_fields(mut out, onf)
+        }
+    }
+    for bp in pg.bindings {
+        let ck = control_key(bp.0)
+        let gk = bp.1.key()
+        out.push("\n[${prefix}.bindings.${ck}.${gk}]\n")
+        out.push("kind = ${fmt_str(bp.2.kind)}\n")
+        if !bp.2.settings.is_empty() {
+            out.push("[${prefix}.bindings.${ck}.${gk}.settings]\n")
+            for pair in bp.2.settings {
+                out.push("${fmt_key_seg(pair.0)} = ${fmt_value(pair.1)}\n")
+            }
+        }
+    }
+}
+
+/// Serialize a profile into canonical schema v8 TOML.
+pub fn profile_to_toml(p: Profile) -> str {
+    let out = "schema_version = ${SCHEMA_VERSION}\n"
+    out.push("name = ${fmt_str(p.name)}\n")
+    out.push("model = ${fmt_str(p.model)}\n")
+    if p.color is .Some(c) {
+        out.push("color = \"${c.to_hex()}\"\n")
+    }
+    if p.has_first_page() {
+        out.push("first_page = ${p.first_page() + 1u64}\n")
+    }
+    for link in p.applications {
+        out.push("\n[[applications]]\n")
+        out.push("bundle_id = ${fmt_str(link.bundle_id)}\n")
+        out.push("name = ${fmt_str(link.name)}\n")
+    }
+    if p.default_label_style != LabelStyle.empty() {
+        out.push("\n[default_label_style]\n")
+        write_label_style(mut out, p.default_label_style, true)
+    }
+    for pg in p.pages {
+        write_page_section(mut out, "pages", pg, false)
+    }
+    for f in p.folders {
+        write_page_section(mut out, "folders", f.page, true)
+    }
+    out
+}
+
+/// Atomic write via temp file in same directory + rename.
+pub fn write_atomic(path: str, content: [u8]) needs { std.sys.Fs } fails { Error } {
+    let parent = try { std.path.parent(path)? } catch { std.NotFound => "." }
+    try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail .Io { message: "cannot create ${parent}: $e" } }
+    let tmp = "${path}.tmp"
+    try { std.sys.Fs.write(tmp, content.to_vec())? } catch { e => fail .Io { message: "cannot write ${tmp}: $e" } }
+    try { std.sys.Fs.rename(tmp, path)? } catch { e => fail .Io { message: "cannot rename ${tmp}: $e" } }
+}
+
+/// One profile directory on disk (`profile.toml` + `images/`).
+pub struct ProfileStore {
+    pub dir: str,
+}
+
+pub fn ProfileStore.new(move dir: str) -> ProfileStore {
+    ProfileStore { dir: move dir }
+}
+
+pub fn ProfileStore.profile_path(s: ProfileStore) -> str {
+    std.path.join(s.dir, PROFILE_FILE)
+}
+
+pub fn ProfileStore.image_dir(s: ProfileStore) -> str {
+    std.path.join(s.dir, IMAGE_DIR)
+}
+
+pub fn ProfileStore.exists(s: ProfileStore) -> bool needs { std.sys.Fs } {
+    fs_exists(s.profile_path())
+}
+
+pub fn ProfileStore.save(s: ProfileStore, profile: Profile) needs { std.sys.Fs } fails { Error } {
+    let text = profile_to_toml(profile)
+    write_atomic(s.profile_path(), std.bytes.of_str(text))?
+}
+
+pub fn ProfileStore.read(s: ProfileStore) -> Profile needs { std.sys.Fs } fails { Error } {
+    let text = try {
+        std.sys.Fs.read_text(s.profile_path())?
+    } catch {
+        std.sys.IoError { path, kind } => fail .Io { message: "cannot read ${path}: $kind" },
+        std.Malformed { at } => fail .Io { message: "invalid UTF-8 at byte ${at} in ${s.profile_path()}" },
+    }
+    profile_from_text(text)?
+}
+
+priv fn detect_newer_schema(text: str) -> Option<u32> {
+    let parsed_res = try { toml.parse(text)? }
+    let .Ok(parsed) = move parsed_res else { return .None }
+    let toml.Value.Table { entries: root } = parsed else { return .None }
+    let .Some(ver_i64) = tbl_int(root, "schema_version") else { return .None }
+    if ver_i64 > SCHEMA_VERSION.to_i64() && ver_i64 <= 0xFFFF_FFFF {
+        .Some(ver_i64.to_u32())
+    } else {
+        .None
+    }
+}
+
+priv fn image_file_name(rel_path: str) -> Option<str> {
+    let prefix = "${IMAGE_DIR}/"
+    if !rel_path.starts_with(prefix) { return .None }
+    let name = rel_path[prefix.len()..rel_path.len()]
+    if name.is_empty() || name.contains("/") || name.contains("\\") || name.contains("..") {
+        return .None
+    }
+    if !name.ends_with(".png") { return .None }
+    .Some(name.clone())
+}
+
+pub fn ProfileStore.import_image(
+    s: ProfileStore,
+    src_bytes: [u8],
+    max_w: u32,
+    max_h: u32,
+) -> str needs { std.sys.Fs } fails { Error } {
+    let decoded = try {
+        image.decode(src_bytes, image.Caps.default())?
+    } catch {
+        e => fail .Image { message: "$e" }
+    }
+    let prepared: image.Image = if decoded.w > max_w || decoded.h > max_h {
+        let rw = max_w.to_u64()
+        let rh = max_h.to_u64()
+        let sw = decoded.w.to_u64()
+        let sh = decoded.h.to_u64()
+        let (tw, th): (u32, u32) = if sw * rh >= sh * rw {
+            let h = std.num.max(1u64, (sh * rw + sw / 2u64) / sw)
+            (max_w, h.to_u32())
+        } else {
+            let w = std.num.max(1u64, (sw * rh + sh / 2u64) / sh)
+            (w.to_u32(), max_h)
+        }
+        try {
+            image.resample(decoded, tw, th, .Lanczos)?
+        } catch {
+            e => fail .Image { message: "$e" }
+        }
+    } else {
+        move decoded
+    }
+    let png = try {
+        image.png_encode(prepared)?
+    } catch {
+        e => fail .Image { message: "$e" }
+    }
+    let rel = image_name(png)
+    let path = std.path.join(s.dir, rel)
+    if !fs_exists(path) {
+        write_atomic(path, png)?
+    }
+    rel
+}
+
+pub fn ProfileStore.load_image(s: ProfileStore, rel_path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let .Some(name) = image_file_name(rel_path) else { return .None }
+    let path = std.path.join(s.image_dir(), name)
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let dec = try {
+        image.decode(bytes, image.Caps.default())?
+    }
+    match move dec {
+        .Ok(img) => .Some(move img),
+        .Err(_) => .None,
+    }
+}
+
+pub fn ProfileStore.load(s: ProfileStore) -> LoadedProfile needs { std.sys.Fs } fails { Error } {
+    let path = s.profile_path()
+    if !fs_exists(path) {
+        return LoadedProfile { profile: Profile.empty(DEFAULT_PROFILE_NAME.clone()), backup: .None }
+    }
+    let raw_text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { path: p, kind } => fail .Io { message: "cannot read ${p}: $kind" },
+        std.Malformed { at } => {
+            let bak = "${path}.bak"
+            try { std.sys.Fs.rename(path, bak)? } catch {
+                std.sys.IoError { path: p, kind } => fail .Io { message: "cannot rename ${p} to backup: $kind" },
+            }
+            return LoadedProfile {
+                profile: Profile.empty(DEFAULT_PROFILE_NAME.clone()),
+                backup: .Some(Backup {
+                    path: move bak,
+                    reason: .Invalid { message: "invalid UTF-8 at byte ${at}" },
+                }),
+            }
+        },
+    }
+    let read_res = try { profile_from_text(raw_text)? }
+    match move read_res {
+        .Ok(p) => LoadedProfile { profile: move p, backup: .None },
+        .Err(err) => {
+            let bak = "${path}.bak"
+            try { std.sys.Fs.rename(path, bak)? } catch {
+                std.sys.IoError { path: p, kind } => fail .Io { message: "cannot rename ${p} to backup: $kind" },
+            }
+            let reason: BackupReason = match detect_newer_schema(raw_text) {
+                .Some(found) => .NewerSchema { found },
+                .None => .Invalid { message: err.describe() },
+            }
+            LoadedProfile {
+                profile: Profile.empty(DEFAULT_PROFILE_NAME.clone()),
+                backup: .Some(Backup { path: move bak, reason }),
+            }
+        },
+    }
+}
+
+pub fn ProfileStore.summary(s: ProfileStore) -> ProfileSummary needs { std.sys.Fs } {
+    let empty = ProfileSummary {
+        name: .None,
+        model: .None,
+        color: .None,
+        pages: [],
+        page_ids: [],
+        first_page: 0u64,
+        applications: [],
+        default_label_style: LabelStyle.empty(),
+    }
+    let text = try {
+        std.sys.Fs.read_text(s.profile_path())?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return empty,
+    }
+    let prof_res = try { profile_from_text(text)? }
+    let .Ok(p) = move prof_res else { return empty }
+    let page_names: Vec<str> = []
+    let page_ids: Vec<u64> = []
+    for pg in p.pages {
+        page_names.push(pg.name.clone())
+        page_ids.push(pg.id)
+    }
+    ProfileSummary {
+        name: .Some(p.name.clone()),
+        model: .Some(p.model.clone()),
+        color: p.color,
+        pages: move page_names,
+        page_ids: move page_ids,
+        first_page: p.first_page(),
+        applications: p.applications.clone(),
+        default_label_style: p.default_label_style.clone(),
+    }
+}
+
+/// Content-addressed PNG filename (`images/<16-hex-fnv64>.png`).
+@overflow(wrap)
+pub fn image_name(data: [u8]) -> str {
+    let h: u64 = 0xcbf29ce484222325u64
+    for b in data {
+        h = (h ^ b.to_u64()) * 0x100000001b3u64
+    }
+    if h == 0u64 { h = 1u64 }
+    "${IMAGE_DIR}/${format_hex_id(h)}.png"
+}
+
+/// Load `device-settings.toml` for all models.
+pub fn load_device_settings_file(dir: str) -> Vec<(str, DeviceSettings)> needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(dir, SETTINGS_FILE)
+    if !fs_exists(path) {
+        return []
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { path: p, kind } => fail .Io { message: "cannot read ${p}: $kind" },
+        std.Malformed { at } => fail .Io { message: "invalid UTF-8 at byte ${at} in ${path}" },
+    }
+    let parsed = try { toml.parse(text)? } catch { e => fail .Toml { message: "$e" } }
+    let toml.Value.Table { entries: root } = parsed else { return [] }
+    let out: Vec<(str, DeviceSettings)> = []
+    for entry in root {
+        if entry.key == "schema_version" { continue }
+        let toml.Value.Table { entries: te } = entry.value else { continue }
+        let brightness = std.num.clamp(tbl_int(te, "brightness") ?? DEFAULT_BRIGHTNESS.to_i64(), 0, 100).to_u8()
+        let screen_off = std.num.clamp(tbl_int(te, "screen_off_minutes") ?? 0, 0, MAX_SCREEN_OFF_MINUTES.to_i64()).to_u16()
+        let haptic = tbl_bool(te, "haptic") ?? true
+        let mode: KnobLightMode = .Effect
+        let kb: u8 = DEFAULT_KNOB_BRIGHTNESS
+        let colors: Vec<Color> = []
+        if tbl_table(te, "knob_lights") is .Some(ke) {
+            if tbl_str(ke, "mode") is .Some(ms) {
+                mode = KnobLightMode.from_name(ms) ?? .Effect
+            }
+            kb = std.num.clamp(tbl_int(ke, "brightness") ?? DEFAULT_KNOB_BRIGHTNESS.to_i64(), 1, 100).to_u8()
+            if tbl_array(ke, "colors") is .Some(carr) {
+                for cv in carr {
+                    if cv is .Str { v: cs } {
+                        colors.push(Color.parse(cs) ?? Color.white())
+                    }
+                }
+            }
+        }
+        out.push((
+            entry.key.clone(),
+            DeviceSettings {
+                brightness,
+                screen_off_minutes: screen_off,
+                haptic,
+                knob_lights: KnobLights { mode, brightness: kb, colors: move colors },
+            },
+        ))
+    }
+    out
+}
+
+/// Write `device-settings.toml` atomically.
+pub fn save_device_settings_file(dir: str, entries: [(str, DeviceSettings)]) needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(dir, SETTINGS_FILE)
+    let text = format_device_settings_file(entries)
+    write_atomic(path, std.bytes.of_str(text))?
+}

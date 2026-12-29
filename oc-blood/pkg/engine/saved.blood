@@ -1,0 +1,77 @@
+namespace oc.engine
+
+/// Debounce delay before writing a changed document (500 ms).
+pub const SAVE_DELAY_NS: u64 = 500_000_000u64
+
+/// A value kept in memory with dirty tracking, debounced write timing, retry,
+/// single-problem-per-streak reporting, and write refusal for corrupt files
+/// (architecture rule 9).
+pub struct SavedDoc<T> {
+    pub value: T,
+    pub writable: bool,
+    pub dirty_since_ns: Option<u64>,
+    pub last_call_ns: u64,
+    pub failed: bool,
+}
+
+pub fn SavedDoc.new<T>(move value: T, writable: bool, now_ns: u64) -> SavedDoc<T> {
+    SavedDoc {
+        value: move value,
+        writable,
+        dirty_since_ns: .None,
+        last_call_ns: now_ns,
+        failed: false,
+    }
+}
+
+pub fn SavedDoc.load<T>(mut doc: SavedDoc<T>, move value: T, writable: bool) {
+    doc.value = move value
+    doc.writable = writable
+    doc.dirty_since_ns = .None
+    doc.failed = false
+}
+
+pub fn SavedDoc.mark<T>(mut doc: SavedDoc<T>) {
+    doc.dirty_since_ns = .Some(doc.last_call_ns)
+}
+
+pub fn SavedDoc.allow_writes<T>(mut doc: SavedDoc<T>) {
+    doc.writable = true
+}
+
+pub fn SavedDoc.is_changed<T>(doc: SavedDoc<T>) -> bool {
+    doc.dirty_since_ns.is_some()
+}
+
+/// Return true if a write should run now (and updates `last_call_ns`).
+pub fn SavedDoc.should_save<T>(mut doc: SavedDoc<T>, now_ns: u64) -> bool {
+    doc.last_call_ns = now_ns
+    if !doc.writable {
+        return false
+    }
+    match doc.dirty_since_ns {
+        .None => false,
+        .Some(since) => now_ns >= since && (now_ns - since) >= SAVE_DELAY_NS,
+    }
+}
+
+/// Return true if a flush should run right now (stop or profile switch).
+pub fn SavedDoc.should_flush<T>(mut doc: SavedDoc<T>, now_ns: u64) -> bool {
+    doc.last_call_ns = now_ns
+    doc.writable && doc.dirty_since_ns.is_some()
+}
+
+/// Record a successful write.
+pub fn SavedDoc.record_saved<T>(mut doc: SavedDoc<T>) {
+    doc.dirty_since_ns = .None
+    doc.failed = false
+}
+
+/// Record a failed write. Returns `true` only for the first failure in a streak
+/// so the shell receives one problem message per streak.
+pub fn SavedDoc.record_failed<T>(mut doc: SavedDoc<T>, now_ns: u64) -> bool {
+    doc.dirty_since_ns = .Some(now_ns)
+    let first = !doc.failed
+    doc.failed = true
+    first
+}
