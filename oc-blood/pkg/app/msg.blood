@@ -43,6 +43,9 @@ pub enum Msg {
     SetFaceIcon { name: str },
     ClearFaceIcon,
     SetFaceIconColor { hex: u32 },
+    SelectIconColor { hex: u32 },
+    PickSurfaceImage,
+    ClearSurfaceImage,
     ToggleFaceBold,
     ToggleFaceItalic,
     ToggleFaceUnderline,
@@ -67,7 +70,27 @@ pub enum Msg {
 
     // Page background
     SetBackgroundFill { hex: u32 },
+    PickBackgroundImage,
+    SetBackgroundFit { fit: oc.engine.BackgroundFit },
     ClearBackground,
+
+    // Profile archive import/export
+    PickImportProfile,
+    PickExportProfile { id: str, name: str },
+
+    // Drag-and-drop & keyboard grid movement
+    DragControlStart { id: oc.core.ControlId },
+    DragControlMove { id: oc.core.ControlId, dcol: i64, drow: i64 },
+    DragControlEnd,
+    MoveSelectedKey { drow: i64, dcol: i64 },
+    DragPageStart { index: u64 },
+    DragPageMove { index: u64, drow: i64 },
+    DragPageEnd,
+
+    // Multi-action step list editing
+    MoveStep { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, from: u64, to: u64 },
+    RemoveStep { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, index: u64 },
+    AddStep { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, kind: str },
 
     // Edit & clipboard
     Undo,
@@ -87,6 +110,7 @@ pub enum Msg {
     SetShellAppearance { appearance: ShellAppearance },
     ToggleShowWindowAtStart,
     ToggleShowDockIcon,
+    ToggleStartAtLogin,
     ToggleAllowControl,
     OpenIconPicker,
     SetIconQuery { text: str },

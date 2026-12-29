@@ -32,19 +32,25 @@ priv fn draw_surface_slot(
         .Some(cid) => s.is_highlighted(cid) || s.is_pressed(cid),
         .None => false,
     }
+    let is_drop = match cid_opt {
+        .Some(cid) => s.drag_target_control == .Some(cid) && s.drag_control != .Some(cid),
+        .None => false,
+    }
     let sw = sl.width.to_f32() * scale
     let sh = sl.height.to_f32() * scale
     let radius = if sl.height > 80u16 { DEVICE_KEY_RADIUS * scale } else { DEVICE_PANEL_RADIUS * scale }
-    let border_c = if is_lit {
+    let border_c = if is_drop {
+        p.accent_line.to_ui()
+    } else if is_lit {
         p.input_glow.to_ui()
     } else if is_selected {
         p.accent_line.to_ui()
     } else {
         p.device_surface_border.to_ui()
     }
-    let border_w = if is_lit || is_selected { WIDTH_OUTLINE } else { WIDTH_BORDER }
+    let border_w = if is_lit || is_selected || is_drop { WIDTH_OUTLINE } else { WIDTH_BORDER }
     let slot_st = v.style(ui.Style {
-        bg: .Some(p.device_display.to_ui()),
+        bg: .Some(if is_drop { p.accent_tint_drop.to_ui() } else { p.device_display.to_ui() }),
         border: .Some(border_c),
         hover_border: .Some(p.accent_line_hover.to_ui()),
         border_w,
@@ -59,6 +65,17 @@ priv fn draw_surface_slot(
     v.stack("sf_${sl.id.kind.name()}_${sl.id.number}", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, align: .Center, justify: .Center, style: slot_st }) { mut v =>
         if cid_opt is .Some(cid) {
             v.on_click(.SelectControl { id: cid })
+            let step_w = if sw > 1.0 { sw + SPACE_10 } else { 1.0 }
+            let step_h = if sh > 1.0 { sh + SPACE_10 } else { 1.0 }
+            v.on_drag(|ev| match ev.kind {
+                .Start => .Some(Msg.DragControlStart { id: cid }),
+                .Move => {
+                    let dcol = std.f64.round((ev.dx / step_w).to_f64()).to_i64()
+                    let drow = std.f64.round((ev.dy / step_h).to_f64()).to_i64()
+                    .Some(Msg.DragControlMove { id: cid, dcol, drow })
+                },
+                .End | .Cancel => .Some(Msg.DragControlEnd),
+            })
         }
         match find_surface_texture(s, sl.id) {
             .Some(tex) => {
@@ -147,10 +164,16 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
 
                 // Hardware body
                 v.col("device_body", ui.Box { w: .Hug, h: .Hug, gap: SPACE_16, align: .Center, style: body_st }) { mut v =>
-                    // Display region grouping surfaces by row
-                    v.col("display", ui.Box { w: .Fixed { pt: disp_w }, h: .Hug, gap: SPACE_10, align: .Center, style: disp_st }) { mut v =>
+                    // Display region grouping surfaces by row, with optional page background texture.
+                    let disp_h = layout.display_height.to_f32() * scale
+                    v.stack("display_wrap", ui.Box { w: .Fixed { pt: disp_w }, h: .Hug, align: .Center, justify: .Center, style: disp_st }) { mut v =>
+                        if s.bg_texture is .Some(bt) {
+                            v.image("bg_img", ui.Size { w: disp_w, h: disp_h }, ui.ImageId { raw: bt.id })
+                        }
+                        v.col("display", ui.Box { w: .Fixed { pt: disp_w }, h: .Hug, gap: SPACE_10, align: .Center }) { mut v =>
                         let row_seen: Vec<u16> = []
                         for sl in layout.surfaces {
+                            if sl.id.kind == .Background { continue }
                             let already = for ry in row_seen {
                                 if ry == sl.y { break true }
                             } else {
@@ -162,6 +185,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
                             let target_y = row_seen[r_idx]
                             v.row_ix(r_idx, ui.Box { w: .Hug, h: .Hug, gap: SPACE_10, align: .Center }) { mut v =>
                                 for sl in layout.surfaces {
+                                    if sl.id.kind == .Background { continue }
                                     if sl.y == target_y {
                                         let cid_opt = find_control_for_surface(layout, sl.id)
                                         draw_surface_slot(mut v, s, p, sl, cid_opt, scale)
@@ -169,6 +193,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
                                 }
                             }
                         }
+                    }
                     }
 
                     // Physical knobs below display

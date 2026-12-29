@@ -453,6 +453,10 @@ pub const WIDTH_PROFILE_SHEET: f32 = 560.0
 pub const WIDTH_PICKER: f32 = 340.0
 pub const HEIGHT_PICKER: f32 = 360.0
 pub const ICON_CELL_HEIGHT: f32 = 36.0
+pub const ICON_GRID_COLUMNS: u64 = 7u64
+pub const ICON_CELL_ICON: f32 = 20.0
+pub const ICON_PICKER_WIDTH: f32 = 360.0
+pub const ICON_PICKER_HEIGHT: f32 = 500.0
 
 pub const TOOLBAR_HEIGHT: f32 = 52.0
 pub const STATUS_BAR_HEIGHT: f32 = 28.0

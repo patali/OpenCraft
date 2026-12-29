@@ -60,43 +60,82 @@ pub fn draw_icon_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
     let dim_st = modal_overlay_style(mut v, p)
     let card_st = modal_card_style(mut v, p)
     let title_st = v.style(ui.Style { color: .Some(p.text_primary.to_ui()), font: font_heading() })
-    let item_st = v.style(ui.Style {
+    let lbl_st = v.style(ui.Style { color: .Some(p.text_secondary.to_ui()), font: font_caption() })
+    let cell_st = v.style(ui.Style {
         bg: .Some(p.bg_field.to_ui()),
         hover_bg: .Some(p.hover_control.to_ui()),
         border: .Some(p.border_field.to_ui()),
         border_w: WIDTH_BORDER,
         radius: RADIUS_CONTROL,
-        color: .Some(p.text_primary.to_ui()),
-        font: font_label(),
-        pad: ui.Insets.xy(SPACE_8, SPACE_6),
+        color: .Some(p.text_icon_cell.to_ui()),
+        font: font_caption(),
+        pad: ui.Insets.all(SPACE_4),
     })
 
     v.stack("icon_picker", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: WIDTH_PICKER }, h: .Fixed { pt: HEIGHT_PICKER }, gap: SPACE_10, style: card_st }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: ICON_PICKER_WIDTH }, h: .Fixed { pt: ICON_PICKER_HEIGHT }, gap: SPACE_10, style: card_st }) { mut v =>
             v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.text("t", "Choose icon", title_st)
-                oc_button(mut v, p, "close", "Close", .Ghost, true, .CloseModal)
+                v.row("hbtns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_4, align: .Center }) { mut v =>
+                    oc_button(mut v, p, "img_btn", "Image file…", .Standard, true, .PickSurfaceImage)
+                    oc_button(mut v, p, "close", "Close", .Ghost, true, .CloseModal)
+                }
             }
             v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
                 oc_segment_btn(mut v, p, "all", "All icons", !s.icon_tab_recent, .SetIconTabRecent { recent: false })
                 oc_segment_btn(mut v, p, "rec", "Recent", s.icon_tab_recent, .SetIconTabRecent { recent: true })
             }
             oc_field(mut v, p, "search", "Search icons", s.icon_query, |move t| Msg.SetIconQuery { text: move t })
-            v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: SPACE_4 }) { mut v =>
+            // 7-column rendered SVG icon grid (graceful label fallback in headless tests).
+            v.scroll("grid_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_4 }) { mut v =>
                 let src = if s.icon_tab_recent { s.shell.recent_icons } else { s.icon_names }
-                let shown = 0u64
-                for i in 0u64..src.len() {
-                    if shown >= 80u64 { break }
-                    let name = src[i]
-                    if !fuzzy_matches(s.icon_query, name) { continue }
-                    v.row_ix(shown, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_MENU_ROW }, align: .Center, style: item_st }) { mut v =>
-                        v.on_click(.SetFaceIcon { name: name.clone() })
-                        v.text("n", name, item_st)
+                let matches: Vec<str> = []
+                for name in src {
+                    if matches.len() >= 84u64 { break }
+                    if fuzzy_matches(s.icon_query, name) {
+                        matches.push(name.clone())
                     }
-                    shown += 1u64
                 }
-                if shown == 0u64 {
+                if matches.is_empty() {
                     oc_empty_state(mut v, p, "empty", "No matching icons.")
+                } else {
+                    let row_count = (matches.len() + ICON_GRID_COLUMNS - 1u64) / ICON_GRID_COLUMNS
+                    for ri in 0u64..row_count {
+                        v.row_ix(ri, ui.Box { w: .Fill, h: .Hug, gap: SPACE_4, align: .Center }) { mut v =>
+                            let start = ri * ICON_GRID_COLUMNS
+                            let end = std.num.min(start + ICON_GRID_COLUMNS, matches.len())
+                            for idx in start..end {
+                                let name = matches[idx]
+                                let thumb_opt = s.find_icon_thumb(name, s.selected_icon_color)
+                                v.row("ic_${idx}", ui.Box { w: .Fill, h: .Fixed { pt: ICON_CELL_HEIGHT }, align: .Center, justify: .Center, style: cell_st }) { mut v =>
+                                    v.on_click(.SetFaceIcon { name: name.clone() })
+                                    match thumb_opt {
+                                        .Some(tid) => v.image("svg", ui.Size { w: ICON_CELL_ICON, h: ICON_CELL_ICON }, ui.ImageId { raw: tid }),
+                                        .None => {
+                                            let short_name = if name.len() > 4u64 { name[0u64..4u64].clone() } else { name.clone() }
+                                            v.text("n", short_name, cell_st)
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Icon stroke colour swatches.
+            v.row("colors", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+                v.text("clbl", "Colour", lbl_st)
+                for i in 0u64..6u64 {
+                    let hex = ICON_COLOURS[i]
+                    let is_sel = s.selected_icon_color == hex
+                    let sst = v.style(ui.Style {
+                        bg: .Some(sample_color(hex)),
+                        border: .Some(if is_sel { p.accent_line.to_ui() } else { p.border_control.to_ui() }),
+                        border_w: if is_sel { WIDTH_OUTLINE } else { WIDTH_BORDER },
+                        radius: RADIUS_PILL,
+                    })
+                    v.rect("col_${i}", ui.Box { w: .Fixed { pt: WIDTH_COLOUR_CIRCLE }, h: .Fixed { pt: WIDTH_COLOUR_CIRCLE }, style: sst })
+                    v.on_click(.SelectIconColor { hex })
                 }
             }
         }
@@ -219,6 +258,8 @@ pub fn draw_profile_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
             v.text("sub", if is_def { "This is the default profile." } else { "Switch to this profile when needed or make it the default." }, sub_st)
             v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
                 oc_button(mut v, p, "ren", "Rename…", .Standard, true, .OpenRenameProfile { id: pid.clone(), current: pname.clone() })
+                oc_button(mut v, p, "exp", "Export…", .Standard, true, .PickExportProfile { id: pid.clone(), name: pname.clone() })
+                oc_button(mut v, p, "imp", "Import…", .Standard, true, .PickImportProfile)
                 if !is_def {
                     oc_button(mut v, p, "mk_def", "Make default", .Standard, true, .SetDefaultProfile { id: pid.clone() })
                 }

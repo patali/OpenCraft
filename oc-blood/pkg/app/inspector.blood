@@ -110,6 +110,57 @@ priv fn draw_action_form(
                                 }
                             }
                         },
+                        .ActionList | .TimedActionList => {
+                            v.text("lbl", spec.label, lbl_st)
+                            let step_list: Vec<str> = []
+                            for kv in action.settings {
+                                if kv.0 == spec.key {
+                                    if kv.1 is .List(items) {
+                                        for it in items {
+                                            if it is .Table(pairs) {
+                                                let sk = for pr in pairs {
+                                                    if pr.0 == "kind" {
+                                                        break match pr.1 { .Text(t) => t.clone(), _ => "step" }
+                                                    }
+                                                } else {
+                                                    "step"
+                                                }
+                                                step_list.push(move sk)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let slen = step_list.len()
+                            if slen == 0u64 {
+                                v.text("no_steps", "No steps yet.", help_st)
+                            } else {
+                                for ti in 0u64..slen {
+                                    let skind = step_list[ti]
+                                    let row_st = v.style(ui.Style {
+                                        bg: .Some(p.bg_field.to_ui()),
+                                        border: .Some(p.border_field.to_ui()),
+                                        border_w: WIDTH_BORDER,
+                                        radius: RADIUS_CONTROL,
+                                        pad: ui.Insets.xy(SPACE_8, SPACE_4),
+                                    })
+                                    let sname = match s.kind_description(skind) {
+                                        .Some(skd) => skd.name.clone(),
+                                        .None => skind.clone(),
+                                    }
+                                    v.row_ix(ti, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_STEP_ROW }, align: .Center, justify: .SpaceBetween, style: row_st }) { mut v =>
+                                        v.text("sn", "${ti + 1u64}. ${sname}", lbl_st)
+                                        v.row("sbtns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2 }) { mut v =>
+                                            oc_icon_button(mut v, p, "up", "↑", false, ti > 0u64, .MoveStep { control: cid, gesture: g, key: skey.clone(), from: ti, to: if ti > 0u64 { ti - 1u64 } else { 0u64 } })
+                                            oc_icon_button(mut v, p, "dn", "↓", false, ti + 1u64 < slen, .MoveStep { control: cid, gesture: g, key: skey.clone(), from: ti, to: ti + 1u64 })
+                                            oc_icon_button(mut v, p, "rm", "×", false, true, .RemoveStep { control: cid, gesture: g, key: skey.clone(), index: ti })
+                                        }
+                                    }
+                                }
+                            }
+                            let default_step_kind = if s.kinds.len() > 0u64 { s.kinds[0u64].kind.clone() } else { "delay" }
+                            oc_button(mut v, p, "add_step", "Add step", .Standard, true, .AddStep { control: cid, gesture: g, key: skey.clone(), kind: default_step_kind })
+                        },
                         _ => {
                             let cur = find_setting_str(action, spec.key, "")
                             v.text("lbl", spec.label, lbl_st)
@@ -183,6 +234,11 @@ priv fn draw_face_section(mut v: ui.View<Msg>, s: ViewState, p: Palette, sid: oc
             if !cur_icon.is_empty() {
                 oc_button(mut v, p, "icon_clr", "Clear", .Ghost, true, .ClearFaceIcon)
             }
+        }
+        v.row("img_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+            v.text("lbl", "Image", lbl_st)
+            oc_button(mut v, p, "img_pick", "Image file…", .Standard, true, .PickSurfaceImage)
+            oc_button(mut v, p, "img_clr", "Clear", .Ghost, true, .ClearSurfaceImage)
         }
     }
     oc_divider_h(mut v, p, "div_face")
@@ -302,6 +358,18 @@ priv fn draw_page_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
                 v.on_click(.SetBackgroundFill { hex })
             }
             oc_button(mut v, p, "clr_bg", "Clear", .Ghost, true, .ClearBackground)
+        }
+        v.row("bg_img_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+            oc_button(mut v, p, "bg_pick", "Image file…", .Standard, true, .PickBackgroundImage)
+            let cur_fit: oc.engine.BackgroundFit = match s.background {
+                .Some(bs) => match bs.background {
+                    .Some(.Image { image: _, fit }) => fit,
+                    _ => .Fill,
+                },
+                .None => .Fill,
+            }
+            oc_segment_btn(mut v, p, "fit_fill", "Fill", cur_fit == .Fill, .SetBackgroundFit { fit: .Fill })
+            oc_segment_btn(mut v, p, "fit_fit", "Fit", cur_fit == .Fit, .SetBackgroundFit { fit: .Fit })
         }
         if s.pages.len() > 1u64 {
             oc_divider_h(mut v, p, "d3")

@@ -104,9 +104,18 @@ pub fn draw_sidebar(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
                 for i in 0u64..s.pages.len() {
                     let is_cur = s.location.page == i && s.location.open.is_empty()
                     let is_page_sel = is_cur && s.scope == .Page
-                    let rst = sidebar_row_style(mut v, p, is_cur, is_page_sel)
+                    let is_drop = s.drag_target_page == .Some(i) && s.drag_page != .Some(i)
+                    let rst = sidebar_row_style(mut v, p, is_cur || is_drop, is_page_sel || is_drop)
                     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
                         v.on_click(.SelectPageIndex { index: i })
+                        v.on_drag(|ev| match ev.kind {
+                            .Start => .Some(Msg.DragPageStart { index: i }),
+                            .Move => {
+                                let drow = std.f64.round((ev.dy / HEIGHT_CONTROL).to_f64()).to_i64()
+                                .Some(Msg.DragPageMove { index: i, drow })
+                            },
+                            .End | .Cancel => .Some(Msg.DragPageEnd),
+                        })
                         v.text("n", "${i + 1u64}. ${s.pages[i]}", rst)
                         v.row("r", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2, align: .Center }) { mut v =>
                             if i == s.first_page { oc_badge(mut v, p, "fp", "First") }
@@ -143,6 +152,7 @@ pub fn draw_sidebar(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
         oc_divider_h(mut v, p, "div_bottom")
         v.row("sb_bottom", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
             oc_button(mut v, p, "follow_btn", if s.follow_front { "Auto-switch: On" } else { "Auto-switch: Off" }, .Ghost, true, .ToggleFollowFront)
+            oc_button(mut v, p, "import_btn", "Import…", .Ghost, true, .PickImportProfile)
         }
     }
     oc_divider_v(mut v, p, "sb_line")

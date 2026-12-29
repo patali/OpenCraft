@@ -205,13 +205,25 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
             let _changed = s.shell.add_recent_icon(name)
             s.shell_dirty = true
             if s.selected_surface is .Some(sid) {
-                queue_at_place(mut s, .SetIcon { surface: sid, icon: .Some(oc.engine.SurfaceIcon.new(name)) })
+                let icon_col: Option<oc.engine.Color> = if s.selected_icon_color == 0xffffffu32 {
+                    .None
+                } else {
+                    .Some(rgb_of_hex(s.selected_icon_color))
+                }
+                queue_at_place(mut s, .SetIcon { surface: sid, icon: .Some(oc.engine.SurfaceIcon { name, color: icon_col }) })
             }
             s.modal = .None
         },
         .ClearFaceIcon => {
             if s.selected_surface is .Some(sid) {
                 queue_at_place(mut s, .SetIcon { surface: sid, icon: .None })
+            }
+        },
+        .SelectIconColor { hex } => s.selected_icon_color = hex,
+        .PickSurfaceImage => s.pending_dialog = .SurfaceImage,
+        .ClearSurfaceImage => {
+            if s.selected_surface is .Some(sid) {
+                queue_at_place(mut s, .SetImage { surface: sid, path: .None })
             }
         },
         .SetFaceIconColor { hex } => {
@@ -315,7 +327,142 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
         .SetBackgroundFill { hex } => {
             s.queue(.SetBackground { page: s.location.page, background: .Some(.Color(rgb_of_hex(hex))) })
         },
+        .PickBackgroundImage => s.pending_dialog = .BackgroundImage,
+        .SetBackgroundFit { fit } => {
+            s.queue(.SetBackgroundFit { page: s.location.page, fit })
+        },
         .ClearBackground => s.queue(.SetBackground { page: s.location.page, background: .None }),
+
+        // Profile archive import/export
+        .PickImportProfile => {
+            s.pending_dialog = .ImportProfile
+            s.modal = .None
+        },
+        .PickExportProfile { id, name } => {
+            s.pending_dialog = .ExportProfile { profile: id, default_name: "${name}.opencraft" }
+            s.modal = .None
+        },
+
+        // Drag-and-drop & keyboard grid movement
+        .DragControlStart { id } => {
+            s.drag_control = .Some(id)
+            s.drag_target_control = .Some(id)
+        },
+        .DragControlMove { id, dcol, drow } => {
+            if s.control_layout(id) is .Some(cl) {
+                let target = s.control_at_grid(cl.row.to_i64() + drow, cl.column.to_i64() + dcol)
+                s.drag_target_control = target
+            }
+        },
+        .DragControlEnd => {
+            if s.drag_control is .Some(from) {
+                if s.drag_target_control is .Some(to) {
+                    if from != to {
+                        queue_at_place(mut s, .MoveControl { from, to })
+                        s.select_control(to)
+                    }
+                }
+            }
+            s.drag_control = .None
+            s.drag_target_control = .None
+        },
+        .MoveSelectedKey { drow, dcol } => {
+            if s.scope == .Control {
+                if s.selected_control is .Some(from) {
+                    if s.control_layout(from) is .Some(cl) {
+                        if s.control_at_grid(cl.row.to_i64() + drow, cl.column.to_i64() + dcol) is .Some(to) {
+                            if from != to {
+                                queue_at_place(mut s, .MoveControl { from, to })
+                                s.select_control(to)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .DragPageStart { index } => {
+            s.drag_page = .Some(index)
+            s.drag_target_page = .Some(index)
+        },
+        .DragPageMove { index, drow } => {
+            let max_idx = if s.pages.len() > 0u64 { (s.pages.len() - 1u64).to_i64() } else { 0i64 }
+            let next = std.num.clamp(index.to_i64() + drow, 0i64, max_idx)
+            s.drag_target_page = .Some(next.to_u64())
+        },
+        .DragPageEnd => {
+            if s.drag_page is .Some(from) {
+                if s.drag_target_page is .Some(to) {
+                    if from != to {
+                        s.queue(.MovePage { page: from, to })
+                    }
+                }
+            }
+            s.drag_page = .None
+            s.drag_target_page = .None
+        },
+
+        // Multi-action step list editing
+        .MoveStep { control, gesture, key, from, to } => {
+            let bid = s.active_binding_id(control, gesture)
+            if s.binding_for(bid) is .Some(bs) {
+                if bs.action is .Some(a) {
+                    let items: Vec<oc.engine.Value> = []
+                    for kv in a.settings {
+                        if kv.0 == key {
+                            if kv.1 is .List(vs) {
+                                for item in vs { items.push(item.clone()) }
+                            }
+                        }
+                    }
+                    if from < items.len() && to < items.len() && from != to {
+                        let moved = items[from].clone()
+                        let next: Vec<oc.engine.Value> = []
+                        for i in 0u64..items.len() {
+                            if i == from { continue }
+                            if i == to && to < from { next.push(moved.clone()) }
+                            next.push(items[i].clone())
+                            if i == to && to > from { next.push(moved.clone()) }
+                        }
+                        queue_binding_setting(mut s, control, gesture, key, .List(move next))
+                    }
+                }
+            }
+        },
+        .RemoveStep { control, gesture, key, index } => {
+            let bid = s.active_binding_id(control, gesture)
+            if s.binding_for(bid) is .Some(bs) {
+                if bs.action is .Some(a) {
+                    let next: Vec<oc.engine.Value> = []
+                    for kv in a.settings {
+                        if kv.0 == key {
+                            if kv.1 is .List(vs) {
+                                for i in 0u64..vs.len() {
+                                    if i != index { next.push(vs[i].clone()) }
+                                }
+                            }
+                        }
+                    }
+                    queue_binding_setting(mut s, control, gesture, key, .List(move next))
+                }
+            }
+        },
+        .AddStep { control, gesture, key, kind } => {
+            let bid = s.active_binding_id(control, gesture)
+            if s.binding_for(bid) is .Some(bs) {
+                if bs.action is .Some(a) {
+                    let next: Vec<oc.engine.Value> = []
+                    for kv in a.settings {
+                        if kv.0 == key {
+                            if kv.1 is .List(vs) {
+                                for item in vs { next.push(item.clone()) }
+                            }
+                        }
+                    }
+                    next.push(.Table([("kind", .Text(kind))]))
+                    queue_binding_setting(mut s, control, gesture, key, .List(move next))
+                }
+            }
+        },
 
         // Edit & clipboard
         .Undo => s.queue(.Undo),
@@ -384,6 +531,13 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
         .ToggleShowDockIcon => {
             s.shell.show_dock_icon = !s.shell.show_dock_icon
             s.shell_dirty = true
+            s.dock_toggle_dirty = true
+        },
+        .ToggleStartAtLogin => {
+            if !s.login_read_only {
+                s.start_at_login = !s.start_at_login
+                s.login_toggle_dirty = true
+            }
         },
         .ToggleAllowControl => {
             s.shell.allow_control = !s.shell.allow_control
@@ -485,6 +639,10 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
         v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyControl)
         v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .PasteControl)
+        v.key(.Left, ui.Mods { opt: true }, .MoveSelectedKey { drow: 0, dcol: -1 })
+        v.key(.Right, ui.Mods { opt: true }, .MoveSelectedKey { drow: 0, dcol: 1 })
+        v.key(.Up, ui.Mods { opt: true }, .MoveSelectedKey { drow: -1, dcol: 0 })
+        v.key(.Down, ui.Mods { opt: true }, .MoveSelectedKey { drow: 1, dcol: 0 })
         v.key(.Escape, ui.Mods {}, .CloseModal)
 
         v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>

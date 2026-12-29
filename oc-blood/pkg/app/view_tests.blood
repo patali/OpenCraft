@@ -114,6 +114,88 @@ test "interactive flows update state and queue expected engine commands" {
     assert scene.node_count() > 10u64
 }
 
+test "drag-and-drop, grid move, file dialogs, login toggle, icon grid, and steps work" {
+    let s = make_sample_state()
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let cmds = ui.Cmds.new<Msg>()
+
+    // MoveSelectedKey queues MoveControl on the N4 Pro grid (1-indexed rows/columns).
+    let key0 = s.control_at_grid(1, 1)
+    let key1 = s.control_at_grid(1, 2)
+    assert key0 is .Some(_) && key1 is .Some(_)
+    if key0 is .Some(k0) {
+        s.select_control(k0)
+        s.pending_commands.clear()
+        cmds = update(mut s, .MoveSelectedKey { drow: 0, dcol: 1 }, move cmds)
+        assert s.pending_commands.len() == 1u64
+        assert s.selected_control == key1
+    }
+
+    // Canvas drag swaps keys on release.
+    if key0 is .Some(k0) && key1 is .Some(k1) {
+        s.pending_commands.clear()
+        cmds = update(mut s, .DragControlStart { id: k1 }, move cmds)
+        cmds = update(mut s, .DragControlMove { id: k1, dcol: -1, drow: 0 }, move cmds)
+        assert s.drag_target_control == .Some(k0)
+        cmds = update(mut s, .DragControlEnd, move cmds)
+        assert s.pending_commands.len() == 1u64
+        assert s.drag_control is .None
+    }
+
+    // Page drag reorders pages.
+    s.pending_commands.clear()
+    cmds = update(mut s, .DragPageStart { index: 0u64 }, move cmds)
+    cmds = update(mut s, .DragPageMove { index: 0u64, drow: 1 }, move cmds)
+    assert s.drag_target_page == .Some(1u64)
+    cmds = update(mut s, .DragPageEnd, move cmds)
+    assert s.pending_commands.len() == 1u64
+
+    // Pending native dialogs & login/dock toggles.
+    cmds = update(mut s, .PickSurfaceImage, move cmds)
+    assert s.pending_dialog is .SurfaceImage
+    cmds = update(mut s, .PickBackgroundImage, move cmds)
+    assert s.pending_dialog is .BackgroundImage
+    cmds = update(mut s, .PickImportProfile, move cmds)
+    assert s.pending_dialog is .ImportProfile
+    cmds = update(mut s, .PickExportProfile { id: "default", name: "Everyday" }, move cmds)
+    assert s.pending_dialog is .ExportProfile { .. }
+
+    cmds = update(mut s, .ToggleStartAtLogin, move cmds)
+    assert s.start_at_login && s.login_toggle_dirty
+    cmds = update(mut s, .ToggleShowDockIcon, move cmds)
+    assert !s.shell.show_dock_icon && s.dock_toggle_dirty
+
+    // Icon picker 7-column grid renders cleanly with colour selection.
+    s.modal = .IconPicker
+    cmds = update(mut s, .SelectIconColor { hex: ICON_COLOURS[2u64] }, move cmds)
+    assert s.selected_icon_color == ICON_COLOURS[2u64]
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10u64
+
+    // Multi-action step list add, move, and remove.
+    if key0 is .Some(k0) {
+        let bid = s.active_binding_id(k0, .Press)
+        s.apply_event(
+            .Binding(oc.engine.BindingState {
+                binding: bid,
+                action: .Some(oc.engine.Action.with_settings("multi", [("actions", .List([
+                    .Table([("kind", .Text("open_app"))]),
+                    .Table([("kind", .Text("volume_up"))]),
+                ]))])),
+                available: true,
+                inert_by: .None,
+            }),
+            200u64,
+        )
+        s.pending_commands.clear()
+        cmds = update(mut s, .AddStep { control: k0, gesture: .Press, key: "actions", kind: "mute" }, move cmds)
+        cmds = update(mut s, .MoveStep { control: k0, gesture: .Press, key: "actions", from: 0u64, to: 1u64 }, move cmds)
+        let _c = update(mut s, .RemoveStep { control: k0, gesture: .Press, key: "actions", index: 0u64 }, move cmds)
+        assert s.pending_commands.len() == 3u64
+    }
+}
+
 test "no literal ui.Color constructors exist outside theme.blood" {
     provide { std.sys.Host } {
         let files = [

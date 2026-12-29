@@ -29,6 +29,22 @@ pub struct TextureSlot {
     version: u64,
 }
 
+/// Cached GPU texture for one rendered Lucide icon thumbnail inside the icon picker.
+pub struct IconThumbSlot {
+    name: str,
+    color_hex: u32,
+    tex_id: u32,
+}
+
+/// Native file dialog requested by `update` and executed by the live shell loop.
+pub enum PendingDialog {
+    None,
+    SurfaceImage,
+    BackgroundImage,
+    ImportProfile,
+    ExportProfile { profile: str, default_name: str },
+}
+
 /// Modal or popover currently open in the main window.
 @derive(Copy, Eq, Show)
 pub enum ActiveModal {
@@ -175,8 +191,22 @@ pub struct ViewState {
 
     // Commands produced by `update` to be executed on the live engine loop.
     pending_commands: Vec<oc.engine.Command> = [],
-    // Set when `allow_control` is toggled so the runtime starts/stops the socket.
+    pending_dialog: PendingDialog = .None,
+    // Dirty flags watched by the live shell loop.
     control_toggle_dirty: bool = false,
+    dock_toggle_dirty: bool = false,
+    login_toggle_dirty: bool = false,
+    menubar_dirty: bool = true,
+    start_at_login: bool = false,
+    login_read_only: bool = false,
+    // Icon picker rendered thumbnail cache and chosen stroke colour.
+    icon_thumbs: Vec<IconThumbSlot> = [],
+    selected_icon_color: u32 = 0xffffffu32,
+    // Drag-and-drop state for canvas keys and sidebar pages.
+    drag_control: Option<oc.core.ControlId> = .None,
+    drag_target_control: Option<oc.core.ControlId> = .None,
+    drag_page: Option<u64> = .None,
+    drag_target_page: Option<u64> = .None,
     // Set when `draw` detects a click that asks to copy text to clipboard / open settings.
     status_notice: Option<str> = .None,
 }
@@ -500,11 +530,13 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
         },
         .Connected => {
             s.connected = true
+            s.menubar_dirty = true
         },
         .Disconnected => {
             s.connected = false
             s.firmware = .None
             s.clear_inputs()
+            s.menubar_dirty = true
         },
         .Problem(text) => {
             s.push_problem(move text)
@@ -572,6 +604,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
             s.active_profile = .Some(move active)
             s.default_profile = .Some(move default)
             s.cause = cause
+            s.menubar_dirty = true
         },
         .Pages { names, ids, location, first, folders } => {
             s.pages = move names
@@ -581,6 +614,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
             s.folders = move folders
             s.bindings.clear()
             s.epoch += 1u64
+            s.menubar_dirty = true
         },
         .Binding(binding) => {
             let bid = binding.binding
@@ -626,6 +660,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
         },
         .DeviceSettings(settings) => {
             s.device_settings = .Some(move settings)
+            s.menubar_dirty = true
         },
         .History { undo, redo } => {
             s.undo_label = move undo
@@ -665,5 +700,31 @@ pub fn ViewState.active_page_name(s: ViewState) -> str {
         s.pages[idx].clone()
     } else {
         "Page ${idx + 1u64}"
+    }
+}
+
+/// Look up an uploaded GPU texture ID for an icon thumbnail matching `(name, color_hex)`.
+pub fn ViewState.find_icon_thumb(s: ViewState, name: str, color_hex: u32) -> Option<u32> {
+    for slot in s.icon_thumbs {
+        if slot.name == name && slot.color_hex == color_hex && slot.tex_id != 0u32 {
+            return .Some(slot.tex_id)
+        }
+    }
+    .None
+}
+
+/// Find the control occupying grid position `(row, col)` in the active layout.
+pub fn ViewState.control_at_grid(s: ViewState, row: i64, col: i64) -> Option<oc.core.ControlId> {
+    if row < 0 || col < 0 { return .None }
+    match s.layout {
+        .Some(l) => {
+            for c in l.controls {
+                if c.id.kind == .Key && c.row.to_i64() == row && c.column.to_i64() == col {
+                    return .Some(c.id)
+                }
+            }
+            .None
+        },
+        .None => .None,
     }
 }

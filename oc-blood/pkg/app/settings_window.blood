@@ -27,6 +27,15 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
             oc_switch_row(mut v, p, mode, "show_win", "Show window when OpenCraft starts", s.shell.show_window_at_start, .ToggleShowWindowAtStart)
             oc_divider_h(mut v, p, "d2")
             oc_switch_row(mut v, p, mode, "show_dock", "Show Dock icon", s.shell.show_dock_icon, .ToggleShowDockIcon)
+            oc_divider_h(mut v, p, "d3")
+            if s.login_read_only {
+                v.row("login_ro", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("lbl", "Start OpenCraft at login", lbl_st)
+                    v.text("ro", "Unavailable from read-only volume", help_st)
+                }
+            } else {
+                oc_switch_row(mut v, p, mode, "start_login", "Start OpenCraft at login", s.start_at_login, .ToggleStartAtLogin)
+            }
         }
 
         // Control socket (decision 0040)
@@ -52,22 +61,23 @@ priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, p: Palette) {
     let lbl_st = v.style(ui.Style { color: .Some(p.text_primary.to_ui()), font: font_label() })
     let key_st = v.style(ui.Style { color: .Some(p.text_secondary.to_ui()), font: font_caption() })
 
-    let rows: [(str, str); 6] = [
+    let rows: [(str, str); 7] = [
         ("Command palette", "⌘K"),
         ("Settings", "⌘,"),
         ("Undo", "⌘Z"),
         ("Redo", "⇧⌘Z"),
         ("Copy selected key", "⌘C"),
         ("Paste onto selected key", "⌘V"),
+        ("Move selected key", "⌥Arrow"),
     ]
     v.col("shortcuts", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
-        for i in 0u64..6u64 {
+        for i in 0u64..7u64 {
             let (desc, combo) = rows[i]
             v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.text("d", desc, lbl_st)
                 oc_badge(mut v, p, "k", combo)
             }
-            if i < 5u64 { oc_divider_h(mut v, p, "div_${i}") }
+            if i < 6u64 { oc_divider_h(mut v, p, "div_${i}") }
         }
     }
     let _ = key_st
