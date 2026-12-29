@@ -1,0 +1,65 @@
+/// Start-at-login LaunchAgent plist management matching `crates/app/src/login.rs` (decision 0021).
+namespace oc.app
+
+pub const LOGIN_PLIST_FILE: str = "opencraft.login.plist"
+pub const LOGIN_LABEL: str = "opencraft.login"
+pub const LOGIN_ARG: str = "--login"
+
+/// Return `~/Library/LaunchAgents`, or `.None` when `home` is empty.
+pub fn login_agents_dir(home: str) -> Option<str> {
+    if home.is_empty() {
+        .None
+    } else {
+        .Some("${home}/Library/LaunchAgents")
+    }
+}
+
+priv fn xml_escape(s: str) -> str {
+    let s1 = s.replace("&", "&amp;")
+    let s2 = s1.replace("<", "&lt;")
+    s2.replace(">", "&gt;")
+}
+
+/// Render the LaunchAgent plist XML for `executable`, escaping `&`, `<`, and `>`.
+pub fn login_plist_content(executable: str) -> str {
+    let esc = xml_escape(executable)
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>${LOGIN_LABEL}</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>${esc}</string>\n        <string>${LOGIN_ARG}</string>\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>ProcessType</key>\n    <string>Interactive</string>\n    <key>LimitLoadToSessionType</key>\n    <string>Aqua</string>\n</dict>\n</plist>\n"
+}
+
+/// True when the plist in `agents_dir` launches `executable`.
+pub fn login_is_on(agents_dir: str, executable: str) -> bool needs { std.sys.Fs } {
+    let path = "${agents_dir}/${LOGIN_PLIST_FILE}"
+    if !oc.engine.fs_exists(path) { return false }
+    let text_opt: Option<str> = try { std.sys.Fs.read_text(path)? }
+    match move text_opt {
+        .Some(text) => text == login_plist_content(executable),
+        .None => false,
+    }
+}
+
+/// Atomically write the LaunchAgent plist for `executable` into `agents_dir`.
+pub fn login_turn_on(agents_dir: str, executable: str) -> Result<(), str> needs { std.sys.Fs } {
+    let mk = try { std.sys.Fs.make_dir_all(agents_dir)? }
+    if mk is .Err(e) { return .Err("cannot create ${agents_dir}: ${e}") }
+    let tmp = "${agents_dir}/${LOGIN_PLIST_FILE}.tmp"
+    let dest = "${agents_dir}/${LOGIN_PLIST_FILE}"
+    let wr = try { std.sys.write_text(tmp, login_plist_content(executable))? }
+    if wr is .Err(e) { return .Err("cannot write ${tmp}: ${e}") }
+    let rn = try { std.sys.Fs.rename(tmp, dest)? }
+    if rn is .Err(e) {
+        let _rm = try { std.sys.Fs.remove(tmp)?; true } catch { std.sys.IoError { .. } => false }
+        return .Err("cannot rename ${tmp}: ${e}")
+    }
+    .Ok(())
+}
+
+/// Remove the LaunchAgent plist from `agents_dir`. Missing files succeed cleanly.
+pub fn login_turn_off(agents_dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    let dest = "${agents_dir}/${LOGIN_PLIST_FILE}"
+    if !oc.engine.fs_exists(dest) { return .Ok(()) }
+    let rm = try { std.sys.Fs.remove(dest)? }
+    match move rm {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err("cannot remove ${dest}: ${e}"),
+    }
+}

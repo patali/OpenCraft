@@ -198,3 +198,27 @@ test "view state handles layout, connection, problems, and input highlights" {
     vs.apply_event(.Clipboard(.Key), 2_000_000_000u64)
     assert vs.clipboard_kind == .Some(.Key)
 }
+
+test "LaunchAgent plist XML matches decision 0021 and toggles cleanly" {
+    let expected = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>opencraft.login</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>EXECUTABLE</string>\n        <string>--login</string>\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>ProcessType</key>\n    <string>Interactive</string>\n    <key>LimitLoadToSessionType</key>\n    <string>Aqua</string>\n</dict>\n</plist>\n"
+    assert login_plist_content("EXECUTABLE") == expected
+
+    let special = "/Applications/Tom & Jerry/<b>/opencraft"
+    assert login_plist_content(special).contains("/Applications/Tom &amp; Jerry/&lt;b&gt;/opencraft")
+    assert login_agents_dir("") is .None
+    assert login_agents_dir("/Users/demo") == .Some("/Users/demo/Library/LaunchAgents")
+
+    provide { std.sys.Host } {
+        let dir = "/tmp/oc_blood_login_test_${std.sys.Env.var("USER") ?? "anon"}/Library/LaunchAgents"
+        let exe = "/Applications/OpenCraft/opencraft"
+        let moved = "/Applications/OpenCraft-2/opencraft"
+        let _off0 = login_turn_off(dir)
+        assert !login_is_on(dir, exe)
+        assert login_turn_on(dir, exe) is .Ok(())
+        assert login_is_on(dir, exe)
+        assert !login_is_on(dir, moved)
+        assert login_turn_off(dir) is .Ok(())
+        assert !login_is_on(dir, exe)
+        assert login_turn_off(dir) is .Ok(())
+    }
+}

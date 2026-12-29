@@ -38,6 +38,16 @@ pub extern service Native {
     fn lock_release(fd: i32) -> () = "oc_sys_lock_release"
     fn lock_holder_pid(path: [u8], expected_name: [u8]) -> i32 = "oc_sys_lock_holder_pid"
     fn system_is_dark() -> i32 = "oc_sys_system_is_dark"
+    fn executable_path(mut buf: [u8]) -> i64 = "oc_sys_executable_path"
+    fn on_read_only_volume(path: [u8]) -> i32 = "oc_sys_on_read_only_volume"
+    fn set_dock_visible(visible: i32) -> () = "oc_sys_set_dock_visible"
+    fn activate_app() -> () = "oc_sys_activate_app"
+    fn open_file_dialog(title: [u8], exts_csv: [u8], mut out_buf: [u8]) -> i64 = "oc_sys_open_file_dialog"
+    fn save_file_dialog(title: [u8], default_name: [u8], mut out_buf: [u8]) -> i64 = "oc_sys_save_file_dialog"
+    fn menubar_init() -> i32 = "oc_sys_menubar_init"
+    fn menubar_update(connected: i32, profs_tsv: [u8], pages_tsv: [u8], brightness: u8) -> () = "oc_sys_menubar_update"
+    fn menubar_poll() -> i32 = "oc_sys_menubar_poll"
+    fn menubar_destroy() -> () = "oc_sys_menubar_destroy"
 }
 
 priv fn sys_err(code: i32) -> oc.actions.SysError {
@@ -349,4 +359,69 @@ pub fn lock_holder_pid(path: str, expected_name: str) -> Option<i32> needs { Nat
 /// True when macOS reports the dark interface style (`AppleInterfaceStyle == "Dark"`).
 pub fn system_is_dark() -> bool needs { Native } {
     Native.system_is_dark() != 0
+}
+
+/// Canonical path to the running executable, if available.
+pub fn executable_path() -> Option<str> needs { Native } {
+    let buf: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let n = Native.executable_path(mut buf.view_of_mut())
+    if n <= 0 { return .None }
+    .Some(std.text.from_utf8_lossy(buf[0u64..n.to_u64()]))
+}
+
+/// True when `path` resides on a read-only filesystem (e.g., disk image or App Translocation).
+pub fn on_read_only_volume(path: str) -> bool needs { Native } {
+    Native.on_read_only_volume(std.bytes.of_str(path)) != 0
+}
+
+/// Show (`Regular`) or hide (`Accessory`) the macOS Dock icon.
+pub fn set_dock_visible(visible: bool) needs { Native } {
+    Native.set_dock_visible(if visible { 1 } else { 0 })
+}
+
+/// Bring the application to the foreground.
+pub fn activate_app() needs { Native } {
+    Native.activate_app()
+}
+
+/// Open a native macOS `NSOpenPanel` filtered by comma-separated extensions (e.g., `"png,jpg,webp"`).
+pub fn open_file_dialog(title: str, exts_csv: str) -> Option<str> needs { Native } {
+    let buf: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let n = Native.open_file_dialog(std.bytes.of_str(title), std.bytes.of_str(exts_csv), mut buf.view_of_mut())
+    if n <= 0 { return .None }
+    .Some(std.text.from_utf8_lossy(buf[0u64..n.to_u64()]))
+}
+
+/// Open a native macOS `NSSavePanel` with a suggested default filename.
+pub fn save_file_dialog(title: str, default_name: str) -> Option<str> needs { Native } {
+    let buf: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let n = Native.save_file_dialog(std.bytes.of_str(title), std.bytes.of_str(default_name), mut buf.view_of_mut())
+    if n <= 0 { return .None }
+    .Some(std.text.from_utf8_lossy(buf[0u64..n.to_u64()]))
+}
+
+/// Create the macOS `NSStatusItem` menu bar item. Returns true if created or already active.
+pub fn menubar_init() -> bool needs { Native } {
+    Native.menubar_init() != 0
+}
+
+/// Rebuild the `NSStatusItem` menu with current connection status, profiles, pages, and brightness.
+/// `profiles_tsv` and `pages_tsv` are newline-separated `"Title\t0|1"` rows.
+pub fn menubar_update(connected: bool, profiles_tsv: str, pages_tsv: str, brightness: u8) needs { Native } {
+    Native.menubar_update(
+        if connected { 1 } else { 0 },
+        std.bytes.of_str(profiles_tsv),
+        std.bytes.of_str(pages_tsv),
+        brightness,
+    )
+}
+
+/// Pop the next clicked menu bar item tag (`0` when empty).
+pub fn menubar_poll() -> i32 needs { Native } {
+    Native.menubar_poll()
+}
+
+/// Remove the `NSStatusItem` from the macOS menu bar.
+pub fn menubar_destroy() needs { Native } {
+    Native.menubar_destroy()
 }

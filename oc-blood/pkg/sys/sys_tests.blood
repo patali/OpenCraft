@@ -82,5 +82,8 @@ test "process lock acquires exclusively and releases cleanly" {
         }
         std.sys.Fs.remove(path)?
         let _dark = system_is_dark()
+        let exe = executable_path()
+        assert exe is .Some(_)
+        assert !on_read_only_volume("/tmp")
     }
 }
