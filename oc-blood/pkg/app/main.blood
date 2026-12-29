@@ -162,7 +162,136 @@ priv fn upload_dirty_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.Wi
         }
         s.surfaces[i].dirty = false
     }
-    s.bg_dirty = false
+    if s.bg_dirty {
+        s.bg_dirty = false
+        let prev_bg = match s.bg_texture {
+            .Some(slot) => ui.ImageId { raw: slot.id },
+            .None => ui.ImageId.none(),
+        }
+        match s.background {
+            .Some(bs) => match bs.image {
+                .Some(img) => {
+                    let bw = img.w.to_u64()
+                    let bh = img.h.to_u64()
+                    if bw > 0u64 && bh > 0u64 {
+                        let next_bg = sh.replace_image(prev_bg, img.pixels.view_of(), bw, bh)
+                        if next_bg.raw != 0u32 {
+                            s.bg_texture = .Some(TextureSlot { id: next_bg.raw, w: bw.to_u32(), h: bh.to_u32(), version: 1u64 })
+                        }
+                    }
+                },
+                .None => {
+                    if prev_bg.raw != 0u32 { sh.release_image(prev_bg) }
+                    s.bg_texture = .None
+                },
+            },
+            .None => {
+                if prev_bg.raw != 0u32 { sh.release_image(prev_bg) }
+                s.bg_texture = .None
+            },
+        }
+    }
+}
+
+priv fn upload_visible_icon_thumbs(mut s: ViewState, icons: oc.engine.IconSet, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    if s.modal != .IconPicker { return false }
+    let hex = s.selected_icon_color
+    let col = rgb_of_hex(hex)
+    let src = if s.icon_tab_recent { s.shell.recent_icons } else { s.icon_names }
+    let uploaded = false
+    let seen = 0u64
+    for name in src {
+        if seen >= 84u64 { break }
+        if !fuzzy_matches(s.icon_query, name) { continue }
+        seen += 1u64
+        if s.find_icon_thumb(name, hex) is .Some(_) { continue }
+        if icons.get(name) is .Some(ic) {
+            if oc.engine.draw_icon_rgba(ic, 40u32, col) is .Some(img) {
+                let tid = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                if tid.raw != 0u32 {
+                    s.icon_thumbs.push(IconThumbSlot {
+                        name: name.clone(),
+                        color_hex: hex,
+                        tex_id: tid.raw,
+                    })
+                    uploaded = true
+                }
+            }
+        }
+    }
+    uploaded
+}
+
+priv fn sync_menubar(s: ViewState) needs { oc.sys.Native } {
+    let prof_tsv = ""
+    for pe in s.profiles {
+        let active_flag = match s.active_profile {
+            .Some(ap) => if ap == pe.id { "1" } else { "0" },
+            .None => "0",
+        }
+        prof_tsv = "${prof_tsv}${pe.name}\t${active_flag}\n"
+    }
+    let page_tsv = ""
+    for i in 0u64..s.pages.len() {
+        let active_flag = if i == s.location.page { "1" } else { "0" }
+        page_tsv = "${page_tsv}${i + 1u64}. ${s.pages[i]}\t${active_flag}\n"
+    }
+    let bright: u8 = match s.device_settings {
+        .Some(ds) => ds.brightness,
+        .None => 80u8,
+    }
+    oc.sys.menubar_update(s.connected, prof_tsv, page_tsv, bright)
+}
+
+priv fn handle_pending_dialog(mut s: ViewState, mut eng: oc.engine.Engine) -> bool needs {
+    oc.sys.Native,
+    std.sys.Fs,
+    oc.core.HidTransport,
+    oc.engine.TextRenderer,
+    oc.core.SleepClock,
+} {
+    let dlg = std.mem.replace(mut s.pending_dialog, .None)
+    match move dlg {
+        .None => false,
+        .SurfaceImage => {
+            if oc.sys.open_file_dialog("Choose image", "png,jpg,jpeg,webp,gif,bmp") is .Some(path) {
+                if s.selected_surface is .Some(sid) {
+                    let place = current_place(s)
+                    let _keep = eng.command(oc.engine.Command.at_place(place, .SetImage { surface: sid, path: .Some(path) }))
+                    return true
+                }
+            }
+            false
+        },
+        .BackgroundImage => {
+            if oc.sys.open_file_dialog("Choose background image", "png,jpg,jpeg,webp,bmp") is .Some(path) {
+                let fit: oc.engine.BackgroundFit = match s.background {
+                    .Some(bs) => match bs.background {
+                        .Some(.Image { image: _, fit: f }) => f,
+                        _ => .Fill,
+                    },
+                    .None => .Fill,
+                }
+                let _keep = eng.command(.SetBackground { page: s.location.page, background: .Some(.Image { path, fit }) })
+                return true
+            }
+            false
+        },
+        .ImportProfile => {
+            if oc.sys.open_file_dialog("Import profile", "opencraft,toml") is .Some(path) {
+                let _keep = eng.command(.ImportProfile { path })
+                return true
+            }
+            false
+        },
+        .ExportProfile { profile, default_name } => {
+            if oc.sys.save_file_dialog("Export profile", default_name) is .Some(path) {
+                let _keep = eng.command(.ExportProfile { profile, path })
+                return true
+            }
+            false
+        },
+    }
 }
 
 priv fn close_listener(move l: Option<std.os.Fd>, sock_path: str) needs { std.sys.Net, std.sys.Fs } {
@@ -253,6 +382,20 @@ priv fn run_gui_app(
     let mirror = oc.control.Mirror.new()
 
     let sys_dark = oc.sys.system_is_dark()
+    let exe_path = oc.sys.executable_path()
+    let agents_dir = login_agents_dir(home)
+    let login_ro = match exe_path {
+        .Some(ep) => oc.sys.on_read_only_volume(ep),
+        .None => true,
+    }
+    let login_enabled = match agents_dir {
+        .Some(ad) => match exe_path {
+            .Some(ep) => !login_ro && login_is_on(ad, ep),
+            .None => false,
+        },
+        .None => false,
+    }
+
     let state = ViewState.new()
     state.shell = move shell_cfg
     state.system_is_dark = sys_dark
@@ -261,11 +404,18 @@ priv fn run_gui_app(
     state.icon_names = move icon_names
     state.starters = move starters
     state.installed_apps = move installed_apps
+    state.start_at_login = login_enabled
+    state.login_read_only = login_ro
     if is_first_start { state.modal = .FirstStart }
     if cfg_prob is .Some(prob) { state.push_problem(move prob) }
 
+    oc.sys.set_dock_visible(state.shell.show_dock_icon)
+    let _mb_ok = oc.sys.menubar_init()
+    defer oc.sys.menubar_destroy()
+
     let now0 = oc.core.SleepClock.now_ns()
     let _init_ev = drain_engine_events(mut eng, mut mirror, mut state, now0)
+    sync_menubar(state)
 
     // Optional Unix control socket (off by default, decision 0040).
     let listener: Option<std.os.Fd> = if state.shell.allow_control {
@@ -281,13 +431,6 @@ priv fn run_gui_app(
         .None
     }
 
-    if !show_win {
-        err_line("OpenCraft started without a window.")
-        close_listener(move listener, sock_path)
-        eng.finish()
-        return 0u8
-    }
-
     let sh = ui.Window.open(WINDOW_WIDTH, WINDOW_HEIGHT, "OpenCraft", ui_theme_of(state.theme_mode), ui.SurfaceMode.Standard {})
     if !sh.is_open() {
         err_line("OpenCraft cannot open its window.")
@@ -300,6 +443,9 @@ priv fn run_gui_app(
     let _min = sh.set_min_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
     let _f1 = sh.font(1u8, "", 5u8)
     let _f2 = sh.font(2u8, "", 6u8)
+    if !show_win {
+        sh.set_visible(false)
+    }
 
     let scene = ui.Scene.new<Msg>(WINDOW_WIDTH, WINDOW_HEIGHT)
     let last_mode = state.theme_mode
@@ -389,10 +535,80 @@ priv fn run_gui_app(
             }
         }
 
-        // 6. Save shell.toml and sync window theme if modified.
+        // 6. Save shell.toml, apply dock/login/menu bar changes, and execute native file dialogs.
         if state.shell_dirty {
             state.shell_dirty = false
             let _sr = save_shell_settings(config_dir, state.shell)
+        }
+        if state.dock_toggle_dirty {
+            state.dock_toggle_dirty = false
+            oc.sys.set_dock_visible(state.shell.show_dock_icon)
+        }
+        if state.login_toggle_dirty {
+            state.login_toggle_dirty = false
+            if agents_dir is .Some(ad) {
+                if exe_path is .Some(ep) {
+                    let lr = if state.start_at_login {
+                        login_turn_on(ad, ep)
+                    } else {
+                        login_turn_off(ad)
+                    }
+                    if move lr is .Err(msg) {
+                        state.push_problem(move msg)
+                        dirty = true
+                    }
+                }
+            }
+        }
+        if handle_pending_dialog(mut state, mut eng) {
+            if drain_engine_events(mut eng, mut mirror, mut state, now_ns) {
+                dirty = true
+            }
+        }
+        let quit_from_mb = false
+        loop {
+            let tag = oc.sys.menubar_poll()
+            if tag == 0 { break }
+            if tag == 1 {
+                sh.set_visible(true)
+                oc.sys.activate_app()
+            } else if tag == 2 {
+                sh.set_visible(true)
+                oc.sys.activate_app()
+                state.modal = .Settings
+                dirty = true
+            } else if tag == 9 {
+                quit_from_mb = true
+                break
+            } else if tag >= 100 && tag < 200 {
+                let idx = (tag - 100).to_u64()
+                if idx < state.profiles.len() {
+                    let _k = eng.command(.SelectProfile { profile: state.profiles[idx].id.clone() })
+                    let _e = drain_engine_events(mut eng, mut mirror, mut state, now_ns)
+                    dirty = true
+                }
+            } else if tag >= 200 && tag < 300 {
+                let idx = (tag - 200).to_u64()
+                if idx < state.pages.len() {
+                    let _k = eng.command(.SelectPage { page: idx })
+                    let _e = drain_engine_events(mut eng, mut mirror, mut state, now_ns)
+                    dirty = true
+                }
+            } else if tag >= 300 && tag <= 400 {
+                let bval = (tag - 300).to_u8()
+                if state.device_settings is .Some(ds) {
+                    let next_ds = ds.clone()
+                    next_ds.brightness = bval
+                    let _k = eng.command(.SetDeviceSettings(move next_ds))
+                    let _e = drain_engine_events(mut eng, mut mirror, mut state, now_ns)
+                    dirty = true
+                }
+            }
+        }
+        if quit_from_mb { break }
+        if state.menubar_dirty {
+            state.menubar_dirty = false
+            sync_menubar(state)
         }
         if state.theme_mode != last_mode {
             last_mode = state.theme_mode
@@ -403,8 +619,11 @@ priv fn run_gui_app(
             dirty = true
         }
 
-        // 7. Upload dirty surface textures and present GPU frame.
+        // 7. Upload dirty surface/background/icon-picker textures and present GPU frame.
         upload_dirty_textures(mut state, mut sh)
+        if upload_visible_icon_thumbs(mut state, icons, mut sh) {
+            dirty = true
+        }
         if dirty { scene.invalidate() }
         let kind = scene.step_host_with(state, mut sh, draw)
         let active = scene.wants_frame()
