@@ -1,0 +1,11 @@
+.blood/
+.blood-store/
+target/
+build/
+*.o
+*.a
+*.dylib
+*.bin
+opencraft
+opencraft-probe
+.DS_Store

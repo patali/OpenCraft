@@ -1,0 +1,10 @@
+Package {
+    name: "oc.core"
+    caps: []
+    deps: [
+        Dep { name: "image", source: .Blood }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}
