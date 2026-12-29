@@ -1,0 +1,149 @@
+/// Left sidebar: device card, profiles, pages, and folders (`docs/DESIGN.md` Section 7).
+namespace oc.app
+
+priv fn sidebar_row_style(mut v: ui.View<Msg>, p: Palette, selected: bool, focused: bool) -> ui.StyleId {
+    let bg = if selected && focused {
+        p.accent.to_ui()
+    } else if selected {
+        p.selected_unfocused.to_ui()
+    } else {
+        p.transparent.to_ui()
+    }
+    let fg = if selected && focused { p.text_on_accent.to_ui() } else { p.text_primary.to_ui() }
+    v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(if selected && focused { p.accent.to_ui() } else { p.hover_row.to_ui() }),
+        radius: RADIUS_CONTROL,
+        color: .Some(fg),
+        font: font_body(),
+        pad: ui.Insets.xy(SPACE_8, SPACE_4),
+    })
+}
+
+pub fn draw_sidebar(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let sb_st = v.style(ui.Style {
+        bg: .Some(p.bg_sidebar.to_ui()),
+        pad: ui.Insets.all(SPACE_8),
+    })
+    let dev_selected = s.scope == .Device
+    let dev_st = v.style(ui.Style {
+        bg: .Some(if dev_selected { p.accent_tint.to_ui() } else { p.bg_field.to_ui() }),
+        border: .Some(if dev_selected { p.accent_line.to_ui() } else { p.border_device_card.to_ui() }),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_DEVICE_CARD,
+        pad: ui.Insets.all(SPACE_10),
+    })
+    let tile_st = v.style(ui.Style {
+        bg: .Some(p.bg_tile.to_ui()),
+        radius: RADIUS_CONTROL,
+        color: .Some(p.text_on_tile.to_ui()),
+        font: font_label(),
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(p.text_primary.to_ui()),
+        font: font_label(),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(p.text_secondary.to_ui()),
+        font: font_caption(),
+    })
+
+    v.col("sidebar", ui.Box { w: .Fixed { pt: s.shell.panes.sidebar_width }, h: .Fill, gap: SPACE_10, style: sb_st }) { mut v =>
+        // Device card
+        let dev_name = match s.layout {
+            .Some(l) => l.name.clone(),
+            .None => "OpenCraft",
+        }
+        v.row("device_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center, style: dev_st }) { mut v =>
+            v.on_click(.SelectDevice)
+            v.row("dtile", ui.Box { w: .Fixed { pt: WIDTH_DEVICE_TILE }, h: .Fixed { pt: WIDTH_DEVICE_TILE }, align: .Center, justify: .Center, style: tile_st }) { mut v =>
+                v.text("g", "⊞", tile_st)
+            }
+            v.col("dmeta", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                v.text("dname", dev_name, name_st)
+                v.text("dstate", if s.connected { "Connected" } else { "Disconnected" }, sub_st)
+            }
+        }
+
+        // Scrollable sections
+        v.scroll("sb_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10 }) { mut v =>
+            // Profiles
+            oc_section_header(mut v, p, "hdr_profiles", "PROFILES", .Some(.OpenAddProfile))
+            v.col("profiles_list", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                for i in 0u64..s.profiles.len() {
+                    let pe = s.profiles[i]
+                    let is_active = match s.active_profile {
+                        .Some(ap) => ap == pe.id,
+                        .None => false,
+                    }
+                    let rst = sidebar_row_style(mut v, p, is_active, false)
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
+                        v.on_click(.SelectProfile { id: pe.id.clone() })
+                        v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+                            let dot_c = match pe.color {
+                                .Some(ec) => engine_color(ec),
+                                .None => p.text_tertiary.to_ui(),
+                            }
+                            let dst = v.style(ui.Style { bg: .Some(dot_c), radius: RADIUS_PILL })
+                            v.rect("dot", ui.Box { w: .Fixed { pt: WIDTH_DOT }, h: .Fixed { pt: WIDTH_DOT }, style: dst })
+                            v.text("n", pe.name, rst)
+                        }
+                        v.row("r", ui.Box { w: .Hug, h: .Hug, gap: SPACE_4, align: .Center }) { mut v =>
+                            if pe.is_default { oc_badge(mut v, p, "def", "Default") }
+                            oc_icon_button(mut v, p, "cfg", "⋯", false, true, .OpenProfileSheet { id: pe.id.clone() })
+                        }
+                    }
+                }
+            }
+
+            oc_divider_h(mut v, p, "div_pages")
+
+            // Pages
+            oc_section_header(mut v, p, "hdr_pages", "PAGES", .Some(.OpenAddPage))
+            v.col("pages_list", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                for i in 0u64..s.pages.len() {
+                    let is_cur = s.location.page == i && s.location.open.is_empty()
+                    let is_page_sel = is_cur && s.scope == .Page
+                    let rst = sidebar_row_style(mut v, p, is_cur, is_page_sel)
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
+                        v.on_click(.SelectPageIndex { index: i })
+                        v.text("n", "${i + 1u64}. ${s.pages[i]}", rst)
+                        v.row("r", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2, align: .Center }) { mut v =>
+                            if i == s.first_page { oc_badge(mut v, p, "fp", "First") }
+                            oc_icon_button(mut v, p, "ren", "✎", false, true, .OpenRenamePage { index: i, current: s.pages[i].clone() })
+                        }
+                    }
+                }
+            }
+
+            oc_divider_h(mut v, p, "div_folders")
+
+            // Folders
+            oc_section_header(mut v, p, "hdr_folders", "FOLDERS", .Some(.OpenAddFolder))
+            if s.folders.is_empty() {
+                oc_empty_state(mut v, p, "no_folders", "No folders yet.")
+            } else {
+                v.col("folders_list", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                    let active_fld = s.location.last_folder()
+                    for i in 0u64..s.folders.len() {
+                        let fe = s.folders[i]
+                        let is_open = active_fld == .Some(fe.id)
+                        let rst = sidebar_row_style(mut v, p, is_open, is_open)
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
+                            v.on_click(.OpenFolder { id: fe.id })
+                            v.text("n", "▸ ${fe.name}", rst)
+                            oc_icon_button(mut v, p, "ren", "✎", false, true, .OpenRenameFolder { id: fe.id, current: fe.name.clone() })
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom quick actions
+        oc_divider_h(mut v, p, "div_bottom")
+        v.row("sb_bottom", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            oc_button(mut v, p, "follow_btn", if s.follow_front { "Auto-switch: On" } else { "Auto-switch: Off" }, .Ghost, true, .ToggleFollowFront)
+        }
+    }
+    oc_divider_v(mut v, p, "sb_line")
+}

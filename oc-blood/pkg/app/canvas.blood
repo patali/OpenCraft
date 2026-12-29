@@ -1,0 +1,225 @@
+/// Data-driven device canvas built from `Event.Layout` (`docs/DESIGN.md` Section 8).
+/// Displays engine-rendered RGBA textures directly via `v.image` (Architecture Rule 11).
+namespace oc.app
+
+priv fn find_surface_texture(s: ViewState, sid: oc.core.SurfaceId) -> Option<TextureSlot> {
+    for e in s.surfaces {
+        if e.id == sid { return e.texture }
+    }
+    .None
+}
+
+priv fn find_control_for_surface(layout: oc.engine.DeviceLayout, sid: oc.core.SurfaceId) -> Option<oc.core.ControlId> {
+    for c in layout.controls {
+        if c.surface == .Some(sid) { return .Some(c.id) }
+    }
+    .None
+}
+
+priv fn draw_surface_slot(
+    mut v: ui.View<Msg>,
+    s: ViewState,
+    p: Palette,
+    sl: oc.engine.SurfaceLayout,
+    cid_opt: Option<oc.core.ControlId>,
+    scale: f32,
+) {
+    let is_selected = match cid_opt {
+        .Some(cid) => s.scope == .Control && s.selected_control == .Some(cid),
+        .None => false,
+    }
+    let is_lit = match cid_opt {
+        .Some(cid) => s.is_highlighted(cid) || s.is_pressed(cid),
+        .None => false,
+    }
+    let sw = sl.width.to_f32() * scale
+    let sh = sl.height.to_f32() * scale
+    let radius = if sl.height > 80u16 { DEVICE_KEY_RADIUS * scale } else { DEVICE_PANEL_RADIUS * scale }
+    let border_c = if is_lit {
+        p.input_glow.to_ui()
+    } else if is_selected {
+        p.accent_line.to_ui()
+    } else {
+        p.device_surface_border.to_ui()
+    }
+    let border_w = if is_lit || is_selected { WIDTH_OUTLINE } else { WIDTH_BORDER }
+    let slot_st = v.style(ui.Style {
+        bg: .Some(p.device_display.to_ui()),
+        border: .Some(border_c),
+        hover_border: .Some(p.accent_line_hover.to_ui()),
+        border_w,
+        radius,
+        clip_children: true,
+    })
+    let empty_icon_st = v.style(ui.Style {
+        color: .Some(p.device_key_empty_icon.to_ui()),
+        font: font_display(),
+    })
+
+    v.stack("sf_${sl.id.kind.name()}_${sl.id.number}", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, align: .Center, justify: .Center, style: slot_st }) { mut v =>
+        if cid_opt is .Some(cid) {
+            v.on_click(.SelectControl { id: cid })
+        }
+        match find_surface_texture(s, sl.id) {
+            .Some(tex) => {
+                v.image("img", ui.Size { w: sw, h: sh }, ui.ImageId { raw: tex.id })
+            },
+            .None => {
+                v.text("plus", "+", empty_icon_st)
+            },
+        }
+    }
+}
+
+priv fn draw_knob_control(
+    mut v: ui.View<Msg>,
+    s: ViewState,
+    p: Palette,
+    cl: oc.engine.ControlLayout,
+    scale: f32,
+) {
+    let is_selected = s.scope == .Control && s.selected_control == .Some(cl.id)
+    let is_lit = s.is_highlighted(cl.id) || s.is_pressed(cl.id)
+    let diam = DEVICE_KNOB_DIAMETER * scale
+    let ring_c = if is_lit {
+        p.input_glow.to_ui()
+    } else if is_selected {
+        p.accent_line.to_ui()
+    } else {
+        p.device_knob_ring.to_ui()
+    }
+    let knob_st = v.style(ui.Style {
+        bg: .Some(p.device_knob.to_ui()),
+        border: .Some(ring_c),
+        hover_border: .Some(p.accent_line_hover.to_ui()),
+        border_w: if is_selected || is_lit { WIDTH_OUTLINE } else { DEVICE_KNOB_RING_WIDTH * scale },
+        radius: RADIUS_PILL,
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(p.device_knob_dot.to_ui()),
+        radius: RADIUS_PILL,
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(if is_selected { p.device_accent_text.to_ui() } else { p.device_text_tertiary.to_ui() }),
+        font: font_caption(),
+    })
+
+    v.col("knob_${cl.id.number}", ui.Box { w: .Fixed { pt: DEVICE_KNOB_LABEL_WIDTH }, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+        v.col("dial", ui.Box { w: .Fixed { pt: diam }, h: .Fixed { pt: diam }, align: .Center, pad: ui.Insets.all(SPACE_8), style: knob_st }) { mut v =>
+            v.on_click(.SelectControl { id: cl.id })
+            v.rect("dot", ui.Box { w: .Fixed { pt: DEVICE_KNOB_DOT }, h: .Fixed { pt: DEVICE_KNOB_DOT }, style: dot_st })
+        }
+        v.text("lbl", cl.id.label(), lbl_st)
+    }
+}
+
+/// Main device canvas pane.
+pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let canvas_st = v.style(ui.Style {
+        bg: .Some(p.bg_canvas.to_ui()),
+        pad: ui.Insets.all(DEVICE_MARGIN),
+    })
+    let help_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary.to_ui()),
+        font: font_help(),
+    })
+
+    v.col("canvas", ui.Box { w: .Fill, h: .Fill, gap: SPACE_16, align: .Center, justify: .Center, style: canvas_st }) { mut v =>
+        match s.layout {
+            .None => {
+                oc_empty_state(mut v, p, "no_layout", "Waiting for device layout…")
+            },
+            .Some(layout) => {
+                let scale: f32 = if layout.display_width > 700u16 { 0.72 } else { 0.85 }
+                let disp_w = layout.display_width.to_f32() * scale
+                let body_st = v.style(ui.Style {
+                    bg: .Some(p.device_body.to_ui()),
+                    border: .Some(if s.scope == .Device { p.accent_line.to_ui() } else { p.device_body_border.to_ui() }),
+                    border_w: if s.scope == .Device { WIDTH_OUTLINE } else { WIDTH_BORDER },
+                    radius: DEVICE_BODY_RADIUS * scale,
+                    pad: ui.Insets.all(DEVICE_BODY_MARGIN * scale),
+                })
+                let disp_st = v.style(ui.Style {
+                    bg: .Some(p.device_display.to_ui()),
+                    radius: DEVICE_DISPLAY_RADIUS * scale,
+                    pad: ui.Insets.all(SPACE_12),
+                })
+
+                // Hardware body
+                v.col("device_body", ui.Box { w: .Hug, h: .Hug, gap: SPACE_16, align: .Center, style: body_st }) { mut v =>
+                    // Display region grouping surfaces by row
+                    v.col("display", ui.Box { w: .Fixed { pt: disp_w }, h: .Hug, gap: SPACE_10, align: .Center, style: disp_st }) { mut v =>
+                        let row_seen: Vec<u16> = []
+                        for sl in layout.surfaces {
+                            let already = for ry in row_seen {
+                                if ry == sl.y { break true }
+                            } else {
+                                false
+                            }
+                            if !already { row_seen.push(sl.y) }
+                        }
+                        for r_idx in 0u64..row_seen.len() {
+                            let target_y = row_seen[r_idx]
+                            v.row_ix(r_idx, ui.Box { w: .Hug, h: .Hug, gap: SPACE_10, align: .Center }) { mut v =>
+                                for sl in layout.surfaces {
+                                    if sl.y == target_y {
+                                        let cid_opt = find_control_for_surface(layout, sl.id)
+                                        draw_surface_slot(mut v, s, p, sl, cid_opt, scale)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Physical knobs below display
+                    let has_knobs = for c in layout.controls {
+                        if c.id.kind == .Knob { break true }
+                    } else {
+                        false
+                    }
+                    if has_knobs {
+                        v.row("knobs_row", ui.Box { w: .Hug, h: .Hug, gap: SPACE_24, align: .Center, justify: .Center }) { mut v =>
+                            for c in layout.controls {
+                                if c.id.kind == .Knob {
+                                    draw_knob_control(mut v, s, p, c, scale)
+                                }
+                            }
+                        }
+                    }
+
+                    // Touch bar selector pill when device supports a touch bar
+                    if s.touch_bar_control() is .Some(_) {
+                        let tb_sel = s.scope == .Page
+                        let tb_st = v.style(ui.Style {
+                            bg: .Some(if tb_sel { p.accent_tint.to_ui() } else { p.device_touch_bar_bg.to_ui() }),
+                            hover_bg: .Some(p.device_touch_bar_hover.to_ui()),
+                            border: .Some(if tb_sel { p.accent_line.to_ui() } else { p.device_touch_bar_border.to_ui() }),
+                            border_w: WIDTH_BORDER,
+                            radius: DEVICE_TOUCH_BAR_RADIUS,
+                            color: .Some(p.device_text_secondary.to_ui()),
+                            font: font_caption(),
+                            pad: ui.Insets.xy(SPACE_16, SPACE_2),
+                        })
+                        v.row("touch_bar", ui.Box { w: .Fixed { pt: DEVICE_TOUCH_BAR_WIDTH }, h: .Fixed { pt: DEVICE_TOUCH_BAR_HEIGHT }, align: .Center, justify: .Center, style: tb_st }) { mut v =>
+                            v.on_click(.SelectPage)
+                            v.text("lbl", "◀  Touch bar  ▶", tb_st)
+                        }
+                    }
+                }
+
+                // Quick scope bar below device
+                v.row("canvas_actions", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                    oc_button(mut v, p, "sel_page", "Edit page", .Ghost, true, .SelectPage)
+                    oc_button(mut v, p, "sel_dev", "Device settings", .Ghost, true, .SelectDevice)
+                    if s.scope == .Control && s.selected_control is .Some(_) {
+                        oc_button(mut v, p, "copy_ctl", "Copy key", .Ghost, true, .CopyControl)
+                        oc_button(mut v, p, "paste_ctl", "Paste", .Ghost, s.clipboard_kind is .Some(_), .PasteControl)
+                        oc_button(mut v, p, "clear_ctl", "Clear", .Destructive, true, .ClearControl)
+                    }
+                }
+
+                v.text("help", "Click a key, knob, or the touch bar to configure it. Press ⌘K to jump anywhere.", help_st)
+            },
+        }
+    }
+}

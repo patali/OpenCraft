@@ -12,6 +12,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <libproc.h>
 #include <pthread.h>
 #include <errno.h>
 
@@ -965,4 +968,91 @@ int64_t oc_sys_front_application_tsv(uint8_t *buf, size_t cap) {
     }
     objc_autoreleasePoolPop(pool);
     return written;
+}
+
+// --- Single-instance process lock and system appearance ---------------------
+
+int32_t oc_sys_getpid(void) {
+    return (int32_t)getpid();
+}
+
+// Acquire an exclusive non-blocking flock on `path`, write our PID, and return the fd.
+// Returns -2 if held by another process (EWOULDBLOCK), or -1 on other error.
+int32_t oc_sys_lock_acquire(const uint8_t *path_ptr, size_t path_len) {
+    char *path = dup_cstr(path_ptr, path_len);
+    if (!path) return -1;
+    int fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+    free(path);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        if (ftruncate(fd, 0) == 0) {
+            char buf[32];
+            int n = snprintf(buf, sizeof(buf), "%d\n", (int)getpid());
+            if (n > 0) {
+                (void)write(fd, buf, (size_t)n);
+            }
+        }
+        return (int32_t)fd;
+    }
+    int err = errno;
+    close(fd);
+    if (err == EWOULDBLOCK || err == EAGAIN) return -2;
+    return -1;
+}
+
+void oc_sys_lock_release(int32_t fd) {
+    if (fd >= 0) {
+        close(fd);
+    }
+}
+
+// Return the PID of a different process whose name matches `proc_name`, or 0.
+int32_t oc_sys_lock_holder_pid(const uint8_t *path_ptr, size_t path_len, const uint8_t *name_ptr, size_t name_len) {
+    char *path = dup_cstr(path_ptr, path_len);
+    char *expected = dup_cstr(name_ptr, name_len);
+    if (!path || !expected) {
+        free(path);
+        free(expected);
+        return 0;
+    }
+    FILE *f = fopen(path, "r");
+    free(path);
+    if (!f) {
+        free(expected);
+        return 0;
+    }
+    char buf[64];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    int pid = atoi(buf);
+    if (pid <= 0 || pid == (int)getpid()) {
+        free(expected);
+        return 0;
+    }
+    char pname[256];
+    int plen = proc_name(pid, pname, (uint32_t)sizeof(pname));
+    if (plen <= 0 || strcmp(pname, expected) != 0) {
+        free(expected);
+        return 0;
+    }
+    free(expected);
+    return (int32_t)pid;
+}
+
+// Return 1 if macOS AppleInterfaceStyle is "Dark", else 0.
+int32_t oc_sys_system_is_dark(void) {
+    void *pool = objc_autoreleasePoolPush();
+    Class cls_ud = objc_getClass("NSUserDefaults");
+    id ud = cls_ud ? ((id (*)(id, SEL))objc_msgSend)((id)cls_ud, sel_registerName("standardUserDefaults")) : NULL;
+    Class cls_ns = objc_getClass("NSString");
+    id key = cls_ns ? ((id (*)(id, SEL, const char *))objc_msgSend)((id)cls_ns, sel_registerName("stringWithUTF8String:"), "AppleInterfaceStyle") : NULL;
+    id val = (ud && key) ? ((id (*)(id, SEL, id))objc_msgSend)(ud, sel_registerName("stringForKey:"), key) : NULL;
+    int dark = 0;
+    if (val) {
+        const char *s = ((const char *(*)(id, SEL))objc_msgSend)(val, sel_registerName("UTF8String"));
+        if (s && str_eq_ci(s, "Dark")) dark = 1;
+    }
+    objc_autoreleasePoolPop(pool);
+    return (int32_t)dark;
 }

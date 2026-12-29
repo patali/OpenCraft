@@ -1,0 +1,109 @@
+/// Action library pane: fuzzy-searchable catalog grouped by `KindDescription.group` (Rule 8).
+namespace oc.app
+
+priv fn kind_tile_glyph(group: str) -> str {
+    if group == "System" { "⚙" }
+    else if group == "Media" { "♪" }
+    else if group == "Navigation" { "⇄" }
+    else if group == "Logic" { "⎇" }
+    else { "◆" }
+}
+
+/// Fuzzy match helper shared across library, palette, and pickers.
+pub fn fuzzy_matches(query: str, target: str) -> bool {
+    if query.is_empty() { return true }
+    let q = query.lower()
+    let t = target.lower()
+    t.contains(q)
+}
+
+/// Draw the right-panel Library tab.
+pub fn draw_library(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let hdr_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary.to_ui()),
+        font: font_section(),
+    })
+    let row_title_st = v.style(ui.Style {
+        color: .Some(p.text_primary.to_ui()),
+        font: font_label(),
+    })
+    let row_sub_st = v.style(ui.Style {
+        color: .Some(p.text_secondary.to_ui()),
+        font: font_caption(),
+    })
+    let target_ctl = s.selected_control
+    let target_gesture: oc.engine.GestureKind = match s.selected_gesture {
+        .Some(g) => g,
+        .None => match target_ctl {
+            .Some(cid) => {
+                let gs = gestures_for_control(s, cid)
+                if gs.len() > 0u64 { gs[0u64] } else { .Press }
+            },
+            .None => .Press,
+        },
+    }
+
+    v.col("library", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_12) }) { mut v =>
+        oc_field(mut v, p, "lib_search", "Search actions", s.library_query, |move t| Msg.SetLibraryQuery { text: move t })
+        v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10 }) { mut v =>
+            let groups: Vec<str> = []
+            for kd in s.kinds {
+                if !fuzzy_matches(s.library_query, kd.name) && !fuzzy_matches(s.library_query, kd.group) {
+                    continue
+                }
+                let seen = for g in groups {
+                    if g == kd.group { break true }
+                } else {
+                    false
+                }
+                if !seen { groups.push(kd.group.clone()) }
+            }
+            if groups.is_empty() {
+                oc_empty_state(mut v, p, "lib_empty", "No matching actions.")
+            } else {
+                for gi in 0u64..groups.len() {
+                    let gname = groups[gi]
+                    v.col_ix(gi, ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
+                        v.text("gh", gname.upper(), hdr_st)
+                        let idx = 0u64
+                        for kd in s.kinds {
+                            if kd.group != gname { continue }
+                            if !fuzzy_matches(s.library_query, kd.name) && !fuzzy_matches(s.library_query, kd.group) {
+                                continue
+                            }
+                            let row_st = v.style(ui.Style {
+                                bg: .Some(p.bg_card.to_ui()),
+                                hover_bg: .Some(p.hover_row.to_ui()),
+                                border: .Some(p.border_field.to_ui()),
+                                border_w: WIDTH_BORDER,
+                                radius: RADIUS_TRACK,
+                                pad: ui.Insets.xy(SPACE_8, SPACE_6),
+                            })
+                            let tile_st = v.style(ui.Style {
+                                bg: .Some(kind_tile_color(p, kd.group)),
+                                radius: RADIUS_SEGMENT,
+                                color: .Some(p.text_on_tile.to_ui()),
+                                font: font_caption(),
+                            })
+                            v.row_ix(idx, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_ROW }, gap: SPACE_8, align: .Center, style: row_st }) { mut v =>
+                                if target_ctl is .Some(cid) {
+                                    v.on_click(.AssignAction { control: cid, gesture: target_gesture, kind: kd.kind.clone() })
+                                }
+                                v.row("tile", ui.Box { w: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY }, h: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY }, align: .Center, justify: .Center, style: tile_st }) { mut v =>
+                                    v.text("g", kind_tile_glyph(kd.group), tile_st)
+                                }
+                                v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
+                                    v.text("n", kd.name, row_title_st)
+                                    if kd.help is .Some(h) {
+                                        v.text("s", h, row_sub_st)
+                                    }
+                                }
+                            }
+                            idx += 1u64
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

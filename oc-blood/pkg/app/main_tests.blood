@@ -1,0 +1,41 @@
+namespace oc.app
+
+test "CLI argument classification avoids starting the app on help, version, or typos" {
+    assert start_of([]) == .Application
+    assert start_of(["--login"]) == .Application
+    assert start_of(["ctl", "state"]) == .Application
+    assert start_of(["mcp"]) == .Application
+    assert start_of(["-psn_0_12345"]) == .Application
+    assert start_of(["--help"]) == .Help
+    assert start_of(["-h"]) == .Help
+    assert start_of(["help"]) == .Help
+    assert start_of(["--version"]) == .Version
+    assert start_of(["clt", "state"]) == .Unknown("clt")
+    assert start_of(["state"]) == .Unknown("state")
+
+    assert !login_start([])
+    assert login_start(["--login"])
+    assert login_start(["-psn_0_1", "--login"])
+
+    let s = ShellSettings.defaults()
+    assert opens_window(false, s)
+    assert !opens_window(true, s)
+    s.show_window_at_start = false
+    assert !opens_window(false, s)
+
+    assert help_text().contains(APP_VERSION)
+    assert help_text().contains("opencraft ctl")
+    assert help_text().contains("opencraft mcp")
+}
+
+test "bundled assets load all 4 starter profiles and 6 ready profiles" {
+    provide { std.sys.Host } {
+        let dir = find_assets_dir()
+        let starters = load_starters(dir)
+        assert starters.len() == 10u64
+        let skill = load_skill_text(dir)
+        assert skill.len() > 100u64
+        let icons = load_icon_set(dir)
+        assert icons.icons.len() > 100u64
+    }
+}

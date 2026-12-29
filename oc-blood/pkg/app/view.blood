@@ -1,0 +1,526 @@
+/// Root `draw` and `update` functions wired to `ui.Scene` / `ui.Window` (headless or native GPU).
+namespace oc.app
+
+priv fn current_place(s: ViewState) -> oc.engine.Place {
+    let prof = s.active_profile.clone() ?? "default"
+    let open_copy: Vec<u64> = []
+    for fid in s.location.open { open_copy.push(fid) }
+    let page_ref: Option<oc.engine.PageRef> = if s.location.page < s.page_ids.len() {
+        .Some(oc.engine.PageRef { number: s.location.page, id: s.page_ids[s.location.page] })
+    } else {
+        .None
+    }
+    oc.engine.Place {
+        profile: prof,
+        page: page_ref,
+        open: .Some(move open_copy),
+    }
+}
+
+priv fn queue_at_place(mut s: ViewState, move cmd: oc.engine.Command) {
+    let place = current_place(s)
+    s.queue(oc.engine.Command.at_place(place, move cmd))
+}
+
+priv fn queue_binding_setting(mut s: ViewState, cid: oc.core.ControlId, g: oc.engine.GestureKind, key: str, move val: oc.engine.Value) {
+    let bid = s.active_binding_id(cid, g)
+    let cur_opt = s.binding_for(bid)
+    let next_action = match cur_opt {
+        .Some(bs) => match bs.action {
+            .Some(a) => {
+                let copy = a.clone()
+                let updated: Vec<(str, oc.engine.Value)> = []
+                let replaced = false
+                for kv in copy.settings {
+                    if kv.0 == key {
+                        updated.push((key.clone(), val.clone()))
+                        replaced = true
+                    } else {
+                        updated.push((kv.0.clone(), kv.1.clone()))
+                    }
+                }
+                if !replaced { updated.push((key.clone(), move val)) }
+                oc.engine.Action.with_settings(copy.kind, move updated)
+            },
+            .None => return,
+        },
+        .None => return,
+    }
+    queue_at_place(mut s, .SetBinding { binding: bid, action: .Some(move next_action) })
+}
+
+priv fn toggle_label_bool(mut s: ViewState, field: str) {
+    if s.selected_surface is .Some(sid) {
+        let cur = false
+        for se in s.surfaces {
+            if se.id == sid {
+                if field == "bold" { cur = se.state.content.base.label_style.bold ?? false }
+                else if field == "italic" { cur = se.state.content.base.label_style.italic ?? false }
+                else if field == "underline" { cur = se.state.content.base.label_style.underline ?? false }
+                break
+            }
+        }
+        let change: oc.engine.LabelChange = if field == "bold" {
+            .Bold(.Some(!cur))
+        } else if field == "italic" {
+            .Italic(.Some(!cur))
+        } else {
+            .Underline(.Some(!cur))
+        }
+        queue_at_place(mut s, .SetLabelStyle { surface: sid, change })
+    }
+}
+
+priv fn rgb_of_hex(hex: u32) -> oc.engine.Color {
+    oc.engine.Color.rgb(
+        ((hex >> 16u32) & 0xffu32).to_u8(),
+        ((hex >> 8u32) & 0xffu32).to_u8(),
+        (hex & 0xffu32).to_u8(),
+    )
+}
+
+/// Apply one UI `Msg` to `ViewState`, queuing engine commands onto `s.pending_commands`.
+pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Noop => {},
+
+        // Selection & layout
+        .SelectControl { id } => s.select_control(id),
+        .SelectPage => s.select_page(),
+        .SelectDevice => s.select_device(),
+        .ToggleSidebar => {
+            s.shell.panes.sidebar_visible = !s.shell.panes.sidebar_visible
+            s.shell_dirty = true
+        },
+        .ToggleInspector => {
+            s.shell.panes.inspector_visible = !s.shell.panes.inspector_visible
+            s.shell_dirty = true
+        },
+        .SetRightTab { tab } => {
+            s.shell.panes.right_panel_tab = tab
+            s.shell_dirty = true
+        },
+        .ToggleGesture { gesture } => {
+            if s.selected_control is .Some(cid) {
+                let next: Option<oc.engine.GestureKind> = if s.selected_gesture == .Some(gesture) {
+                    .None
+                } else {
+                    .Some(gesture)
+                }
+                s.set_open_card(cid, next)
+            }
+        },
+        .SetTurnsApart { control, apart } => s.set_turn_apart(control, apart),
+
+        // Profiles, pages, folders
+        .SelectProfile { id } => {
+            s.queue(.SelectProfile { profile: id })
+            s.modal = .None
+        },
+        .SetDefaultProfile { id } => {
+            s.queue(.SetDefaultProfile { profile: id })
+            s.modal = .None
+        },
+        .ToggleFollowFront => {
+            s.queue(.SetFollowFrontApplication(!s.follow_front))
+        },
+        .OpenAddProfile => {
+            s.modal = .AddProfile
+            s.modal_input = ""
+        },
+        .OpenRenameProfile { id, current } => {
+            s.modal = .RenameProfile
+            s.modal_target_profile = id
+            s.modal_input = current
+        },
+        .OpenProfileSheet { id } => {
+            s.modal = .ProfileSheet
+            s.modal_target_profile = id
+        },
+        .RemoveProfile { id } => {
+            s.queue(.RemoveProfile { profile: id })
+            s.modal = .None
+        },
+        .SelectPageIndex { index } => {
+            s.queue(.SelectPage { page: index })
+            s.scope = .Page
+            s.modal = .None
+        },
+        .SetFirstPage { index } => {
+            if s.active_profile is .Some(pid) {
+                s.queue(.SetFirstPage { profile: pid.clone(), page: index })
+            }
+        },
+        .OpenAddPage => {
+            s.modal = .AddPage
+            s.modal_input = ""
+        },
+        .OpenRenamePage { index, current } => {
+            s.modal = .RenamePage
+            s.modal_target_index = index
+            s.modal_input = current
+        },
+        .MovePage { from, to } => s.queue(.MovePage { page: from, to }),
+        .RemovePage { index } => s.queue(.RemovePage { page: index }),
+        .OpenFolder { id } => {
+            s.queue(.OpenFolder { folder: id })
+            s.modal = .None
+        },
+        .CloseFolder => s.queue(.CloseFolder),
+        .OpenAddFolder => {
+            s.modal = .AddFolder
+            s.modal_input = ""
+        },
+        .OpenRenameFolder { id, current } => {
+            s.modal = .RenameFolder
+            s.modal_target_index = id
+            s.modal_input = current
+        },
+        .RemoveFolder { id } => s.queue(.RemoveFolder { folder: id }),
+
+        // Surface / face editing
+        .SetFaceTitle { text } => {
+            if s.selected_surface is .Some(sid) {
+                let lbl: Option<str> = if text.is_empty() { .None } else { .Some(text) }
+                queue_at_place(mut s, .SetLabel { surface: sid, label: lbl })
+            }
+        },
+        .ClearFaceTitle => {
+            if s.selected_surface is .Some(sid) {
+                queue_at_place(mut s, .SetLabel { surface: sid, label: .None })
+            }
+        },
+        .SetFaceFill { hex } => {
+            if s.selected_surface is .Some(sid) {
+                queue_at_place(mut s, .SetColor { surface: sid, color: .Some(rgb_of_hex(hex)) })
+            }
+            s.modal = .None
+        },
+        .ClearFaceFill => {
+            if s.selected_surface is .Some(sid) {
+                queue_at_place(mut s, .SetColor { surface: sid, color: .None })
+            }
+        },
+        .SetFaceIcon { name } => {
+            let _changed = s.shell.add_recent_icon(name)
+            s.shell_dirty = true
+            if s.selected_surface is .Some(sid) {
+                queue_at_place(mut s, .SetIcon { surface: sid, icon: .Some(oc.engine.SurfaceIcon.new(name)) })
+            }
+            s.modal = .None
+        },
+        .ClearFaceIcon => {
+            if s.selected_surface is .Some(sid) {
+                queue_at_place(mut s, .SetIcon { surface: sid, icon: .None })
+            }
+        },
+        .SetFaceIconColor { hex } => {
+            if s.selected_surface is .Some(sid) {
+                queue_at_place(mut s, .SetLabelStyle { surface: sid, change: .Color(.Some(.Value(rgb_of_hex(hex)))) })
+            }
+            s.modal = .None
+        },
+        .ToggleFaceBold => toggle_label_bool(mut s, "bold"),
+        .ToggleFaceItalic => toggle_label_bool(mut s, "italic"),
+        .ToggleFaceUnderline => toggle_label_bool(mut s, "underline"),
+        .SetFaceFontSize { size } => {
+            if s.selected_surface is .Some(sid) {
+                queue_at_place(mut s, .SetLabelStyle { surface: sid, change: .Size(.Some(size)) })
+            }
+        },
+        .SetFaceFont { family } => {
+            if s.selected_surface is .Some(sid) {
+                let fopt: Option<oc.engine.Auto<str>> = if family == "System" { .Some(.Auto) } else { .Some(.Value(family)) }
+                queue_at_place(mut s, .SetLabelStyle { surface: sid, change: .Font(fopt) })
+            }
+            s.modal = .None
+        },
+
+        // Action binding editing
+        .AssignAction { control, gesture, kind } => {
+            let bid = s.active_binding_id(control, gesture)
+            let act = oc.engine.Action.new(kind)
+            queue_at_place(mut s, .SetBinding { binding: bid, action: .Some(move act) })
+            s.set_open_card(control, .Some(gesture))
+            s.shell.panes.right_panel_tab = .Inspector
+            s.shell_dirty = true
+            s.modal = .None
+        },
+        .ClearAction { control, gesture } => {
+            let bid = s.active_binding_id(control, gesture)
+            queue_at_place(mut s, .SetBinding { binding: bid, action: .None })
+        },
+        .SetActionSettingStr { control, gesture, key, value } => {
+            queue_binding_setting(mut s, control, gesture, key, .Text(value))
+        },
+        .SetActionSettingBool { control, gesture, key, value } => {
+            queue_binding_setting(mut s, control, gesture, key, .Boolean(value))
+        },
+        .SetActionSettingInt { control, gesture, key, value } => {
+            queue_binding_setting(mut s, control, gesture, key, .Integer(value))
+        },
+        .TestAction { control, gesture } => {
+            let bid = s.active_binding_id(control, gesture)
+            s.queue(.TestAction { binding: bid })
+        },
+
+        // Device settings
+        .SetBrightness { value } => {
+            if s.device_settings is .Some(ds) {
+                let next = ds.clone()
+                next.brightness = value
+                s.queue(.SetDeviceSettings(move next))
+            }
+        },
+        .SetScreenOff { minutes } => {
+            if s.device_settings is .Some(ds) {
+                let next = ds.clone()
+                next.screen_off_minutes = minutes
+                s.queue(.SetDeviceSettings(move next))
+            }
+        },
+        .ToggleHaptic => {
+            if s.device_settings is .Some(ds) {
+                let next = ds.clone()
+                next.haptic = !next.haptic
+                s.queue(.SetDeviceSettings(move next))
+            }
+        },
+        .SetKnobLightMode { mode } => {
+            if s.device_settings is .Some(ds) {
+                let next = ds.clone()
+                next.knob_lights.mode = mode
+                s.queue(.SetDeviceSettings(move next))
+            }
+        },
+        .SetKnobLightBrightness { value } => {
+            if s.device_settings is .Some(ds) {
+                let next = ds.clone()
+                next.knob_lights.brightness = value
+                s.queue(.SetDeviceSettings(move next))
+            }
+        },
+        .SetKnobLightColor { index, hex } => {
+            if s.device_settings is .Some(ds) {
+                let next = ds.clone()
+                if index < next.knob_lights.colors.len() {
+                    next.knob_lights.colors[index] = rgb_of_hex(hex)
+                }
+                s.queue(.SetDeviceSettings(move next))
+            }
+            s.modal = .None
+        },
+
+        // Page background
+        .SetBackgroundFill { hex } => {
+            s.queue(.SetBackground { page: s.location.page, background: .Some(.Color(rgb_of_hex(hex))) })
+        },
+        .ClearBackground => s.queue(.SetBackground { page: s.location.page, background: .None }),
+
+        // Edit & clipboard
+        .Undo => s.queue(.Undo),
+        .Redo => s.queue(.Redo),
+        .CopyControl => {
+            if s.selected_control is .Some(cid) {
+                queue_at_place(mut s, .CopyControl { control: cid })
+            }
+        },
+        .PasteControl => {
+            if s.selected_control is .Some(cid) {
+                queue_at_place(mut s, .PasteControl { control: cid })
+            }
+        },
+        .ClearControl => {
+            if s.selected_control is .Some(cid) {
+                queue_at_place(mut s, .ClearControl { control: cid })
+            }
+        },
+
+        // Modals & settings
+        .SetLibraryQuery { text } => s.library_query = text,
+        .OpenPalette => {
+            s.modal = .Palette
+            s.palette_query = ""
+            s.palette_cursor = 0u64
+        },
+        .SetPaletteQuery { text } => {
+            s.palette_query = text
+            s.palette_cursor = 0u64
+        },
+        .PaletteMove { delta } => {
+            let count = build_palette_items(s).len()
+            if count > 0u64 {
+                let cur = s.palette_cursor.to_i64() + delta
+                let wrapped = if cur < 0 { 0i64 } else if cur >= count.to_i64() { count.to_i64() - 1i64 } else { cur }
+                s.palette_cursor = wrapped.to_u64()
+            }
+        },
+        .PaletteAccept => {
+            let items = build_palette_items(s)
+            if s.palette_cursor < items.len() {
+                let chosen = items[s.palette_cursor].msg.clone()
+                s.modal = .None
+                cmds.send(move chosen)
+            }
+        },
+        .OpenSettings { pane } => {
+            s.modal = .Settings
+            s.shell.settings_pane = pane
+            s.shell_dirty = true
+        },
+        .SetSettingsPane { pane } => {
+            s.shell.settings_pane = pane
+            s.shell_dirty = true
+        },
+        .SetShellAppearance { appearance } => {
+            s.shell.appearance = appearance
+            s.theme_mode = appearance.resolve(s.system_is_dark)
+            s.shell_dirty = true
+        },
+        .ToggleShowWindowAtStart => {
+            s.shell.show_window_at_start = !s.shell.show_window_at_start
+            s.shell_dirty = true
+        },
+        .ToggleShowDockIcon => {
+            s.shell.show_dock_icon = !s.shell.show_dock_icon
+            s.shell_dirty = true
+        },
+        .ToggleAllowControl => {
+            s.shell.allow_control = !s.shell.allow_control
+            s.shell_dirty = true
+            s.control_toggle_dirty = true
+        },
+        .OpenIconPicker => {
+            s.modal = .IconPicker
+            s.icon_query = ""
+        },
+        .SetIconQuery { text } => s.icon_query = text,
+        .SetIconTabRecent { recent } => s.icon_tab_recent = recent,
+        .OpenFontPicker => {
+            s.modal = .FontPicker
+            s.font_query = ""
+        },
+        .SetFontQuery { text } => s.font_query = text,
+        .OpenAppPicker { gesture, setting_key } => {
+            s.modal = .ApplicationPicker
+            s.picker_gesture = .Some(gesture)
+            s.picker_setting_key = setting_key
+            s.app_query = ""
+        },
+        .SetAppQuery { text } => s.app_query = text,
+        .SelectApp { value } => {
+            if s.selected_control is .Some(cid) {
+                if s.picker_gesture is .Some(g) {
+                    queue_binding_setting(mut s, cid, g, s.picker_setting_key.clone(), .Text(value))
+                }
+            }
+            s.modal = .None
+        },
+        .OpenFillPicker => s.modal = .FillColorPicker,
+        .OpenTitleColorPicker => s.modal = .TitleColorPicker,
+        .OpenKnobColorPicker { index } => {
+            s.modal_target_index = index
+            s.modal = .KnobColorPicker
+        },
+        .SetModalInput { text } => s.modal_input = text,
+        .ConfirmModal => {
+            let txt = s.modal_input.trim().clone()
+            if !txt.is_empty() {
+                match s.modal {
+                    .AddProfile => s.queue(.AddProfile { name: txt, copy_of: .None }),
+                    .RenameProfile => s.queue(.RenameProfile { profile: s.modal_target_profile.clone(), name: txt }),
+                    .AddPage => {
+                        let new_idx = s.pages.len()
+                        s.queue(.AddPage { copy_of: .None })
+                        s.queue(.RenamePage { page: new_idx, name: txt })
+                    },
+                    .RenamePage => s.queue(.RenamePage { page: s.modal_target_index, name: txt }),
+                    .AddFolder => {
+                        let new_id = s.folders.len() + 1u64
+                        s.queue(.AddFolder { id: new_id, name: .Some(txt), copy_of: .None })
+                    },
+                    .RenameFolder => s.queue(.RenameFolder { folder: s.modal_target_index, name: txt }),
+                    _ => {},
+                }
+            }
+            s.modal = .None
+        },
+        .CloseModal => s.modal = .None,
+
+        // First Start
+        .SelectStarter { index } => s.first_start_selected = index,
+        .ApplyStarter => {
+            if s.first_start_selected < s.starters.len() {
+                let st_opt = s.starters[s.first_start_selected]
+                let parsed = try { oc.engine.profile_from_text(st_opt.toml_text)? }
+                if parsed is .Ok(prof) {
+                    s.queue(.AddStarterProfile { profile: move prof })
+                } else {
+                    s.push_problem("Cannot load starter profile ${st_opt.name}.")
+                }
+            }
+            s.modal = .None
+        },
+        .SkipFirstStart => s.modal = .None,
+
+        // Status & lifecycle
+        .DismissProblem { index } => s.dismiss_problem(index),
+        .ClearNotice => s.status_notice = .None,
+        .Quit => cmds.quit(),
+    }
+    move cmds
+}
+
+/// Root UI draw function for OpenCraft.
+pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
+    let p = s.palette()
+    let mode = s.theme_mode
+    let root_st = v.style(ui.Style { bg: .Some(p.bg_canvas.to_ui()) })
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        // Global keyboard shortcuts
+        v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)
+        v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings { pane: s.shell.settings_pane })
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+        v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyControl)
+        v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .PasteControl)
+        v.key(.Escape, ui.Mods {}, .CloseModal)
+
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_toolbar(mut v, s, p)
+            v.row("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if s.shell.panes.sidebar_visible {
+                    draw_sidebar(mut v, s, p)
+                }
+                draw_canvas(mut v, s, p)
+                if s.shell.panes.inspector_visible {
+                    draw_right_panel(mut v, s, p, mode)
+                }
+            }
+            draw_problems(mut v, s, p)
+            draw_status_bar(mut v, s, p)
+        }
+
+        // Overlay modals / pickers
+        match s.modal {
+            .None => {},
+            .Palette => draw_palette(mut v, s, p),
+            .Settings => draw_settings(mut v, s, p, mode),
+            .ProfileSheet => draw_profile_sheet(mut v, s, p),
+            .IconPicker => draw_icon_picker(mut v, s, p),
+            .FontPicker => draw_font_picker(mut v, s, p),
+            .ApplicationPicker => draw_app_picker(mut v, s, p),
+            .FillColorPicker => draw_fill_picker(mut v, p),
+            .TitleColorPicker => draw_title_color_picker(mut v, p),
+            .KnobColorPicker => draw_knob_color_picker(mut v, p, s.modal_target_index),
+            .AddPage => draw_name_modal(mut v, s, p, "Add page", "Page name", "Add page"),
+            .RenamePage => draw_name_modal(mut v, s, p, "Rename page", "Page name", "Rename"),
+            .AddFolder => draw_name_modal(mut v, s, p, "Add folder", "Folder name", "Add folder"),
+            .RenameFolder => draw_name_modal(mut v, s, p, "Rename folder", "Folder name", "Rename"),
+            .AddProfile => draw_name_modal(mut v, s, p, "Add profile", "Profile name", "Add profile"),
+            .RenameProfile => draw_name_modal(mut v, s, p, "Rename profile", "Profile name", "Rename"),
+            .FirstStart => draw_first_start(mut v, s, p),
+        }
+    }
+}

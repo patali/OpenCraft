@@ -1,0 +1,115 @@
+/// Message vocabulary connecting `pkg/ui` views to `ViewState` and queued engine commands.
+namespace oc.app
+
+/// User or shell interaction dispatched through `update(mut s, move msg, mut cmds)`.
+pub enum Msg {
+    Noop,
+
+    // Selection & layout navigation
+    SelectControl { id: oc.core.ControlId },
+    SelectPage,
+    SelectDevice,
+    ToggleSidebar,
+    ToggleInspector,
+    SetRightTab { tab: RightPanelTab },
+    ToggleGesture { gesture: oc.engine.GestureKind },
+    SetTurnsApart { control: oc.core.ControlId, apart: bool },
+
+    // Profiles, pages, folders
+    SelectProfile { id: str },
+    SetDefaultProfile { id: str },
+    ToggleFollowFront,
+    OpenAddProfile,
+    OpenRenameProfile { id: str, current: str },
+    OpenProfileSheet { id: str },
+    RemoveProfile { id: str },
+    SelectPageIndex { index: u64 },
+    SetFirstPage { index: u64 },
+    OpenAddPage,
+    OpenRenamePage { index: u64, current: str },
+    MovePage { from: u64, to: u64 },
+    RemovePage { index: u64 },
+    OpenFolder { id: u64 },
+    CloseFolder,
+    OpenAddFolder,
+    OpenRenameFolder { id: u64, current: str },
+    RemoveFolder { id: u64 },
+
+    // Surface / face editing
+    SetFaceTitle { text: str },
+    ClearFaceTitle,
+    SetFaceFill { hex: u32 },
+    ClearFaceFill,
+    SetFaceIcon { name: str },
+    ClearFaceIcon,
+    SetFaceIconColor { hex: u32 },
+    ToggleFaceBold,
+    ToggleFaceItalic,
+    ToggleFaceUnderline,
+    SetFaceFontSize { size: u8 },
+    SetFaceFont { family: str },
+
+    // Action binding editing (Rule 8: strictly driven by KindDescription)
+    AssignAction { control: oc.core.ControlId, gesture: oc.engine.GestureKind, kind: str },
+    ClearAction { control: oc.core.ControlId, gesture: oc.engine.GestureKind },
+    SetActionSettingStr { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, value: str },
+    SetActionSettingBool { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, value: bool },
+    SetActionSettingInt { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, value: i64 },
+    TestAction { control: oc.core.ControlId, gesture: oc.engine.GestureKind },
+
+    // Device settings
+    SetBrightness { value: u8 },
+    SetScreenOff { minutes: u16 },
+    ToggleHaptic,
+    SetKnobLightMode { mode: oc.engine.KnobLightMode },
+    SetKnobLightBrightness { value: u8 },
+    SetKnobLightColor { index: u64, hex: u32 },
+
+    // Page background
+    SetBackgroundFill { hex: u32 },
+    ClearBackground,
+
+    // Edit & clipboard
+    Undo,
+    Redo,
+    CopyControl,
+    PasteControl,
+    ClearControl,
+
+    // Modals, pickers, palette
+    SetLibraryQuery { text: str },
+    OpenPalette,
+    SetPaletteQuery { text: str },
+    PaletteMove { delta: i64 },
+    PaletteAccept,
+    OpenSettings { pane: SettingsPane },
+    SetSettingsPane { pane: SettingsPane },
+    SetShellAppearance { appearance: ShellAppearance },
+    ToggleShowWindowAtStart,
+    ToggleShowDockIcon,
+    ToggleAllowControl,
+    OpenIconPicker,
+    SetIconQuery { text: str },
+    SetIconTabRecent { recent: bool },
+    OpenFontPicker,
+    SetFontQuery { text: str },
+    OpenAppPicker { gesture: oc.engine.GestureKind, setting_key: str },
+    SetAppQuery { text: str },
+    SelectApp { value: str },
+    OpenFillPicker,
+    OpenTitleColorPicker,
+    OpenKnobColorPicker { index: u64 },
+    SetModalInput { text: str },
+    ConfirmModal,
+    CloseModal,
+
+    // First Start
+    SelectStarter { index: u64 },
+    ApplyStarter,
+    SkipFirstStart,
+
+    // Status & lifecycle
+    DismissProblem { index: u64 },
+    ClearNotice,
+    Quit,
+}

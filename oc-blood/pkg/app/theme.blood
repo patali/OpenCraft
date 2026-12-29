@@ -1,0 +1,584 @@
+/// Design tokens, dark/light palettes, sizing constants, and WCAG 2.1 contrast math.
+/// Matches `docs/DESIGN.md` and `crates/app/src/view/theme.rs`.
+/// All other `oc.app` modules use these tokens and never hardcode literal colours or sizes.
+namespace oc.app
+
+/// Active window appearance (resolved from `ShellAppearance` + OS preference).
+@derive(Copy, Eq, Show)
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
+/// Colour token encoded as `0xRRGGBB` + opacity `[0.0, 1.0]`.
+@derive(Copy, Eq)
+pub struct TokenColor {
+    hex: u32,
+    alpha: f32 = 1.0,
+}
+
+pub fn TokenColor.to_ui(c: TokenColor) -> ui.Color {
+    ui.Color.from_rgb(c.hex, c.alpha)
+}
+
+/// Convert an engine sRGB RGB colour to a `ui.Color`.
+pub fn engine_color(c: oc.engine.Color) -> ui.Color {
+    let hex = (c.r.to_u32() << 16u32) | (c.g.to_u32() << 8u32) | c.b.to_u32()
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+/// Convert a data swatch `0xRRGGBB` to a `ui.Color`.
+pub fn sample_color(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+priv fn c(hex: u32) -> TokenColor {
+    TokenColor { hex, alpha: 1.0 }
+}
+
+priv fn ca(hex: u32, alpha: f32) -> TokenColor {
+    TokenColor { hex, alpha }
+}
+
+/// Complete colour palette for one appearance.
+pub struct Palette {
+    bg_canvas: TokenColor,
+    bg_bar: TokenColor,
+    bg_sidebar: TokenColor,
+    bg_panel: TokenColor,
+    bg_card: TokenColor,
+    bg_control: TokenColor,
+    bg_field: TokenColor,
+    bg_segment_on: TokenColor,
+    bg_tile: TokenColor,
+    line_pane: TokenColor,
+    line_section: TokenColor,
+    border_field: TokenColor,
+    border_control: TokenColor,
+    border_overlay: TokenColor,
+    border_device_card: TokenColor,
+    line_sidebar: TokenColor,
+    text_primary: TokenColor,
+    text_secondary: TokenColor,
+    text_tertiary: TokenColor,
+    text_disabled: TokenColor,
+    text_on_accent: TokenColor,
+    text_on_segment: TokenColor,
+    text_on_tile: TokenColor,
+    text_on_tint: TokenColor,
+    accent: TokenColor,
+    accent_line: TokenColor,
+    accent_text: TokenColor,
+    accent_text_hover: TokenColor,
+    accent_tint: TokenColor,
+    accent_tint_drag: TokenColor,
+    success: TokenColor,
+    success_text: TokenColor,
+    success_tint: TokenColor,
+    destructive_text: TokenColor,
+    destructive_tint: TokenColor,
+    destructive_line: TokenColor,
+    warning: TokenColor,
+    input_glow: TokenColor,
+    hover_control: TokenColor,
+    hover_icon: TokenColor,
+    transparent: TokenColor,
+    hover_row: TokenColor,
+    menu_highlight: TokenColor,
+    selected_unfocused: TokenColor,
+    pressed: TokenColor,
+    neutral_tint: TokenColor,
+    border_sample_other: TokenColor,
+    switch_knob_colour: TokenColor,
+    kind_tile_system: TokenColor,
+    kind_tile_media: TokenColor,
+    kind_tile_navigation: TokenColor,
+    kind_tile_logic: TokenColor,
+    kind_tile_other: TokenColor,
+    kind_tile_unavailable: TokenColor,
+    device_body: TokenColor,
+    device_body_border: TokenColor,
+    device_display: TokenColor,
+    device_surface_border: TokenColor,
+    device_knob: TokenColor,
+    device_knob_ring: TokenColor,
+    device_touch_bar_border: TokenColor,
+    device_knob_dot: TokenColor,
+    device_key_empty_border: TokenColor,
+    device_key_empty_icon: TokenColor,
+    device_touch_bar_hover: TokenColor,
+    device_text_secondary: TokenColor,
+    device_text_tertiary: TokenColor,
+    device_accent_text: TokenColor,
+    device_touch_bar_bg: TokenColor,
+    accent_line_hover: TokenColor,
+    badge_on_image: TokenColor,
+    accent_tint_drop: TokenColor,
+    modal_dim: TokenColor,
+    tile_on_accent: TokenColor,
+    bg_context_chip: TokenColor,
+    text_icon_cell: TokenColor,
+    accent_tint_chip: TokenColor,
+    picture_panel_empty: TokenColor,
+    success_fill: TokenColor,
+    accent_tint_start: TokenColor,
+    shadow_device_body: TokenColor,
+    shadow_input_glow: TokenColor,
+    shadow_drag: TokenColor,
+    shadow_popover: TokenColor,
+    shadow_sheet: TokenColor,
+}
+
+pub fn dark_palette() -> Palette {
+    Palette {
+        bg_canvas: c(0x18191cu32),
+        bg_bar: c(0x1f2024u32),
+        bg_sidebar: c(0x232428u32),
+        bg_panel: c(0x202125u32),
+        bg_card: c(0x26272cu32),
+        bg_control: c(0x2f3036u32),
+        bg_field: c(0x2a2b30u32),
+        bg_segment_on: c(0x4a4c53u32),
+        bg_tile: c(0x2e3036u32),
+        line_pane: c(0x34363bu32),
+        line_section: c(0x2c2e33u32),
+        border_field: c(0x3a3c42u32),
+        border_control: c(0x42444bu32),
+        border_overlay: c(0x44474fu32),
+        border_device_card: c(0x383a40u32),
+        line_sidebar: c(0x2e3035u32),
+        text_primary: c(0xececeeu32),
+        text_secondary: c(0xa0a3abu32),
+        text_tertiary: c(0x8b8e96u32),
+        text_disabled: c(0x6b6e76u32),
+        text_on_accent: c(0xffffffu32),
+        text_on_segment: c(0xffffffu32),
+        text_on_tile: c(0xffffffu32),
+        text_on_tint: c(0xffffffu32),
+        accent: c(0x1a6fd8u32),
+        accent_line: c(0x3b95ffu32),
+        accent_text: c(0x4da3ffu32),
+        accent_text_hover: c(0x7dbbffu32),
+        accent_tint: ca(0x1a6fd8u32, 0.14),
+        accent_tint_drag: ca(0x1a6fd8u32, 0.18),
+        success: c(0x34c759u32),
+        success_text: c(0x7ee2a0u32),
+        success_tint: ca(0x34c759u32, 0.12),
+        destructive_text: c(0xff8a80u32),
+        destructive_tint: ca(0xff8a80u32, 0.12),
+        destructive_line: ca(0xff8a80u32, 0.35),
+        warning: c(0xf5b65cu32),
+        input_glow: c(0xffce73u32),
+        hover_control: c(0x383a40u32),
+        hover_icon: ca(0xffffffu32, 0.06),
+        transparent: ca(0x000000u32, 0.0),
+        hover_row: ca(0xffffffu32, 0.05),
+        menu_highlight: ca(0x1a6fd8u32, 0.32),
+        selected_unfocused: ca(0xffffffu32, 0.07),
+        pressed: c(0x42444bu32),
+        neutral_tint: ca(0xffffffu32, 0.06),
+        border_sample_other: c(0x5a5c63u32),
+        switch_knob_colour: c(0xffffffu32),
+        kind_tile_system: c(0x3a3f47u32),
+        kind_tile_media: c(0x2350a8u32),
+        kind_tile_navigation: c(0x1f6f6bu32),
+        kind_tile_logic: c(0x7a3e2eu32),
+        kind_tile_other: c(0x4b3b7au32),
+        kind_tile_unavailable: c(0x3a3c42u32),
+        device_body: c(0x0b0c0eu32),
+        device_body_border: c(0x2e3036u32),
+        device_display: c(0x0f1724u32),
+        device_surface_border: ca(0xffffffu32, 0.06),
+        device_knob: c(0x1c1e23u32),
+        device_knob_ring: c(0x3a3c42u32),
+        device_touch_bar_border: ca(0xffffffu32, 0.10),
+        device_knob_dot: c(0xececeeu32),
+        device_key_empty_border: c(0x3a3f4cu32),
+        device_key_empty_icon: c(0x5a5f6bu32),
+        device_touch_bar_hover: ca(0xffffffu32, 0.10),
+        device_text_secondary: c(0xa0a3abu32),
+        device_text_tertiary: c(0x8b8e96u32),
+        device_accent_text: c(0x4da3ffu32),
+        device_touch_bar_bg: ca(0xffffffu32, 0.06),
+        accent_line_hover: ca(0x3b95ffu32, 0.50),
+        badge_on_image: ca(0x000000u32, 0.55),
+        accent_tint_drop: ca(0x1a6fd8u32, 0.28),
+        modal_dim: ca(0x000000u32, 0.25),
+        tile_on_accent: ca(0xffffffu32, 0.18),
+        bg_context_chip: c(0x34363cu32),
+        text_icon_cell: c(0xd0d2d8u32),
+        accent_tint_chip: ca(0x1a6fd8u32, 0.25),
+        picture_panel_empty: c(0x1a1f2au32),
+        success_fill: c(0x1e7a46u32),
+        accent_tint_start: ca(0x1a6fd8u32, 0.16),
+        shadow_device_body: ca(0x000000u32, 0.45),
+        shadow_input_glow: ca(0xffce73u32, 0.55),
+        shadow_drag: ca(0x000000u32, 0.50),
+        shadow_popover: ca(0x000000u32, 0.50),
+        shadow_sheet: ca(0x000000u32, 0.55),
+    }
+}
+
+pub fn light_palette() -> Palette {
+    Palette {
+        bg_canvas: c(0xf3f4f6u32),
+        bg_bar: c(0xfbfbfcu32),
+        bg_sidebar: c(0xeaecf0u32),
+        bg_panel: c(0xf6f7f9u32),
+        bg_card: c(0xffffffu32),
+        bg_control: c(0xffffffu32),
+        bg_field: c(0xffffffu32),
+        bg_segment_on: c(0xd3d7deu32),
+        bg_tile: c(0xe2e5eau32),
+        line_pane: c(0xdcdfe4u32),
+        line_section: c(0xe4e6eau32),
+        border_field: c(0xd2d5dbu32),
+        border_control: c(0xc6cad1u32),
+        border_overlay: c(0xbfc4ccu32),
+        border_device_card: c(0xd6dae0u32),
+        line_sidebar: c(0xe0e3e7u32),
+        text_primary: c(0x17191du32),
+        text_secondary: c(0x545963u32),
+        text_tertiary: c(0x62676fu32),
+        text_disabled: c(0x83888fu32),
+        text_on_accent: c(0xffffffu32),
+        text_on_segment: c(0x1b1e23u32),
+        text_on_tile: c(0x20242au32),
+        text_on_tint: c(0x0b4fa8u32),
+        accent: c(0x0b5fccu32),
+        accent_line: c(0x1f6fd8u32),
+        accent_text: c(0x0b5fccu32),
+        accent_text_hover: c(0x094fabu32),
+        accent_tint: ca(0x0b5fccu32, 0.10),
+        accent_tint_drag: ca(0x0b5fccu32, 0.12),
+        success: c(0x1b8a3cu32),
+        success_text: c(0x0b6e2eu32),
+        success_tint: ca(0x1b8a3cu32, 0.12),
+        destructive_text: c(0xb3261eu32),
+        destructive_tint: ca(0xb3261eu32, 0.10),
+        destructive_line: ca(0xb3261eu32, 0.35),
+        warning: c(0x8a5a00u32),
+        input_glow: c(0xffce73u32),
+        hover_control: c(0xf1f3f5u32),
+        hover_icon: ca(0x000000u32, 0.05),
+        transparent: ca(0x000000u32, 0.0),
+        hover_row: ca(0x000000u32, 0.045),
+        menu_highlight: ca(0x0b5fccu32, 0.16),
+        selected_unfocused: ca(0x000000u32, 0.06),
+        pressed: c(0xe5e8ecu32),
+        neutral_tint: ca(0x000000u32, 0.06),
+        border_sample_other: c(0x8a8f98u32),
+        switch_knob_colour: c(0xffffffu32),
+        kind_tile_system: c(0x3a3f47u32),
+        kind_tile_media: c(0x2350a8u32),
+        kind_tile_navigation: c(0x1f6f6bu32),
+        kind_tile_logic: c(0x7a3e2eu32),
+        kind_tile_other: c(0x4b3b7au32),
+        kind_tile_unavailable: c(0x3a3c42u32),
+        device_body: c(0x0b0c0eu32),
+        device_body_border: c(0x3c4048u32),
+        device_display: c(0x0f1724u32),
+        device_surface_border: ca(0xffffffu32, 0.06),
+        device_knob: c(0x1c1e23u32),
+        device_knob_ring: c(0x3a3c42u32),
+        device_touch_bar_border: ca(0xffffffu32, 0.10),
+        device_knob_dot: c(0xececeeu32),
+        device_key_empty_border: c(0x3a3f4cu32),
+        device_key_empty_icon: c(0x5a5f6bu32),
+        device_touch_bar_hover: ca(0xffffffu32, 0.10),
+        device_text_secondary: c(0xa0a3abu32),
+        device_text_tertiary: c(0x8b8e96u32),
+        device_accent_text: c(0x4da3ffu32),
+        device_touch_bar_bg: ca(0xffffffu32, 0.06),
+        accent_line_hover: ca(0x1f6fd8u32, 0.55),
+        badge_on_image: ca(0x000000u32, 0.60),
+        accent_tint_drop: ca(0x0b5fccu32, 0.18),
+        modal_dim: ca(0x000000u32, 0.20),
+        tile_on_accent: ca(0xffffffu32, 0.22),
+        bg_context_chip: c(0xe5e8ecu32),
+        text_icon_cell: c(0x33373eu32),
+        accent_tint_chip: ca(0x0b5fccu32, 0.14),
+        picture_panel_empty: c(0xe7eaefu32),
+        success_fill: c(0x157a3au32),
+        accent_tint_start: ca(0x0b5fccu32, 0.10),
+        shadow_device_body: ca(0x000000u32, 0.18),
+        shadow_input_glow: ca(0xffce73u32, 0.55),
+        shadow_drag: ca(0x000000u32, 0.18),
+        shadow_popover: ca(0x000000u32, 0.18),
+        shadow_sheet: ca(0x000000u32, 0.22),
+    }
+}
+
+pub fn palette_for(mode: ThemeMode) -> Palette {
+    match mode {
+        .Dark => dark_palette(),
+        .Light => light_palette(),
+    }
+}
+
+pub fn ui_theme_of(mode: ThemeMode) -> ui.tokens.Theme {
+    match mode {
+        .Dark => .Dark,
+        .Light => .Light,
+    }
+}
+
+/// Colour of an action kind tile from its group name (Rule 8).
+pub fn kind_tile_color(p: Palette, group: str) -> ui.Color {
+    if group == "System" {
+        p.kind_tile_system.to_ui()
+    } else if group == "Media" {
+        p.kind_tile_media.to_ui()
+    } else if group == "Navigation" {
+        p.kind_tile_navigation.to_ui()
+    } else if group == "Logic" {
+        p.kind_tile_logic.to_ui()
+    } else {
+        p.kind_tile_other.to_ui()
+    }
+}
+
+// --- Data colour samples (persisted in profiles; never alter) ----------------
+
+pub const FILL_COLOURS: [u32; 12] = [
+    0x20242bu32, 0x596273u32, 0xd7dee8u32, 0xb83f4cu32, 0xcc7135u32, 0xc4a53eu32,
+    0x3d875au32, 0x298886u32, 0x356ab6u32, 0x6454acu32, 0x9357a3u32, 0xb65c86u32,
+]
+
+pub const TITLE_COLOURS: [u32; 2] = [0xffffffu32, 0x000000u32]
+
+pub const KNOB_COLOURS: [u32; 9] = [
+    0xffffffu32, 0xff0000u32, 0xff8000u32, 0xffff00u32, 0x00ff00u32,
+    0x00ffffu32, 0x0000ffu32, 0xff00ffu32, 0x000000u32,
+]
+
+pub const PROFILE_COLOURS: [u32; 6] = [
+    0x3b82f6u32, 0x14b8a6u32, 0x22c55eu32, 0xf59e0bu32, 0xef4444u32, 0xa855f7u32,
+]
+
+pub const ICON_COLOURS: [u32; 6] = [
+    0xffffffu32, 0x111214u32, 0xf59e0bu32, 0x22c55eu32, 0xff6b6bu32, 0x60a5fau32,
+]
+
+pub const RECENT_ICONS_MAX: u64 = 21u64
+
+// --- Text sizes --------------------------------------------------------------
+
+pub const TEXT_BADGE: f32 = 10.0
+pub const TEXT_CAPTION: f32 = 11.0
+pub const TEXT_HELP: f32 = 11.5
+pub const TEXT_LABEL: f32 = 12.0
+pub const TEXT_CONTROL: f32 = 12.5
+pub const TEXT_BODY: f32 = 13.0
+pub const TEXT_DEVICE_STATE: f32 = 14.0
+pub const TEXT_HEADING: f32 = 15.0
+pub const TEXT_SHEET_TITLE: f32 = 17.0
+pub const TEXT_DISPLAY: f32 = 22.0
+pub const TEXT_SECTION: f32 = 11.0
+
+// --- Spacing steps -----------------------------------------------------------
+
+pub const SPACE_1: f32 = 1.0
+pub const SPACE_2: f32 = 2.0
+pub const SPACE_3: f32 = 3.0
+pub const SPACE_4: f32 = 4.0
+pub const SPACE_6: f32 = 6.0
+pub const SPACE_8: f32 = 8.0
+pub const SPACE_10: f32 = 10.0
+pub const SPACE_12: f32 = 12.0
+pub const SPACE_14: f32 = 14.0
+pub const SPACE_16: f32 = 16.0
+pub const SPACE_18: f32 = 18.0
+pub const SPACE_20: f32 = 20.0
+pub const SPACE_22: f32 = 22.0
+pub const SPACE_24: f32 = 24.0
+pub const SPACE_28: f32 = 28.0
+pub const SPACE_32: f32 = 32.0
+
+// --- Corner radii ------------------------------------------------------------
+
+pub const RADIUS_BADGE: f32 = 4.0
+pub const RADIUS_SEGMENT: f32 = 5.0
+pub const RADIUS_CONTROL: f32 = 6.0
+pub const RADIUS_TRACK: f32 = 7.0
+pub const RADIUS_CARD: f32 = 8.0
+pub const RADIUS_DEVICE_CARD: f32 = 9.0
+pub const RADIUS_GROUP: f32 = 10.0
+pub const RADIUS_POPOVER: f32 = 12.0
+pub const RADIUS_SHEET: f32 = 14.0
+pub const RADIUS_CHIP: f32 = 12.0
+pub const RADIUS_PICTURE: f32 = 16.0
+pub const RADIUS_PILL: f32 = 999.0
+
+// --- Control heights and pane sizes ------------------------------------------
+
+pub const HEIGHT_SEGMENT_INSPECTOR: f32 = 22.0
+pub const HEIGHT_PILL: f32 = 24.0
+pub const HEIGHT_CHIP: f32 = 24.0
+pub const HEIGHT_ADD_STEP: f32 = 24.0
+pub const HEIGHT_SEGMENT: f32 = 26.0
+pub const HEIGHT_CONTROL: f32 = 28.0
+pub const HEIGHT_MENU_ROW: f32 = 28.0
+pub const HEIGHT_ACTION_POPUP: f32 = 30.0
+pub const HEIGHT_SEARCH_FIELD: f32 = 30.0
+pub const HEIGHT_SHEET_CONTROL: f32 = 30.0
+pub const HEIGHT_LIBRARY_ROW: f32 = 34.0
+pub const HEIGHT_STEP_ROW: f32 = 34.0
+pub const HEIGHT_PALETTE_ROW: f32 = 36.0
+pub const HEIGHT_EMPTY_CARD: f32 = 40.0
+pub const HEIGHT_LONG_TEXT: f32 = 60.0
+pub const HEIGHT_KNOB_LIGHT_BUTTON: f32 = 72.0
+
+pub const WIDTH_ICON_BUTTON: f32 = 30.0
+pub const WIDTH_SQUARE_BUTTON: f32 = 28.0
+pub const WIDTH_FORM_LABEL: f32 = 72.0
+pub const WIDTH_FORM_LABEL_WIDE: f32 = 84.0
+pub const WIDTH_GESTURE_NAME: f32 = 84.0
+pub const WIDTH_TOOLBAR_SEARCH: f32 = 220.0
+pub const WIDTH_SAMPLE: f32 = 22.0
+pub const WIDTH_COLOUR_CIRCLE: f32 = 20.0
+pub const WIDTH_DOT: f32 = 6.0
+pub const WIDTH_KIND_TILE: f32 = 20.0
+pub const WIDTH_KIND_TILE_LIBRARY: f32 = 24.0
+pub const WIDTH_DEVICE_TILE: f32 = 32.0
+pub const WIDTH_DEVICE_HEADER_TILE: f32 = 48.0
+pub const WIDTH_BORDER: f32 = 1.0
+pub const WIDTH_OUTLINE: f32 = 2.0
+pub const WIDTH_HOVER_OUTLINE: f32 = 1.0
+pub const WIDTH_PALETTE: f32 = 680.0
+pub const HEIGHT_PALETTE: f32 = 460.0
+pub const WIDTH_SETTINGS: f32 = 640.0
+pub const WIDTH_FIRST_START_LEFT: f32 = 300.0
+pub const WIDTH_PROFILE_SHEET: f32 = 560.0
+pub const WIDTH_PICKER: f32 = 340.0
+pub const HEIGHT_PICKER: f32 = 360.0
+pub const ICON_CELL_HEIGHT: f32 = 36.0
+
+pub const TOOLBAR_HEIGHT: f32 = 52.0
+pub const STATUS_BAR_HEIGHT: f32 = 28.0
+pub const SIDEBAR_WIDTH: f32 = 240.0
+pub const SIDEBAR_MIN: f32 = 200.0
+pub const SIDEBAR_MAX: f32 = 320.0
+pub const INSPECTOR_WIDTH: f32 = 360.0
+pub const INSPECTOR_MIN: f32 = 320.0
+pub const INSPECTOR_MAX: f32 = 480.0
+pub const CANVAS_MIN: f32 = 480.0
+pub const WINDOW_WIDTH: f32 = 1440.0
+pub const WINDOW_HEIGHT: f32 = 900.0
+pub const WINDOW_MIN_WIDTH: f32 = 1080.0
+pub const WINDOW_MIN_HEIGHT: f32 = 700.0
+
+// --- Device drawing geometry (in display pixels, scaled by canvas) -----------
+
+pub const DEVICE_MARGIN: f32 = 24.0
+pub const DEVICE_SCALE_MIN: f32 = 0.5
+pub const DEVICE_SCALE_MAX: f32 = 1.0
+pub const DEVICE_BODY_MARGIN: f32 = 28.0
+pub const DEVICE_BODY_BOTTOM: f32 = 44.0
+pub const DEVICE_BODY_RADIUS: f32 = 33.0
+pub const DEVICE_DISPLAY_RADIUS: f32 = 12.0
+pub const DEVICE_KEY_RADIUS: f32 = 14.0
+pub const DEVICE_PANEL_RADIUS: f32 = 10.0
+pub const DEVICE_KNOB_DIAMETER: f32 = 90.0
+pub const DEVICE_KNOB_TOP: f32 = 22.0
+pub const DEVICE_KNOB_RING_WIDTH: f32 = 4.0
+pub const DEVICE_KNOB_DOT: f32 = 7.0
+pub const DEVICE_KNOB_LABEL_WIDTH: f32 = 80.0
+pub const DEVICE_TOUCH_BAR_HEIGHT: f32 = 22.0
+pub const DEVICE_TOUCH_BAR_RADIUS: f32 = 11.0
+pub const DEVICE_TOUCH_BAR_WIDTH: f32 = 160.0
+pub const DEVICE_PLAIN_SIZE: f32 = 96.0
+pub const DEVICE_PLAIN_GAP: f32 = 16.0
+pub const DEVICE_PLAIN_TOP: f32 = 22.0
+
+// --- Font helpers ------------------------------------------------------------
+
+pub fn font_body() -> ui.Font {
+    ui.Font { size_pt: TEXT_BODY, face: 0u8 }
+}
+
+pub fn font_device_state() -> ui.Font {
+    ui.Font { size_pt: TEXT_DEVICE_STATE, face: 1u8 }
+}
+
+pub fn font_label() -> ui.Font {
+    ui.Font { size_pt: TEXT_LABEL, face: 1u8 }
+}
+
+pub fn font_control() -> ui.Font {
+    ui.Font { size_pt: TEXT_CONTROL, face: 1u8 }
+}
+
+pub fn font_caption() -> ui.Font {
+    ui.Font { size_pt: TEXT_CAPTION, face: 0u8 }
+}
+
+pub fn font_help() -> ui.Font {
+    ui.Font { size_pt: TEXT_HELP, face: 0u8 }
+}
+
+pub fn font_badge() -> ui.Font {
+    ui.Font { size_pt: TEXT_BADGE, face: 2u8 }
+}
+
+pub fn font_section() -> ui.Font {
+    ui.Font { size_pt: TEXT_SECTION, face: 2u8 }
+}
+
+pub fn font_heading() -> ui.Font {
+    ui.Font { size_pt: TEXT_HEADING, face: 2u8 }
+}
+
+pub fn font_sheet_title() -> ui.Font {
+    ui.Font { size_pt: TEXT_SHEET_TITLE, face: 2u8 }
+}
+
+pub fn font_display() -> ui.Font {
+    ui.Font { size_pt: TEXT_DISPLAY, face: 2u8 }
+}
+
+// --- WCAG 2.1 contrast calculation -------------------------------------------
+
+priv fn srgb_channel_to_linear(v: f64) -> f64 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        std.f64.pow((v + 0.055) / 1.055, 2.4)
+    }
+}
+
+/// Composite a translucent sRGB foreground `fg` over an opaque sRGB background `bg`.
+pub fn composite_srgb(fg: TokenColor, bg: TokenColor) -> TokenColor {
+    let a = fg.alpha.to_f64()
+    if a >= 0.9999 { return fg }
+    if a <= 0.0001 { return bg }
+    let inv = 1.0 - a
+    let fr = ((fg.hex >> 16u32) & 0xffu32).to_f64()
+    let fg_g = ((fg.hex >> 8u32) & 0xffu32).to_f64()
+    let fb = (fg.hex & 0xffu32).to_f64()
+    let br = ((bg.hex >> 16u32) & 0xffu32).to_f64()
+    let bg_g = ((bg.hex >> 8u32) & 0xffu32).to_f64()
+    let bb = (bg.hex & 0xffu32).to_f64()
+    let r = std.f64.round(fr * a + br * inv).to_u32() & 0xffu32
+    let g = std.f64.round(fg_g * a + bg_g * inv).to_u32() & 0xffu32
+    let b = std.f64.round(fb * a + bb * inv).to_u32() & 0xffu32
+    TokenColor { hex: (r << 16u32) | (g << 8u32) | b, alpha: 1.0 }
+}
+
+/// Relative luminance per WCAG 2.1 (`0.0` black to `1.0` white).
+pub fn relative_luminance(hex: u32) -> f64 {
+    let r = srgb_channel_to_linear(((hex >> 16u32) & 0xffu32).to_f64() / 255.0)
+    let g = srgb_channel_to_linear(((hex >> 8u32) & 0xffu32).to_f64() / 255.0)
+    let b = srgb_channel_to_linear((hex & 0xffu32).to_f64() / 255.0)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// WCAG 2.1 contrast ratio (`1.0` to `21.0`).
+pub fn contrast_ratio(fg: TokenColor, bg: TokenColor) -> f64 {
+    let eff_fg = composite_srgb(fg, bg)
+    let l1 = relative_luminance(eff_fg.hex)
+    let l2 = relative_luminance(bg.hex)
+    let hi = if l1 > l2 { l1 } else { l2 }
+    let lo = if l1 < l2 { l1 } else { l2 }
+    (hi + 0.05) / (lo + 0.05)
+}

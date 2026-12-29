@@ -1,0 +1,75 @@
+/// First Start window: device status and starter/ready profile selection (`docs/DESIGN.md` Section 18).
+namespace oc.app
+
+pub fn draw_first_start(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let dim_st = v.style(ui.Style {
+        bg: .Some(p.bg_canvas.to_ui()),
+        overlay: true,
+        blocks_input: true,
+    })
+    let left_st = v.style(ui.Style {
+        bg: .Some(p.bg_sidebar.to_ui()),
+        pad: ui.Insets.all(SPACE_28),
+    })
+    let right_st = v.style(ui.Style {
+        bg: .Some(p.bg_card.to_ui()),
+        pad: ui.Insets.all(SPACE_28),
+    })
+    let disp_st = v.style(ui.Style { color: .Some(p.text_primary.to_ui()), font: font_display() })
+    let sub_st = v.style(ui.Style { color: .Some(p.text_secondary.to_ui()), font: font_device_state() })
+    let name_st = v.style(ui.Style { color: .Some(p.text_primary.to_ui()), font: font_label() })
+    let cap_st = v.style(ui.Style { color: .Some(p.text_tertiary.to_ui()), font: font_help() })
+
+    v.row("first_start", ui.Box { w: .Fill, h: .Fill, style: dim_st }) { mut v =>
+        // Left column: device status
+        v.col("fs_left", ui.Box { w: .Fixed { pt: WIDTH_FIRST_START_LEFT }, h: .Fill, gap: SPACE_16, align: .Center, justify: .Center, style: left_st }) { mut v =>
+            let dev_st = v.style(ui.Style {
+                bg: .Some(p.device_body.to_ui()),
+                border: .Some(p.device_body_border.to_ui()),
+                border_w: WIDTH_BORDER,
+                radius: RADIUS_PICTURE,
+                pad: ui.Insets.all(SPACE_20),
+            })
+            v.col("pic", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: dev_st }) { mut v =>
+                v.text("g", "⊞", disp_st)
+            }
+            let dev_name = match s.layout {
+                .Some(l) => l.name.clone(),
+                .None => "OpenCraft",
+            }
+            v.text("title", dev_name, disp_st)
+            v.text("state", if s.connected { "Device connected" } else { "Connect your device" }, sub_st)
+        }
+        oc_divider_v(mut v, p, "fs_div")
+        // Right column: starter and ready profile choices
+        v.col("fs_right", ui.Box { w: .Fill, h: .Fill, gap: SPACE_16, style: right_st }) { mut v =>
+            v.text("heading", "Choose a starting profile", disp_st)
+            v.text("lead", "Pick a starter layout or a ready-made profile. You can change every key later.", cap_st)
+            v.scroll("starter_list", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8 }) { mut v =>
+                if s.starters.is_empty() {
+                    oc_empty_state(mut v, p, "no_st", "Start with an empty profile.")
+                } else {
+                    for i in 0u64..s.starters.len() {
+                        let st_opt = s.starters[i]
+                        let is_sel = i == s.first_start_selected
+                        let card_st = oc_card_style(mut v, p, is_sel)
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, style: card_st }) { mut v =>
+                            v.on_click(.SelectStarter { index: i })
+                            v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                                v.text("n", st_opt.name, name_st)
+                                v.text("s", st_opt.summary, cap_st)
+                            }
+                            if st_opt.is_ready {
+                                oc_badge(mut v, p, "rdy", "Ready")
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, justify: .End }) { mut v =>
+                oc_button(mut v, p, "skip", "Start empty", .Standard, true, .SkipFirstStart)
+                oc_button(mut v, p, "apply", "Use selected profile", .Primary, !s.starters.is_empty(), .ApplyStarter)
+            }
+        }
+    }
+}

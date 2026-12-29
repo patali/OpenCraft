@@ -39,3 +39,48 @@ test "macos system host safe read-only queries and shell exit codes" {
         }
     }
 }
+
+priv fn read_lock_pid(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? }
+}
+
+test "process lock acquires exclusively and releases cleanly" {
+    provide { Native, std.sys.Host } {
+        let dir = "/tmp/oc_blood_lock_test_${current_pid()}"
+        let path = "${dir}/opencraft.lock"
+        std.sys.Fs.make_dir_all(dir)?
+        let first = acquire_process_lock(path)
+        match move first {
+            .Acquired { lock } => {
+                // Second open in the same process sees EWOULDBLOCK.
+                let second = acquire_process_lock(path)
+                match move second {
+                    .Held => {},
+                    .Acquired { lock: l_bad } => {
+                        l_bad.release()
+                        assert false
+                    },
+                    .Failed { code: _ } => assert false,
+                }
+                // PID was written to the lock file.
+                let txt = read_lock_pid(path)
+                // Release before asserting so the linear lock is consumed on all paths.
+                lock.release()
+                match move txt {
+                    .Some(s) => assert s.trim() == "${current_pid()}",
+                    .None => assert false,
+                }
+            },
+            .Held => assert false,
+            .Failed { code: _ } => assert false,
+        }
+        let third = acquire_process_lock(path)
+        match move third {
+            .Acquired { lock: l2 } => l2.release(),
+            .Held => assert false,
+            .Failed { code: _ } => assert false,
+        }
+        std.sys.Fs.remove(path)?
+        let _dark = system_is_dark()
+    }
+}

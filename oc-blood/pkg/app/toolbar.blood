@@ -1,0 +1,153 @@
+/// Top toolbar and bottom status bar (`docs/DESIGN.md` Sections 4, 5, 6).
+namespace oc.app
+
+priv fn cause_badge_text(s: ViewState) -> Option<str> {
+    match s.cause {
+        .Linked { bundle_id } => .Some("Linked: ${bundle_id}"),
+        .Default => .Some("Default"),
+        .Selected => .None,
+    }
+}
+
+/// Top toolbar with pane toggles, active profile/page breadcrumb, undo/redo, search, settings, and live pill.
+pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.bg_bar.to_ui()),
+        pad: ui.Insets.xy(SPACE_12, SPACE_8),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(p.text_primary.to_ui()),
+        font: font_body(),
+    })
+    let sep_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary.to_ui()),
+        font: font_caption(),
+    })
+    let search_st = v.style(ui.Style {
+        bg: .Some(p.bg_field.to_ui()),
+        hover_bg: .Some(p.hover_control.to_ui()),
+        border: .Some(p.border_field.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_TRACK,
+        color: .Some(p.text_tertiary.to_ui()),
+        font: font_control(),
+        pad: ui.Insets.xy(SPACE_10, SPACE_4),
+    })
+    let hint_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary.to_ui()),
+        font: font_caption(),
+    })
+
+    v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: TOOLBAR_HEIGHT }, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: bar_st }) { mut v =>
+        // Left: sidebar toggle + profile/page/folder breadcrumbs
+        v.row("tb_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            oc_icon_button(mut v, p, "toggle_sb", "◧", s.shell.panes.sidebar_visible, true, .ToggleSidebar)
+            v.text("prof", s.active_profile_name(), title_st)
+            if cause_badge_text(s) is .Some(ct) {
+                oc_badge(mut v, p, "cause", ct)
+            }
+            v.text("sep1", "/", sep_st)
+            v.text("pg", s.active_page_name(), title_st)
+            if s.location.last_folder() is .Some(fid) {
+                v.text("sep2", "/", sep_st)
+                let fname = for fe in s.folders {
+                    if fe.id == fid { break fe.name.clone() }
+                } else {
+                    "Folder"
+                }
+                v.text("fld", fname, title_st)
+                oc_button(mut v, p, "back_folder", "Up", .Ghost, true, .CloseFolder)
+            }
+        }
+
+        // Center: command palette trigger
+        v.row("tb_search", ui.Box { w: .Fixed { pt: WIDTH_TOOLBAR_SEARCH }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween, style: search_st }) { mut v =>
+            v.on_click(.OpenPalette)
+            v.text("ph", "Search commands…", search_st)
+            v.text("hk", "⌘K", hint_st)
+        }
+
+        // Right: undo/redo, connection pill, settings, inspector toggle
+        v.row("tb_right", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+            oc_icon_button(mut v, p, "undo", "↶", false, s.undo_label is .Some(_), .Undo)
+            oc_icon_button(mut v, p, "redo", "↷", false, s.redo_label is .Some(_), .Redo)
+            let pill_label = if s.connected { "Connected" } else { "Not connected" }
+            oc_pill(mut v, p, "conn", pill_label, s.connected)
+            oc_icon_button(mut v, p, "settings", "⚙", s.modal == .Settings, true, .OpenSettings { pane: s.shell.settings_pane })
+            oc_icon_button(mut v, p, "toggle_ins", "◨", s.shell.panes.inspector_visible, true, .ToggleInspector)
+        }
+    }
+    oc_divider_h(mut v, p, "toolbar_line")
+}
+
+/// Dismissible problem banner rows shown above the status bar.
+pub fn draw_problems(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    if s.problems.is_empty() && s.status_notice is .None { return }
+    let prob_st = v.style(ui.Style {
+        bg: .Some(p.destructive_tint.to_ui()),
+        border: .Some(p.destructive_line.to_ui()),
+        border_w: WIDTH_BORDER,
+        color: .Some(p.destructive_text.to_ui()),
+        font: font_help(),
+        pad: ui.Insets.xy(SPACE_12, SPACE_6),
+    })
+    let notice_st = v.style(ui.Style {
+        bg: .Some(p.accent_tint.to_ui()),
+        border: .Some(p.accent_line.to_ui()),
+        border_w: WIDTH_BORDER,
+        color: .Some(p.text_primary.to_ui()),
+        font: font_help(),
+        pad: ui.Insets.xy(SPACE_12, SPACE_6),
+    })
+    v.col("messages", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if s.status_notice is .Some(note) {
+            v.row("notice", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, style: notice_st }) { mut v =>
+                v.text("t", note, notice_st)
+                oc_button(mut v, p, "dismiss_n", "Dismiss", .Ghost, true, .ClearNotice)
+            }
+        }
+        for i in 0u64..s.problems.len() {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, style: prob_st }) { mut v =>
+                v.text("t", s.problems[i], prob_st)
+                oc_button(mut v, p, "dismiss", "Dismiss", .Ghost, true, .DismissProblem { index: i })
+            }
+        }
+    }
+}
+
+/// Bottom status bar showing device firmware, last input repeat summary, and active undo hint.
+pub fn draw_status_bar(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    oc_divider_h(mut v, p, "status_line")
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.bg_bar.to_ui()),
+        pad: ui.Insets.xy(SPACE_12, SPACE_4),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary.to_ui()),
+        font: font_help(),
+    })
+    let acc_st = v.style(ui.Style {
+        color: .Some(p.accent_text.to_ui()),
+        font: font_help(),
+    })
+    v.row("status_bar", ui.Box { w: .Fill, h: .Fixed { pt: STATUS_BAR_HEIGHT }, gap: SPACE_12, align: .Center, justify: .SpaceBetween, style: bar_st }) { mut v =>
+        v.row("sb_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            match s.last_input {
+                .Some(li) => {
+                    let rep = if li.count > 1u32 { " ×${li.count}" } else { "" }
+                    v.text("li", "Last input: ${li.control.label()} ${li.gesture_name}${rep}", acc_st)
+                },
+                .None => v.text("li", "Ready", txt_st),
+            }
+        }
+        v.row("sb_right", ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
+            if s.undo_label is .Some(ul) {
+                v.text("ul", "Undo: ${ul}", txt_st)
+            }
+            match s.firmware {
+                .Some(fw) => v.text("fw", "Firmware ${fw}", txt_st),
+                .None => v.text("fw", if s.connected { "Connected" } else { "No device" }, txt_st),
+            }
+        }
+    }
+}

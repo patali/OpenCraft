@@ -1,0 +1,249 @@
+/// Shared themed controls for `oc.app` matching `docs/DESIGN.md` Sections 2 and 3.
+/// Every visual attribute comes from `theme.blood`.
+namespace oc.app
+
+@derive(Copy, Eq)
+pub enum ButtonTone {
+    Standard,
+    Primary,
+    Ghost,
+    Destructive,
+}
+
+/// Secondary / primary / ghost / destructive button using design tokens.
+pub fn oc_button(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    label: str,
+    tone: ButtonTone,
+    enabled: bool,
+    move msg: Msg,
+) {
+    let (bg, hbg, pbg, fg, bw, bc): (ui.Color, ui.Color, ui.Color, ui.Color, f32, ui.Color) = match tone {
+        .Primary => (
+            p.accent.to_ui(),
+            ui.Color.over_srgb(p.accent.to_ui(), p.text_on_accent.to_ui(), 0.12),
+            ui.Color.over_srgb(p.accent.to_ui(), p.text_on_accent.to_ui(), 0.22),
+            p.text_on_accent.to_ui(),
+            0.0,
+            p.transparent.to_ui(),
+        ),
+        .Ghost => (
+            p.transparent.to_ui(),
+            p.hover_icon.to_ui(),
+            p.pressed.to_ui(),
+            p.text_secondary.to_ui(),
+            0.0,
+            p.transparent.to_ui(),
+        ),
+        .Destructive => (
+            p.destructive_tint.to_ui(),
+            p.destructive_tint.to_ui(),
+            p.destructive_tint.to_ui(),
+            p.destructive_text.to_ui(),
+            WIDTH_BORDER,
+            p.destructive_line.to_ui(),
+        ),
+        .Standard => (
+            p.bg_control.to_ui(),
+            p.hover_control.to_ui(),
+            p.pressed.to_ui(),
+            p.text_primary.to_ui(),
+            WIDTH_BORDER,
+            p.border_control.to_ui(),
+        ),
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(if enabled { bg } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if enabled { hbg } else { p.transparent.to_ui() }),
+        pressed_bg: .Some(if enabled { pbg } else { p.transparent.to_ui() }),
+        border: .Some(if enabled { bc } else { p.line_section.to_ui() }),
+        border_w: bw,
+        radius: RADIUS_CONTROL,
+        color: .Some(if enabled { fg } else { p.text_disabled.to_ui() }),
+        font: font_label(),
+        pad: ui.Insets.xy(SPACE_10, SPACE_4),
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.text("lbl", label, st)
+    }
+}
+
+/// Compact square icon/glyph button used in toolbar and section headers.
+pub fn oc_icon_button(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    glyph: str,
+    active: bool,
+    enabled: bool,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if enabled { p.hover_icon.to_ui() } else { p.transparent.to_ui() }),
+        pressed_bg: .Some(if enabled { p.pressed.to_ui() } else { p.transparent.to_ui() }),
+        radius: RADIUS_CONTROL,
+        color: .Some(if !enabled { p.text_disabled.to_ui() } else if active { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() }),
+        font: font_control(),
+        pad: ui.Insets.zero(),
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: WIDTH_ICON_BUTTON }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.text("g", glyph, st)
+    }
+}
+
+/// Status pill (for connection state, profile cause, or first-page marker).
+pub fn oc_pill(mut v: ui.View<Msg>, p: Palette, key: str, text: str, connected: bool) {
+    let dot_st = v.style(ui.Style {
+        bg: .Some(if connected { p.success.to_ui() } else { p.text_tertiary.to_ui() }),
+        radius: RADIUS_PILL,
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(if connected { p.success_tint.to_ui() } else { p.neutral_tint.to_ui() }),
+        radius: RADIUS_PILL,
+        pad: ui.Insets.xy(SPACE_8, SPACE_2),
+        color: .Some(if connected { p.success_text.to_ui() } else { p.text_secondary.to_ui() }),
+        font: font_help(),
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_PILL }, gap: SPACE_6, align: .Center, style: pill_st }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed { pt: WIDTH_DOT }, h: .Fixed { pt: WIDTH_DOT }, style: dot_st })
+        v.text("t", text, pill_st)
+    }
+}
+
+/// Small tag badge (for "FIRST", "DEFAULT", counts).
+pub fn oc_badge(mut v: ui.View<Msg>, p: Palette, key: str, text: str) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.bg_context_chip.to_ui()),
+        radius: RADIUS_BADGE,
+        pad: ui.Insets.xy(SPACE_6, SPACE_1),
+        color: .Some(p.text_secondary.to_ui()),
+        font: font_badge(),
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
+        v.text("t", text, st)
+    }
+}
+
+/// Section header with optional trailing "+" button.
+pub fn oc_section_header(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    title: str,
+    move add_msg: Option<Msg>,
+) {
+    let lbl_st = v.style(ui.Style {
+        color: .Some(p.text_tertiary.to_ui()),
+        font: font_section(),
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(SPACE_8, SPACE_4) }) { mut v =>
+        v.text("title", title, lbl_st)
+        match move add_msg {
+            .Some(m) => oc_icon_button(mut v, p, "add", "+", false, true, move m),
+            .None => {},
+        }
+    }
+}
+
+/// Thin horizontal hairline divider.
+pub fn oc_divider_h(mut v: ui.View<Msg>, p: Palette, key: str) {
+    let st = v.style(ui.Style { bg: .Some(p.line_section.to_ui()) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: WIDTH_BORDER }, style: st })
+}
+
+/// Thin vertical pane divider.
+pub fn oc_divider_v(mut v: ui.View<Msg>, p: Palette, key: str) {
+    let st = v.style(ui.Style { bg: .Some(p.line_pane.to_ui()) })
+    v.rect(key, ui.Box { w: .Fixed { pt: WIDTH_BORDER }, h: .Fill, style: st })
+}
+
+/// Toggle switch row using OpenCraft's palette.
+pub fn oc_switch_row(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    mode: ThemeMode,
+    key: str,
+    label: str,
+    checked: bool,
+    move msg: Msg,
+) {
+    let lbl_st = v.style(ui.Style {
+        color: .Some(p.text_primary.to_ui()),
+        font: font_label(),
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("lbl", label, lbl_st)
+        ui.kit.switch(mut v, "sw", label, checked, move msg, ui_theme_of(mode))
+    }
+}
+
+/// Styled single-line text input field.
+pub fn oc_field(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    label: str,
+    value: str,
+    send: |move str| -> Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.bg_field.to_ui()),
+        border: .Some(p.border_field.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_CONTROL,
+        color: .Some(p.text_primary.to_ui()),
+        font: font_body(),
+        pad: ui.Insets.xy(SPACE_8, SPACE_4),
+    })
+    v.field(key, label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, style: st }, send)
+}
+
+/// Segmented tab button pair item.
+pub fn oc_segment_btn(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    label: str,
+    selected: bool,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.hover_row.to_ui() }),
+        radius: RADIUS_SEGMENT,
+        color: .Some(if selected { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() }),
+        font: font_label(),
+        pad: ui.Insets.xy(SPACE_10, SPACE_2),
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_SEGMENT_INSPECTOR }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("lbl", label, st)
+    }
+}
+
+/// Card container style helper.
+pub fn oc_card_style(mut v: ui.View<Msg>, p: Palette, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if selected { p.accent_tint.to_ui() } else { p.bg_card.to_ui() }),
+        border: .Some(if selected { p.accent_line.to_ui() } else { p.border_field.to_ui() }),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_CARD,
+        pad: ui.Insets.all(SPACE_10),
+    })
+}
+
+/// Quiet empty-state message.
+pub fn oc_empty_state(mut v: ui.View<Msg>, p: Palette, key: str, message: str) {
+    let st = v.style(ui.Style {
+        color: .Some(p.text_tertiary.to_ui()),
+        font: font_help(),
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.all(SPACE_16) }) { mut v =>
+        v.text("msg", message, st)
+    }
+}

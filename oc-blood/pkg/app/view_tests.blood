@@ -1,0 +1,139 @@
+/// Headless `pkg/ui` tests verifying Dark/Light rendering, interactive flows, and theme discipline.
+namespace oc.app
+
+priv fn make_sample_state() -> ViewState {
+    let s = ViewState.new()
+    let desc = oc.core.descriptors()[0u64]
+    let layout = oc.engine.DeviceLayout.from_descriptor(desc)
+    s.apply_event(.Layout(layout), 100u64)
+    s.apply_event(.Connected, 100u64)
+    s.apply_event(.Firmware(.Some("1.2.3")), 100u64)
+    s.apply_event(
+        .Profiles {
+            profiles: [
+                oc.engine.ProfileEntry.empty("default", "Everyday"),
+                oc.engine.ProfileEntry.empty("work", "Work"),
+            ],
+            active: "default",
+            default: "default",
+            cause: .Default,
+        },
+        100u64,
+    )
+    s.apply_event(
+        .Pages {
+            names: ["Home", "Media"],
+            ids: [1u64, 2u64],
+            location: oc.engine.Location.start(),
+            first: 0u64,
+            folders: [oc.engine.FolderEntry { id: 10u64, name: "Meetings" }],
+        },
+        100u64,
+    )
+    s.apply_event(
+        .Kinds([
+            oc.engine.KindDescription.empty("open_app", "Open application", "System"),
+            oc.engine.KindDescription.empty("volume_up", "Volume up", "Media"),
+        ]),
+        100u64,
+    )
+    s.apply_event(
+        .DeviceSettings(oc.engine.DeviceSettings.defaults(desc.settings)),
+        100u64,
+    )
+    s.icon_names = ["globe", "mail", "play", "volume-2"]
+    s.installed_apps = [InstalledApp { name: "Safari", bundle_id: "com.apple.Safari", path: "/Applications/Safari.app" }]
+    s
+}
+
+test "main window renders cleanly in both dark and light appearances" {
+    let s = make_sample_state()
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+
+    s.theme_mode = .Dark
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10u64
+
+    s.theme_mode = .Light
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10u64
+}
+
+test "interactive flows update state and queue expected engine commands" {
+    let s = make_sample_state()
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    // Switch right panel to Library and assign an action.
+    let tab_lib = ui.key("root").child("shell").child("workspace").child("right_panel").child("tabs_wrap").child("tabs").child("tab_lib")
+    scene.input_with(mut s, .Activate { id: tab_lib }, draw, update)
+    assert s.shell.panes.right_panel_tab == .Library
+
+    // Open command palette via Cmd+K and close with Escape.
+    scene.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, draw, update)
+    assert s.modal == .Palette
+    assert build_palette_items(s).len() > 5u64
+    scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, update)
+    assert s.modal == .None
+
+    // Open Settings via Cmd+, and toggle appearance + control socket.
+    scene.input_with(mut s, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } }, draw, update)
+    assert s.modal == .Settings
+    let cmds = ui.Cmds.new<Msg>()
+    cmds = update(mut s, .SetShellAppearance { appearance: .Light }, move cmds)
+    assert s.theme_mode == .Light
+    cmds = update(mut s, .ToggleAllowControl, move cmds)
+    assert s.shell.allow_control
+    assert s.control_toggle_dirty
+    cmds = update(mut s, .CloseModal, move cmds)
+    assert s.modal == .None
+
+    // Select device scope and change brightness; verify engine command queued.
+    let dev_card = ui.key("root").child("shell").child("workspace").child("sidebar").child("device_card")
+    scene.input_with(mut s, .Activate { id: dev_card }, draw, update)
+    assert s.scope == .Device
+    let _cmds2 = update(mut s, .SetBrightness { value: 50u8 }, move cmds)
+    assert s.pending_commands.len() >= 1u64
+
+    // First Start modal renders cleanly and queues starter import.
+    s.starters = [
+        StarterOption {
+            id: "empty",
+            name: "Empty",
+            summary: "Blank layout",
+            toml_text: "",
+            is_ready: false,
+        },
+    ]
+    s.modal = .FirstStart
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10u64
+}
+
+test "no literal ui.Color constructors exist outside theme.blood" {
+    provide { std.sys.Host } {
+        let files = [
+            "pkg/app/msg.blood",
+            "pkg/app/controls.blood",
+            "pkg/app/toolbar.blood",
+            "pkg/app/sidebar.blood",
+            "pkg/app/canvas.blood",
+            "pkg/app/library.blood",
+            "pkg/app/inspector.blood",
+            "pkg/app/pickers.blood",
+            "pkg/app/palette.blood",
+            "pkg/app/settings_window.blood",
+            "pkg/app/first_start.blood",
+            "pkg/app/view.blood",
+        ]
+        for path in files {
+            let text = std.sys.Fs.read_text(path)?
+            assert !text.contains("ui.Color.from_rgb(")
+            assert !text.contains("ui.Color.srgb(")
+        }
+    }
+}

@@ -1,0 +1,200 @@
+namespace oc.app
+
+priv fn assert_palette_wcag(p: Palette, label: str) {
+    let _ = label
+    // text_primary >= 7:1 on main surfaces
+    assert contrast_ratio(p.text_primary, p.bg_canvas) >= 7.0
+    assert contrast_ratio(p.text_primary, p.bg_bar) >= 7.0
+    assert contrast_ratio(p.text_primary, p.bg_sidebar) >= 7.0
+    assert contrast_ratio(p.text_primary, p.bg_panel) >= 7.0
+    assert contrast_ratio(p.text_primary, p.bg_card) >= 7.0
+    assert contrast_ratio(p.text_primary, p.bg_field) >= 7.0
+    assert contrast_ratio(p.text_primary, p.bg_control) >= 7.0
+
+    // text_secondary >= 4.5:1 on main surfaces
+    assert contrast_ratio(p.text_secondary, p.bg_canvas) >= 4.5
+    assert contrast_ratio(p.text_secondary, p.bg_bar) >= 4.5
+    assert contrast_ratio(p.text_secondary, p.bg_sidebar) >= 4.5
+    assert contrast_ratio(p.text_secondary, p.bg_panel) >= 4.5
+    assert contrast_ratio(p.text_secondary, p.bg_card) >= 4.5
+    assert contrast_ratio(p.text_secondary, p.bg_field) >= 4.5
+    assert contrast_ratio(p.text_secondary, p.bg_control) >= 4.5
+
+    // text_tertiary >= 4.5:1 on core surfaces
+    assert contrast_ratio(p.text_tertiary, p.bg_canvas) >= 4.5
+    assert contrast_ratio(p.text_tertiary, p.bg_bar) >= 4.5
+    assert contrast_ratio(p.text_tertiary, p.bg_sidebar) >= 4.5
+    assert contrast_ratio(p.text_tertiary, p.bg_panel) >= 4.5
+    assert contrast_ratio(p.text_tertiary, p.bg_card) >= 4.5
+
+    // text_disabled >= 3:1 on canvas
+    assert contrast_ratio(p.text_disabled, p.bg_canvas) >= 3.0
+
+    // accent_line >= 3:1 on main surfaces
+    assert contrast_ratio(p.accent_line, p.bg_canvas) >= 3.0
+    assert contrast_ratio(p.accent_line, p.bg_bar) >= 3.0
+    assert contrast_ratio(p.accent_line, p.bg_sidebar) >= 3.0
+    assert contrast_ratio(p.accent_line, p.bg_panel) >= 3.0
+    assert contrast_ratio(p.accent_line, p.bg_card) >= 3.0
+    assert contrast_ratio(p.accent_line, p.bg_field) >= 3.0
+    assert contrast_ratio(p.accent_line, p.bg_control) >= 3.0
+
+    // accent vs canvas >= 3:1
+    assert contrast_ratio(p.accent, p.bg_canvas) >= 3.0
+
+    // text_on_accent >= 4.5:1 on accent and success_fill
+    assert contrast_ratio(p.text_on_accent, p.accent) >= 4.5
+    assert contrast_ratio(p.text_on_accent, p.success_fill) >= 4.5
+
+    // status and links >= 4.5:1
+    assert contrast_ratio(p.accent_text, p.bg_canvas) >= 4.5
+    assert contrast_ratio(p.success_text, p.bg_canvas) >= 4.5
+    assert contrast_ratio(p.success_text, p.bg_bar) >= 4.5
+    assert contrast_ratio(p.success_text, p.bg_panel) >= 4.5
+    assert contrast_ratio(p.success_text, p.bg_card) >= 4.5
+    assert contrast_ratio(p.destructive_text, p.bg_canvas) >= 4.5
+    assert contrast_ratio(p.destructive_text, p.bg_bar) >= 4.5
+    assert contrast_ratio(p.destructive_text, p.bg_panel) >= 4.5
+    assert contrast_ratio(p.destructive_text, p.bg_card) >= 4.5
+    assert contrast_ratio(p.warning, p.bg_canvas) >= 4.5
+    assert contrast_ratio(p.warning, p.bg_bar) >= 4.5
+    assert contrast_ratio(p.warning, p.bg_panel) >= 4.5
+    assert contrast_ratio(p.warning, p.bg_card) >= 4.5
+
+    // segments, tiles, chips
+    assert contrast_ratio(p.text_on_segment, p.bg_segment_on) >= 4.5
+    assert contrast_ratio(p.text_on_tile, p.bg_tile) >= 4.5
+    assert contrast_ratio(p.text_on_tint, composite_srgb(p.accent_tint_chip, p.bg_card)) >= 4.5
+    assert contrast_ratio(p.text_on_tint, composite_srgb(p.accent_tint_chip, p.bg_panel)) >= 4.5
+
+    // switch knob and borders
+    assert contrast_ratio(p.switch_knob_colour, p.bg_segment_on) >= 1.3
+    assert contrast_ratio(p.border_control, p.bg_card) >= 1.4
+    assert contrast_ratio(p.border_overlay, p.bg_card) >= 1.4
+    assert contrast_ratio(p.border_field, p.bg_field) >= 1.25
+
+    // interactive states
+    assert contrast_ratio(composite_srgb(p.hover_row, p.bg_sidebar), p.bg_sidebar) >= 1.08
+    assert contrast_ratio(composite_srgb(p.selected_unfocused, p.bg_sidebar), p.bg_sidebar) >= 1.08
+    assert contrast_ratio(composite_srgb(p.menu_highlight, p.bg_card), p.bg_card) >= 1.2
+
+    // device drawing stays dark and legible in both appearances
+    assert contrast_ratio(p.device_text_secondary, p.device_display) >= 4.5
+    assert contrast_ratio(p.device_text_secondary, composite_srgb(p.device_touch_bar_bg, p.device_display)) >= 4.5
+    assert contrast_ratio(p.device_text_secondary, p.device_body) >= 4.5
+    assert contrast_ratio(p.device_text_tertiary, p.device_body) >= 4.5
+    assert contrast_ratio(p.device_accent_text, p.device_body) >= 4.5
+}
+
+test "both dark and light palettes satisfy WCAG 2.1 contrast rules" {
+    assert_palette_wcag(dark_palette(), "dark")
+    assert_palette_wcag(light_palette(), "light")
+}
+
+test "shell settings round-trip, lenient parsing, and recent icons" {
+    let s = ShellSettings.defaults()
+    assert s.show_dock_icon
+    assert s.show_window_at_start
+    assert !s.allow_control
+    assert s.appearance == .System
+    assert s.settings_pane == .General
+
+    let _c1 = s.add_recent_icon("globe")
+    let _c2 = s.add_recent_icon("mail")
+    assert !s.add_recent_icon("mail")
+    assert s.add_recent_icon("globe")
+    assert s.recent_icons.len() == 2u64
+    assert s.recent_icons[0u64] == "globe"
+    assert s.recent_icons[1u64] == "mail"
+
+    for i in 0u64..30u64 {
+        let _changed = s.add_recent_icon("icon-${i}")
+    }
+    assert s.recent_icons.len() == RECENT_ICONS_MAX
+    assert s.recent_icons[0u64] == "icon-29"
+
+    s.appearance = .Light
+    s.settings_pane = .About
+    s.allow_control = true
+    s.panes.sidebar_width = 280.0
+    s.panes.right_panel_tab = .Library
+
+    let encoded = format_shell_settings(s)
+    let (loaded, prob) = parse_shell_settings(encoded, "shell.toml")
+    assert prob is .None
+    assert loaded.allow_control
+    assert loaded.appearance == .Light
+    assert loaded.settings_pane == .About
+    assert loaded.panes.sidebar_width == 280.0
+    assert loaded.panes.right_panel_tab == .Library
+    assert loaded.recent_icons.len() == RECENT_ICONS_MAX
+
+    // Unknown keys ignored; out-of-range widths and unknown enums fall back to defaults.
+    let messy = "future_key = 42\nappearance = \"sepia\"\nsettings_pane = \"plugins\"\nsidebar_width = 999\ninspector_width = 400\nshow_dock_icon = false\n"
+    let (ml, mprob) = parse_shell_settings(messy, "shell.toml")
+    assert mprob is .None
+    assert !ml.show_dock_icon
+    assert ml.appearance == .System
+    assert ml.settings_pane == .General
+    assert ml.panes.sidebar_width == SIDEBAR_WIDTH
+    assert ml.panes.inspector_width == 400.0
+
+    // Broken TOML returns defaults with a user-facing problem string.
+    let (_, bad_prob) = parse_shell_settings("= broken", "shell.toml")
+    assert bad_prob is .Some(_)
+
+    // Config dir helper.
+    assert shell_config_dir("/a/OpenCraft/profiles") == "/a/OpenCraft"
+    assert shell_config_dir("profiles") == "."
+}
+
+test "view state handles layout, connection, problems, and input highlights" {
+    let vs = ViewState.new()
+    assert !vs.connected
+    assert vs.selected_control is .None
+
+    let key0 = oc.core.ControlId.new(.Key, 0u8)
+    let knob0 = oc.core.ControlId.new(.Knob, 0u8)
+    let layout = oc.engine.DeviceLayout {
+        name: "Test Deck",
+        display_width: 800u16,
+        display_height: 480u16,
+        surfaces: [],
+        controls: [
+            oc.engine.ControlLayout { id: key0, row: 0u8, column: 0u8, surface: .None, feedback_surface: .None },
+            oc.engine.ControlLayout { id: knob0, row: 1u8, column: 0u8, surface: .None, feedback_surface: .None },
+        ],
+        settings: oc.core.SettingsSupport { lowest_brightness: 0u8, knob_lights: 0u8, haptic: false },
+    }
+    vs.apply_event(.Layout(layout), 100u64)
+    assert vs.selected_control == .Some(key0)
+
+    vs.apply_event(.Connected, 110u64)
+    vs.apply_event(.Firmware(.Some("1.0")), 110u64)
+    assert vs.connected
+    assert vs.firmware == .Some("1.0")
+
+    vs.apply_event(.Problem("oops"), 120u64)
+    vs.apply_event(.Problem("oops"), 121u64)
+    assert vs.problems.len() == 1u64
+    vs.dismiss_problem(0u64)
+    assert vs.problems.is_empty()
+
+    vs.apply_event(.Input(oc.core.InputEvent { control: key0, gesture: .Press }), 1_000_000u64)
+    assert vs.is_pressed(key0)
+    assert vs.is_highlighted(key0)
+    assert vs.expire_highlights(1_000_000u64 + HIGHLIGHT_TIME_NS)
+    assert !vs.is_highlighted(key0)
+
+    vs.apply_event(.Disconnected, 2_000_000_000u64)
+    assert !vs.connected
+    assert vs.firmware is .None
+    assert !vs.is_pressed(key0)
+
+    vs.apply_event(.History { undo: .Some("Edit"), redo: .None }, 2_000_000_000u64)
+    assert vs.undo_label == .Some("Edit")
+    assert vs.redo_label is .None
+
+    vs.apply_event(.Clipboard(.Key), 2_000_000_000u64)
+    assert vs.clipboard_kind == .Some(.Key)
+}

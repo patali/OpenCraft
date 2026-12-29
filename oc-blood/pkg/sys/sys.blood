@@ -33,6 +33,11 @@ pub extern service Native {
     fn run_shell_command(cmd: [u8]) -> i32 = "oc_sys_run_shell_command"
     fn sleep_ms(ms: u64) -> () = "oc_sys_sleep_ms"
     fn front_application_tsv(mut buf: [u8]) -> i64 = "oc_sys_front_application_tsv"
+    fn getpid() -> i32 = "oc_sys_getpid"
+    fn lock_acquire(path: [u8]) -> i32 = "oc_sys_lock_acquire"
+    fn lock_release(fd: i32) -> () = "oc_sys_lock_release"
+    fn lock_holder_pid(path: [u8], expected_name: [u8]) -> i32 = "oc_sys_lock_holder_pid"
+    fn system_is_dark() -> i32 = "oc_sys_system_is_dark"
 }
 
 priv fn sys_err(code: i32) -> oc.actions.SysError {
@@ -298,4 +303,50 @@ pub fn front_application_bundle_id() -> Option<str> needs { Native } {
     let n = Native.front_application_tsv(mut buf.view_of_mut())
     if n <= 0 { return .None }
     .Some(std.text.from_utf8_lossy(buf[0u64..n.to_u64()]))
+}
+
+/// Exclusive single-instance lock file descriptor owned linearly until `.release()`.
+pub linear struct ProcessLock {
+    priv fd: i32,
+}
+
+/// Outcome of trying to acquire `opencraft.lock`.
+pub enum LockResult {
+    Acquired { lock: ProcessLock },
+    Held,
+    Failed { code: i32 },
+}
+
+/// Current OS process ID.
+pub fn current_pid() -> i32 needs { Native } {
+    Native.getpid()
+}
+
+/// Acquire an exclusive non-blocking `flock` on `path` and write the current PID into it.
+pub fn acquire_process_lock(path: str) -> LockResult needs { Native } {
+    let fd = Native.lock_acquire(std.bytes.of_str(path))
+    if fd >= 0 {
+        .Acquired { lock: ProcessLock { fd } }
+    } else if fd == -2 {
+        .Held
+    } else {
+        .Failed { code: fd }
+    }
+}
+
+/// Release the underlying `flock` file descriptor.
+pub fn ProcessLock.release(move l: ProcessLock) needs { Native } {
+    let ProcessLock { fd } = move l
+    Native.lock_release(fd)
+}
+
+/// Return the PID of another process holding `path` if its OS process name equals `expected_name`.
+pub fn lock_holder_pid(path: str, expected_name: str) -> Option<i32> needs { Native } {
+    let pid = Native.lock_holder_pid(std.bytes.of_str(path), std.bytes.of_str(expected_name))
+    if pid > 0 { .Some(pid) } else { .None }
+}
+
+/// True when macOS reports the dark interface style (`AppleInterfaceStyle == "Dark"`).
+pub fn system_is_dark() -> bool needs { Native } {
+    Native.system_is_dark() != 0
 }
