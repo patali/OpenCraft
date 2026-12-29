@@ -1,0 +1,663 @@
+namespace oc.control
+
+priv fn changed_json(profile: str, page: Option<str>, folder: Option<str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("profile", profile)
+    write_opt_str(mut w, "page", page)
+    write_opt_str(mut w, "folder", folder)
+    w.end_object()
+    w.finish()
+}
+
+priv fn get_opt_str(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn get_opt_bool(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv fn get_opt_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_u64(),
+        .None => .None,
+    }
+}
+
+priv fn get_opt_i64(v: std.json.Value, key: str) -> Option<i64> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_i64(),
+        .None => .None,
+    }
+}
+
+priv fn parse_target_place(
+    mirror: Mirror,
+    params: std.json.Value,
+    target_key: str,
+) -> Result<(oc.engine.Place, str, Option<str>, Option<str>), str> {
+    let .Some(tv) = params.get_view(target_key) else {
+        return .Err("missing target")
+    }
+    let .Some(profile) = get_opt_str(tv.clone(), "profile") else {
+        return .Err("target missing profile")
+    }
+    let page_hex = get_opt_str(tv.clone(), "page")
+    let folder_hex = get_opt_str(tv.clone(), "folder")
+
+    let page_ref: Option<oc.engine.PageRef> = match page_hex {
+        .None => .None,
+        .Some(ph) => {
+            let .Some(pid) = oc.engine.parse_hex_id(ph) else {
+                return .Err("invalid page identity \"${ph}\"")
+            }
+            let num: u64 = if profile == mirror.active_profile {
+                match mirror.page_number_of_hex(ph) {
+                    .Some(n) => n,
+                    .None => return .Err("page \"${ph}\" does not exist"),
+                }
+            } else {
+                0u64
+            }
+            .Some(oc.engine.PageRef { number: num, id: pid })
+        },
+    }
+    let open: Option<Vec<u64>> = match folder_hex {
+        .None => .None,
+        .Some(fh) => {
+            let .Some(fid) = oc.engine.parse_hex_id(fh) else {
+                return .Err("invalid folder identity \"${fh}\"")
+            }
+            .Some([fid])
+        },
+    }
+    .Ok((
+        oc.engine.Place { profile: profile.clone(), page: page_ref, open },
+        profile,
+        page_hex,
+        folder_hex,
+    ))
+}
+
+priv fn run_engine_cmd(
+    mut mirror: Mirror,
+    mut eng: oc.engine.Engine,
+    id: u64,
+    move cmd: oc.engine.Command,
+    prof: str,
+    page_hex: Option<str>,
+    folder_hex: Option<str>,
+) -> str needs { std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock } {
+    let (_, res) = eng.command_with_result(move cmd)
+    mirror.drain_from(mut eng)
+    match move res {
+        .Ok(()) => encode_ok_raw(id, changed_json(prof, page_hex, folder_hex)),
+        .Err(msg) => {
+            let code: ErrorCode = if msg == oc.engine.NO_UNDO_STEP {
+                .NothingToUndo
+            } else if msg == oc.engine.NO_REDO_STEP {
+                .NothingToRedo
+            } else {
+                .EngineProblem
+            }
+            encode_error(.Some(id), code, msg)
+        },
+    }
+}
+
+priv fn check_size(id: u64, resp: str) -> str {
+    if std.bytes.of_str(resp).len() > MAX_RESPONSE {
+        encode_error(.Some(id), .ResponseTooLarge, "response exceeds 8 MiB limit")
+    } else {
+        resp
+    }
+}
+
+/// Dispatch one control socket v1 JSON line against `mirror` and `eng`.
+/// Returns `(response_json, next_hello_done, should_close)`.
+pub fn dispatch_request_line(
+    mut mirror: Mirror,
+    mut eng: oc.engine.Engine,
+    line: str,
+    hello_done: bool,
+    icons: oc.engine.IconSet,
+    home: str,
+) -> (str, bool, bool) needs { std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock } {
+    if std.bytes.of_str(line).len() > MAX_LINE {
+        return (encode_error(.None, .LineTooLong, "request line exceeds 1 MiB"), hello_done, true)
+    }
+    let parsed_res = try { std.json.Value.parse(line)? }
+    let parsed = match move parsed_res {
+        .Ok(v) => move v,
+        .Err(bad) => return (encode_error(.None, .InvalidRequest, "invalid JSON: ${bad.format()}"), hello_done, false),
+    }
+    if !parsed.is_object() {
+        return (encode_error(.None, .InvalidRequest, "request must be a JSON object"), hello_done, false)
+    }
+    let .Some(id) = get_opt_u64(parsed.clone(), "id") else {
+        return (encode_error(.None, .InvalidRequest, "request missing integer id"), hello_done, false)
+    }
+    let .Some(method) = get_opt_str(parsed.clone(), "method") else {
+        return (encode_error(.Some(id), .InvalidRequest, "request missing method"), hello_done, false)
+    }
+    let params_raw: str = match parsed.get_view("params") {
+        .Some(pv) if pv.is_object() => pv.encode(),
+        _ => "{}",
+    }
+    let params: std.json.Value = match (try { std.json.Value.parse(params_raw)? }) {
+        .Ok(p) => move p,
+        .Err(_) => return (encode_error(.Some(id), .InvalidParams, "params must be an object"), hello_done, false),
+    }
+
+    if method == "hello" {
+        let ver = get_opt_u64(params, "version") ?? 0u64
+        if ver != PROTOCOL_VERSION.to_u64() {
+            return (
+                encode_error(.Some(id), .VersionMismatch, "expected protocol version ${PROTOCOL_VERSION}"),
+                false,
+                true,
+            )
+        }
+        return (encode_ok_raw(id, "{\"version\":${PROTOCOL_VERSION}}"), true, false)
+    }
+
+    if !hello_done {
+        return (encode_error(.Some(id), .HelloRequired, "send hello before other requests"), false, true)
+    }
+
+    if !is_known_method(method) {
+        return (encode_error(.Some(id), .UnknownMethod, "unknown method \"${method}\""), true, false)
+    }
+
+    // Keep mirror synced with any pending engine events.
+    mirror.drain_from(mut eng)
+
+    // --- Reads ---------------------------------------------------------------
+    if method == "state" {
+        return (check_size(id, encode_ok_raw(id, json_state(mirror, home))), true, false)
+    } else if method == "layout" {
+        return (check_size(id, encode_ok_raw(id, json_layout(mirror))), true, false)
+    } else if method == "kinds" {
+        return (check_size(id, encode_ok_raw(id, json_kinds(mirror))), true, false)
+    } else if method == "icons" {
+        let q = get_opt_str(params, "search")
+        return (check_size(id, encode_ok_raw(id, json_icons(icons, q))), true, false)
+    } else if method == "profiles" {
+        return (check_size(id, encode_ok_raw(id, json_profiles(mirror))), true, false)
+    } else if method == "pages" {
+        return (check_size(id, encode_ok_raw(id, json_pages(mirror))), true, false)
+    } else if method == "folders" {
+        return (check_size(id, encode_ok_raw(id, json_folders(mirror))), true, false)
+    } else if method == "content" {
+        return (check_size(id, encode_ok_raw(id, json_content(mirror, home))), true, false)
+    } else if method == "device_settings" {
+        return (check_size(id, encode_ok_raw(id, json_device_settings(mirror))), true, false)
+    } else if method == "history" {
+        return (check_size(id, encode_ok_raw(id, json_history(mirror))), true, false)
+    } else if method == "connection" {
+        return (check_size(id, encode_ok_raw(id, json_connection(mirror))), true, false)
+    } else if method == "choices" {
+        return (encode_ok_raw(id, "[]"), true, false)
+    }
+
+    // --- Surface appearance changes ------------------------------------------
+    if method == "set_label" || method == "set_color" || method == "set_image" || method == "set_icon" || method == "set_image_crop" || method == "set_label_style" {
+        let tp = parse_target_place(mirror, params.clone(), "target")
+        let (place, prof, ph, fh) = match move tp {
+            .Ok(t) => move t,
+            .Err(msg) => return (encode_error(.Some(id), .InvalidParams, msg), true, false),
+        }
+        let .Some(sv) = params.get_view("surface") else {
+            return (encode_error(.Some(id), .InvalidParams, "missing surface"), true, false)
+        }
+        let .Some(surf) = parse_surface_id_json(sv.clone()) else {
+            return (encode_error(.Some(id), .InvalidParams, "invalid surface"), true, false)
+        }
+        let on_face = get_opt_bool(params.clone(), "on")
+        let cmd_opt: Option<oc.engine.Command> = if method == "set_label" {
+            let lbl = get_opt_str(params, "label")
+            if on_face { .Some(.OnFace { surface: surf, edit: .SetLabel { label: lbl } }) }
+            else { .Some(.SetLabel { surface: surf, label: lbl }) }
+        } else if method == "set_color" {
+            let color: Option<oc.engine.Color> = match get_opt_str(params, "color") {
+                .None => .None,
+                .Some(cs) => match oc.engine.Color.parse(cs) {
+                    .Some(c) => .Some(c),
+                    .None => return (encode_error(.Some(id), .InvalidParams, "invalid color \"${cs}\""), true, false),
+                },
+            }
+            if on_face { .Some(.OnFace { surface: surf, edit: .SetColor { color } }) }
+            else { .Some(.SetColor { surface: surf, color }) }
+        } else if method == "set_image" {
+            let path = get_opt_str(params, "path")
+            if on_face { .Some(.OnFace { surface: surf, edit: .SetImage { path } }) }
+            else { .Some(.SetImage { surface: surf, path }) }
+        } else if method == "set_icon" {
+            let icon: Option<oc.engine.SurfaceIcon> = match params.get_view("icon") {
+                .None => .None,
+                .Some(iv) if iv.is_null() => .None,
+                .Some(iv) => {
+                    let .Some(name) = get_opt_str(iv.clone(), "name") else {
+                        return (encode_error(.Some(id), .InvalidParams, "icon missing name"), true, false)
+                    }
+                    let color: Option<oc.engine.Color> = match get_opt_str(iv.clone(), "color") {
+                        .None => .None,
+                        .Some(cs) => oc.engine.Color.parse(cs),
+                    }
+                    .Some(oc.engine.SurfaceIcon { name, color })
+                },
+            }
+            if on_face { .Some(.OnFace { surface: surf, edit: .SetIcon { icon } }) }
+            else { .Some(.SetIcon { surface: surf, icon }) }
+        } else if method == "set_image_crop" {
+            let z = get_opt_u64(params.clone(), "zoom")
+            let ox = get_opt_i64(params.clone(), "offset_x")
+            let oy = get_opt_i64(params, "offset_y")
+            let crop: Option<oc.engine.ImageCrop> = if z.is_none() && ox.is_none() && oy.is_none() {
+                .None
+            } else {
+                .Some(oc.engine.ImageCrop {
+                    zoom: (z ?? 100u64).to_u16(),
+                    x: (ox ?? 0).to_i16(),
+                    y: (oy ?? 0).to_i16(),
+                })
+            }
+            if on_face { .Some(.OnFace { surface: surf, edit: .SetImageCrop { crop } }) }
+            else { .Some(.SetImageCrop { surface: surf, crop }) }
+        } else {
+            // set_label_style
+            let size: Option<u64> = match params.get_view("style") {
+                .Some(stv) => get_opt_u64(stv.clone(), "size"),
+                .None => .None,
+            }
+            if size is .Some(sz) {
+                let change: oc.engine.LabelChange = .Size(.Some(sz.to_u8()))
+                if on_face { .Some(.OnFace { surface: surf, edit: .SetLabelStyle { change } }) }
+                else { .Some(.SetLabelStyle { surface: surf, change }) }
+            } else {
+                .None
+            }
+        }
+        let .Some(cmd) = cmd_opt else {
+            return (encode_error(.Some(id), .InvalidParams, "invalid surface parameters"), true, false)
+        }
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.at_place(place, move cmd), prof, ph, fh), true, false)
+    }
+
+    // --- Binding & control changes -------------------------------------------
+    if method == "set_binding" {
+        let (place, prof, ph, fh) = match parse_target_place(mirror, params.clone(), "target") {
+            .Ok(t) => move t,
+            .Err(msg) => return (encode_error(.Some(id), .InvalidParams, msg), true, false),
+        }
+        let .Some(cv) = params.get_view("control") else {
+            return (encode_error(.Some(id), .InvalidParams, "missing control"), true, false)
+        }
+        let .Some(control) = parse_control_id_json(cv.clone()) else {
+            return (encode_error(.Some(id), .InvalidParams, "invalid control"), true, false)
+        }
+        let .Some(gs) = get_opt_str(params.clone(), "gesture") else {
+            return (encode_error(.Some(id), .InvalidParams, "missing gesture"), true, false)
+        }
+        let .Some(gesture) = parse_gesture(gs) else {
+            return (encode_error(.Some(id), .InvalidParams, "invalid gesture \"${gs}\""), true, false)
+        }
+        let action: Option<oc.engine.Action> = match params.get_view("action") {
+            .None => .None,
+            .Some(av) if av.is_null() => .None,
+            .Some(av) => match parse_action_json(av.clone()) {
+                .Some(a) => .Some(move a),
+                .None => return (encode_error(.Some(id), .InvalidParams, "invalid action"), true, false),
+            },
+        }
+        let page_num = match place.page {
+            .Some(pr) => pr.number,
+            .None => mirror.location.page,
+        }
+        let folder_id: Option<u64> = match place.open {
+            .Some(o) if !o.is_empty() => .Some(o[o.len() - 1u64]),
+            _ => .None,
+        }
+        let binding = oc.engine.BindingId { page: page_num, folder: folder_id, control, gesture }
+        let cmd = oc.engine.Command.at_place(place, .SetBinding { binding, action })
+        return (run_engine_cmd(mut mirror, mut eng, id, move cmd, prof, ph, fh), true, false)
+    }
+
+    if method == "copy_control" || method == "paste_control" || method == "clear_control" || method == "copy_to_all_pages" {
+        let (place, prof, ph, fh) = match parse_target_place(mirror, params.clone(), "target") {
+            .Ok(t) => move t,
+            .Err(msg) => return (encode_error(.Some(id), .InvalidParams, msg), true, false),
+        }
+        let .Some(cv) = params.get_view("control") else {
+            return (encode_error(.Some(id), .InvalidParams, "missing control"), true, false)
+        }
+        let .Some(control) = parse_control_id_json(cv.clone()) else {
+            return (encode_error(.Some(id), .InvalidParams, "invalid control"), true, false)
+        }
+        let inner: oc.engine.Command = if method == "copy_control" { .CopyControl { control } }
+            else if method == "paste_control" { .PasteControl { control } }
+            else if method == "clear_control" { .ClearControl { control } }
+            else { .CopyToAllPages { control } }
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.at_place(place, move inner), prof, ph, fh), true, false)
+    }
+
+    if method == "move_control" {
+        let (place, prof, ph, fh) = match parse_target_place(mirror, params.clone(), "target") {
+            .Ok(t) => move t,
+            .Err(msg) => return (encode_error(.Some(id), .InvalidParams, msg), true, false),
+        }
+        let .Some(fv) = params.get_view("from") else { return (encode_error(.Some(id), .InvalidParams, "missing from"), true, false) }
+        let .Some(tv) = params.get_view("to") else { return (encode_error(.Some(id), .InvalidParams, "missing to"), true, false) }
+        let .Some(from_c) = parse_control_id_json(fv.clone()) else { return (encode_error(.Some(id), .InvalidParams, "invalid from"), true, false) }
+        let .Some(to_c) = parse_control_id_json(tv.clone()) else { return (encode_error(.Some(id), .InvalidParams, "invalid to"), true, false) }
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.at_place(place, .MoveControl { from: from_c, to: to_c }), prof, ph, fh), true, false)
+    }
+
+    // --- Page & folder changes -----------------------------------------------
+    if method == "add_page" {
+        let prof = get_opt_str(params, "profile") ?? mirror.active_profile.clone()
+        let cmd = oc.engine.Command.in_profile(prof.clone(), .AddPage { copy_of: .None })
+        let resp = run_engine_cmd(mut mirror, mut eng, id, move cmd, prof, mirror.active_page_hex(), .None)
+        return (resp, true, false)
+    }
+    if method == "duplicate_page" || method == "select_page" || method == "remove_page" || method == "set_first_page" || method == "rename_page" || method == "move_page" {
+        let (place, prof, ph, _) = match parse_target_place(mirror, params.clone(), "target") {
+            .Ok(t) => move t,
+            .Err(msg) => return (encode_error(.Some(id), .InvalidParams, msg), true, false),
+        }
+        let page_num = match place.page {
+            .Some(pr) => pr.number,
+            .None => return (encode_error(.Some(id), .InvalidParams, "target missing page"), true, false),
+        }
+        let inner: oc.engine.Command = if method == "duplicate_page" {
+            .AddPage { copy_of: .Some(page_num) }
+        } else if method == "select_page" {
+            .SelectPage { page: page_num }
+        } else if method == "remove_page" {
+            .RemovePage { page: page_num }
+        } else if method == "set_first_page" {
+            .SetFirstPage { profile: prof.clone(), page: page_num }
+        } else if method == "rename_page" {
+            let .Some(name) = get_opt_str(params, "name") else {
+                return (encode_error(.Some(id), .InvalidParams, "missing name"), true, false)
+            }
+            .RenamePage { page: page_num, name }
+        } else {
+            let .Some(to_1) = get_opt_u64(params, "to") else {
+                return (encode_error(.Some(id), .InvalidParams, "missing to"), true, false)
+            }
+            let to_0 = if to_1 > 0u64 { to_1 - 1u64 } else { 0u64 }
+            .MovePage { page: page_num, to: to_0 }
+        }
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.at_place(place, move inner), prof, ph, .None), true, false)
+    }
+
+    if method == "add_folder" {
+        let prof = get_opt_str(params.clone(), "profile") ?? mirror.active_profile.clone()
+        let fid: u64 = match get_opt_str(params.clone(), "id") {
+            .Some(hex) => oc.engine.parse_hex_id(hex) ?? oc.engine.next_id_from_seed(mirror.folders.len() + 700u64),
+            .None => oc.engine.next_id_from_seed(mirror.folders.len() + 700u64),
+        }
+        let name = get_opt_str(params.clone(), "name")
+        let copy_of: Option<u64> = match get_opt_str(params, "copy_of") {
+            .Some(hex) => oc.engine.parse_hex_id(hex),
+            .None => .None,
+        }
+        let fid_hex = oc.engine.format_hex_id(fid)
+        let cmd = oc.engine.Command.in_profile(prof.clone(), .AddFolder { id: fid, name, copy_of })
+        return (run_engine_cmd(mut mirror, mut eng, id, move cmd, prof, .None, .Some(fid_hex)), true, false)
+    }
+    if method == "rename_folder" || method == "move_folder" || method == "remove_folder" {
+        let prof = get_opt_str(params.clone(), "profile") ?? mirror.active_profile.clone()
+        let .Some(fh) = get_opt_str(params.clone(), "folder") else {
+            return (encode_error(.Some(id), .InvalidParams, "missing folder"), true, false)
+        }
+        let .Some(fid) = oc.engine.parse_hex_id(fh) else {
+            return (encode_error(.Some(id), .InvalidParams, "invalid folder identity"), true, false)
+        }
+        let inner: oc.engine.Command = if method == "rename_folder" {
+            let .Some(name) = get_opt_str(params, "name") else {
+                return (encode_error(.Some(id), .InvalidParams, "missing name"), true, false)
+            }
+            .RenameFolder { folder: fid, name }
+        } else if method == "move_folder" {
+            let to_1 = get_opt_u64(params, "to") ?? 1u64
+            .MoveFolder { folder: fid, to: if to_1 > 0u64 { to_1 - 1u64 } else { 0u64 } }
+        } else {
+            .RemoveFolder { folder: fid }
+        }
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.in_profile(prof.clone(), move inner), prof, .None, .Some(fh)), true, false)
+    }
+    if method == "open_folder" {
+        let (place, prof, ph, _) = match parse_target_place(mirror, params.clone(), "target") {
+            .Ok(t) => move t,
+            .Err(msg) => return (encode_error(.Some(id), .InvalidParams, msg), true, false),
+        }
+        let .Some(fh) = get_opt_str(params, "folder") else {
+            return (encode_error(.Some(id), .InvalidParams, "missing folder"), true, false)
+        }
+        let .Some(fid) = oc.engine.parse_hex_id(fh) else {
+            return (encode_error(.Some(id), .InvalidParams, "invalid folder identity"), true, false)
+        }
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.at_place(place, .OpenFolder { folder: fid }), prof, ph, .Some(fh)), true, false)
+    }
+    if method == "close_folder" {
+        let (place, prof, ph, fh) = match parse_target_place(mirror, params, "target") {
+            .Ok(t) => move t,
+            .Err(msg) => return (encode_error(.Some(id), .InvalidParams, msg), true, false),
+        }
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.at_place(place, .CloseFolder), prof, ph, fh), true, false)
+    }
+
+    // --- Profile, device settings, undo/redo ---------------------------------
+    if method == "add_profile" {
+        let .Some(name) = get_opt_str(params.clone(), "name") else {
+            return (encode_error(.Some(id), .InvalidParams, "missing name"), true, false)
+        }
+        let copy_of = get_opt_str(params, "copy_of")
+        let active_prof = mirror.active_profile.clone()
+        let resp = run_engine_cmd(mut mirror, mut eng, id, .AddProfile { name, copy_of }, active_prof, .None, .None)
+        if resp.contains("\"result\"") {
+            return (encode_ok_raw(id, changed_json(mirror.active_profile, mirror.active_page_hex(), .None)), true, false)
+        }
+        return (resp, true, false)
+    }
+    if method == "rename_profile" {
+        let .Some(prof) = get_opt_str(params.clone(), "profile") else { return (encode_error(.Some(id), .InvalidParams, "missing profile"), true, false) }
+        let .Some(name) = get_opt_str(params, "name") else { return (encode_error(.Some(id), .InvalidParams, "missing name"), true, false) }
+        return (run_engine_cmd(mut mirror, mut eng, id, .RenameProfile { profile: prof.clone(), name }, prof, .None, .None), true, false)
+    }
+    if method == "remove_profile" {
+        let .Some(prof) = get_opt_str(params, "profile") else { return (encode_error(.Some(id), .InvalidParams, "missing profile"), true, false) }
+        return (run_engine_cmd(mut mirror, mut eng, id, .RemoveProfile { profile: prof.clone() }, prof, .None, .None), true, false)
+    }
+    if method == "select_profile" {
+        let .Some(prof) = get_opt_str(params, "profile") else { return (encode_error(.Some(id), .InvalidParams, "missing profile"), true, false) }
+        return (run_engine_cmd(mut mirror, mut eng, id, .SelectProfile { profile: prof.clone() }, prof, mirror.active_page_hex(), .None), true, false)
+    }
+    if method == "set_default_profile" {
+        let .Some(prof) = get_opt_str(params, "profile") else { return (encode_error(.Some(id), .InvalidParams, "missing profile"), true, false) }
+        return (run_engine_cmd(mut mirror, mut eng, id, .SetDefaultProfile { profile: prof.clone() }, prof, .None, .None), true, false)
+    }
+    if method == "set_profile_color" {
+        let .Some(prof) = get_opt_str(params.clone(), "profile") else { return (encode_error(.Some(id), .InvalidParams, "missing profile"), true, false) }
+        let color: Option<oc.engine.Color> = match get_opt_str(params, "color") {
+            .None => .None,
+            .Some(cs) => oc.engine.Color.parse(cs),
+        }
+        return (run_engine_cmd(mut mirror, mut eng, id, .SetProfileColor { profile: prof.clone(), color }, prof, .None, .None), true, false)
+    }
+    if method == "set_follow_front_application" {
+        let on = get_opt_bool(params, "on")
+        return (run_engine_cmd(mut mirror, mut eng, id, .SetFollowFrontApplication(on), mirror.active_profile.clone(), .None, .None), true, false)
+    }
+    if method == "link_application" {
+        let .Some(prof) = get_opt_str(params.clone(), "profile") else { return (encode_error(.Some(id), .InvalidParams, "missing profile"), true, false) }
+        let .Some(bid) = get_opt_str(params.clone(), "bundle_id") else { return (encode_error(.Some(id), .InvalidParams, "missing bundle_id"), true, false) }
+        let name = get_opt_str(params, "name") ?? bid.clone()
+        return (run_engine_cmd(mut mirror, mut eng, id, .LinkApplication { profile: prof.clone(), link: oc.engine.ApplicationLink { bundle_id: bid, name } }, prof, .None, .None), true, false)
+    }
+    if method == "unlink_application" {
+        let .Some(prof) = get_opt_str(params.clone(), "profile") else { return (encode_error(.Some(id), .InvalidParams, "missing profile"), true, false) }
+        let .Some(bid) = get_opt_str(params, "bundle_id") else { return (encode_error(.Some(id), .InvalidParams, "missing bundle_id"), true, false) }
+        return (run_engine_cmd(mut mirror, mut eng, id, .UnlinkApplication { profile: prof.clone(), bundle_id: bid }, prof, .None, .None), true, false)
+    }
+    if method == "export_profile" {
+        let .Some(prof) = get_opt_str(params.clone(), "profile") else { return (encode_error(.Some(id), .InvalidParams, "missing profile"), true, false) }
+        let .Some(path) = get_opt_str(params, "path") else { return (encode_error(.Some(id), .InvalidParams, "missing path"), true, false) }
+        return (run_engine_cmd(mut mirror, mut eng, id, .ExportProfile { profile: prof.clone(), path }, prof, .None, .None), true, false)
+    }
+    if method == "import_profile" {
+        let .Some(path) = get_opt_str(params, "path") else { return (encode_error(.Some(id), .InvalidParams, "missing path"), true, false) }
+        return (run_engine_cmd(mut mirror, mut eng, id, .ImportProfile { path }, mirror.active_profile.clone(), .None, .None), true, false)
+    }
+    if method == "set_device_settings" {
+        let next = parse_device_settings_json(params, mirror.device_settings)
+        return (run_engine_cmd(mut mirror, mut eng, id, .SetDeviceSettings(move next), mirror.active_profile.clone(), .None, .None), true, false)
+    }
+    if method == "undo" {
+        let prof = get_opt_str(params, "profile") ?? mirror.active_profile.clone()
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.in_profile(prof.clone(), .Undo), prof, mirror.active_page_hex(), .None), true, false)
+    }
+    if method == "redo" {
+        let prof = get_opt_str(params, "profile") ?? mirror.active_profile.clone()
+        return (run_engine_cmd(mut mirror, mut eng, id, oc.engine.Command.in_profile(prof.clone(), .Redo), prof, mirror.active_page_hex(), .None), true, false)
+    }
+
+    (encode_error(.Some(id), .InvalidParams, "method \"${method}\" is not implemented yet"), true, false)
+}
+
+// --- Unix Domain Socket framing helpers --------------------------------------
+
+pub fn write_line_fd(fd: std.os.Fd, line: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let payload = "${line}\n"
+    std.sys.Net.send(fd, std.bytes.of_str(payload))?
+}
+
+pub fn read_line_fd(fd: std.os.Fd, max_len: u64) -> Option<str> needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.with_capacity(256u64)
+    let one = std.bytes.Bytes.with_capacity(1u64)
+    loop {
+        let got = std.sys.Net.recv_upto(fd, mut one, 1u64)?
+        if got == 0u64 {
+            if buf.len() == 0u64 { return .None }
+            break
+        }
+        let b = one.view_of()[0]
+        one.clear()
+        if b == 10u8 { break }
+        if buf.len() >= max_len {
+            // Drain until newline or EOF and return oversized sentinel.
+            break
+        }
+        buf.push_byte(b)
+    }
+    .Some(std.text.from_utf8_lossy(buf.view_of()))
+}
+
+/// Bind and publish the control socket atomically with owner-only `0600` permissions.
+pub fn listen_control_socket(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    if oc.engine.fs_exists(path) {
+        std.sys.Fs.remove(path)?
+    }
+    std.sys.Unix.listen_with_mode(path, 16, 0o600u32)?
+}
+
+priv fn close_socket_fd(move fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    try {
+        std.sys.Net.close(move fd)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Serve a single connected client socket until EOF or fatal protocol error, then close `fd`.
+pub fn serve_one_connection(
+    move fd: std.os.Fd,
+    mut mirror: Mirror,
+    mut eng: oc.engine.Engine,
+    icons: oc.engine.IconSet,
+    home: str,
+) needs { std.sys.Net, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock } {
+    let hello_done = false
+    loop {
+        let line_res = try { read_line_fd(fd, MAX_LINE + 1u64)? }
+        let line = match move line_res {
+            .Ok(.Some(s)) => move s,
+            .Ok(.None) | .Err(_) => break,
+        }
+        let (resp, next_hello, close_after) = dispatch_request_line(mut mirror, mut eng, line, hello_done, icons, home)
+        hello_done = next_hello
+        let wr = try { write_line_fd(fd, resp)? }
+        if wr is .Err(_) || close_after { break }
+    }
+    let _closed = close_socket_fd(move fd)
+}
+
+/// Open a short-lived client connection, perform `hello` v1 handshake, send one request,
+/// and return the raw JSON `result` text or `(error_code, error_text)`.
+pub fn send_socket_request(
+    sock_path: str,
+    method: str,
+    params_json: str,
+) -> Result<str, (str, str)> needs { std.sys.Unix, std.sys.Net } {
+    let fd_res = try { std.sys.Unix.connect(sock_path)? }
+    let fd = match move fd_res {
+        .Ok(f) => move f,
+        .Err(err) => return .Err(("unavailable", "OpenCraft is not running or control socket is unavailable: $err")),
+    }
+    let hello_msg = "{\"id\":1,\"method\":\"hello\",\"params\":{\"version\":${PROTOCOL_VERSION}}}"
+    let hw = try { write_line_fd(fd, hello_msg)? }
+    if hw is .Err(err) {
+        let _closed = close_socket_fd(move fd)
+        return .Err(("unavailable", "cannot send hello: $err"))
+    }
+    let hr = try { read_line_fd(fd, MAX_RESPONSE)? }
+    match move hr {
+        .Ok(.Some(line)) => {
+            if !line.contains("\"result\"") {
+                let _closed = close_socket_fd(move fd)
+                return .Err(("version_mismatch", line))
+            }
+        },
+        _ => {
+            let _closed = close_socket_fd(move fd)
+            return .Err(("unavailable", "connection closed during hello"))
+        },
+    }
+
+    let req_msg = "{\"id\":2,\"method\":\"${method}\",\"params\":${params_json}}"
+    let rw = try { write_line_fd(fd, req_msg)? }
+    if rw is .Err(err) {
+        let _closed = close_socket_fd(move fd)
+        return .Err(("unavailable", "cannot send request: $err"))
+    }
+    let rr = try { read_line_fd(fd, MAX_RESPONSE)? }
+    let _closed = close_socket_fd(move fd)
+    match move rr {
+        .Ok(.Some(resp_line)) => {
+            let parsed_res = try { std.json.Value.parse(resp_line)? }
+            match move parsed_res {
+                .Ok(val) => {
+                    if val.get_view("result") is .Some(rv) {
+                        .Ok(rv.encode())
+                    } else if val.get_view("error") is .Some(ev) {
+                        let code = get_opt_str(ev.clone(), "code") ?? "error"
+                        let text = get_opt_str(ev.clone(), "text") ?? "request failed"
+                        .Err((move code, move text))
+                    } else {
+                        .Err(("invalid_response", "malformed server response"))
+                    }
+                },
+                .Err(bad) => .Err(("invalid_response", "invalid JSON response: ${bad.format()}")),
+            }
+        },
+        _ => .Err(("unavailable", "connection closed before response")),
+    }
+}

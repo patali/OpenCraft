@@ -1,0 +1,522 @@
+namespace oc.control
+
+pub const EXIT_DONE: i32 = 0
+pub const EXIT_REFUSED: i32 = 1
+pub const EXIT_ARGUMENTS: i32 = 2
+
+@derive(Copy, Eq, Show)
+pub enum CommandClass {
+    Read,
+    Change,
+    Remove,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ArgKind {
+    Text,
+    Path,
+    Surface,
+    Control,
+    Int,
+    Bool,
+    Json,
+    List,
+    Setting,
+}
+
+@derive(Eq, Show)
+pub struct ArgSpec {
+    pub flag: str,
+    pub path: str,
+    pub kind: ArgKind,
+    pub required: bool,
+    pub help: str,
+}
+
+@derive(Eq, Show)
+pub struct CommandSpec {
+    pub name: str,
+    pub class: CommandClass,
+    pub method: str,
+    pub help: str,
+    pub example: str,
+    pub args: Vec<ArgSpec>,
+}
+
+priv fn arg_opt(flag: str, path: str, kind: ArgKind, help: str) -> ArgSpec {
+    ArgSpec { flag: flag.clone(), path: path.clone(), kind, required: false, help: help.clone() }
+}
+
+priv fn arg_req(flag: str, path: str, kind: ArgKind, help: str) -> ArgSpec {
+    ArgSpec { flag: flag.clone(), path: path.clone(), kind, required: true, help: help.clone() }
+}
+
+priv fn target_args() -> Vec<ArgSpec> {
+    [
+        arg_req("profile", "target.profile", .Text, "Profile identity"),
+        arg_req("page", "target.page", .Text, "Page identity (16 hex digits)"),
+        arg_opt("folder", "target.folder", .Text, "Optional folder identity"),
+    ]
+}
+
+priv fn page_target_args() -> Vec<ArgSpec> {
+    [
+        arg_req("profile", "target.profile", .Text, "Profile identity"),
+        arg_req("page", "target.page", .Text, "Page identity (16 hex digits)"),
+    ]
+}
+
+priv fn with_args(move base: Vec<ArgSpec>, move extra: Vec<ArgSpec>) -> Vec<ArgSpec> {
+    for e in extra {
+        base.push(e.clone())
+    }
+    base
+}
+
+/// Single source of truth for both `opencraft ctl` and `opencraft mcp`.
+pub fn all_commands() -> Vec<CommandSpec> {
+    [
+        // --- Reads ---
+        CommandSpec { name: "state", class: .Read, method: "state", help: "Read the complete public state.", example: "opencraft ctl state", args: [] },
+        CommandSpec { name: "layout", class: .Read, method: "layout", help: "Read the device layout.", example: "opencraft ctl layout", args: [] },
+        CommandSpec { name: "kinds", class: .Read, method: "kinds", help: "List all action kinds.", example: "opencraft ctl kinds", args: [] },
+        CommandSpec { name: "icons", class: .Read, method: "icons", help: "List or search built-in Lucide icons.", example: "opencraft ctl icons --search volume", args: [arg_opt("search", "search", .Text, "Search text")] },
+        CommandSpec { name: "connection", class: .Read, method: "connection", help: "Read device connection state.", example: "opencraft ctl connection", args: [] },
+        CommandSpec { name: "profile list", class: .Read, method: "profiles", help: "List profiles for this device model.", example: "opencraft ctl profile list", args: [] },
+        CommandSpec { name: "page list", class: .Read, method: "pages", help: "List pages of the active profile.", example: "opencraft ctl page list", args: [arg_opt("profile", "profile", .Text, "Profile identity")] },
+        CommandSpec { name: "folder list", class: .Read, method: "folders", help: "List folders of the active profile.", example: "opencraft ctl folder list", args: [arg_opt("profile", "profile", .Text, "Profile identity")] },
+        CommandSpec { name: "content", class: .Read, method: "content", help: "Read surfaces and bindings of the active location.", example: "opencraft ctl content", args: [] },
+        CommandSpec { name: "device-settings get", class: .Read, method: "device_settings", help: "Read device settings.", example: "opencraft ctl device-settings get", args: [] },
+        CommandSpec { name: "history", class: .Read, method: "history", help: "Read undo and redo step names.", example: "opencraft ctl history", args: [arg_opt("profile", "profile", .Text, "Profile identity")] },
+
+        // --- Surface changes ---
+        CommandSpec {
+            name: "surface set-label", class: .Change, method: "set_label",
+            help: "Set or clear the label on a surface.",
+            example: "opencraft ctl surface set-label --profile default --page 0000000000000001 --surface key_face:1 --label Mute",
+            args: with_args(target_args(), [
+                arg_req("surface", "surface", .Surface, "Surface as kind:number (e.g. key_face:1)"),
+                arg_opt("on", "on", .Bool, "Edit the On replacement face"),
+                arg_opt("label", "label", .Text, "Label text (omit to clear)"),
+            ]),
+        },
+        CommandSpec {
+            name: "surface set-color", class: .Change, method: "set_color",
+            help: "Set or clear the fill color on a surface.",
+            example: "opencraft ctl surface set-color --profile default --page 0000000000000001 --surface key_face:1 --color '#3B82F6'",
+            args: with_args(target_args(), [
+                arg_req("surface", "surface", .Surface, "Surface as kind:number"),
+                arg_opt("on", "on", .Bool, "Edit the On replacement face"),
+                arg_opt("color", "color", .Text, "Hex color #RRGGBB (omit to clear)"),
+            ]),
+        },
+        CommandSpec {
+            name: "surface set-image", class: .Change, method: "set_image",
+            help: "Set or clear the image on a surface.",
+            example: "opencraft ctl surface set-image --profile default --page 0000000000000001 --surface key_face:1 --path /tmp/icon.png",
+            args: with_args(target_args(), [
+                arg_req("surface", "surface", .Surface, "Surface as kind:number"),
+                arg_opt("on", "on", .Bool, "Edit the On replacement face"),
+                arg_opt("path", "path", .Path, "Absolute image path (omit to clear)"),
+            ]),
+        },
+        CommandSpec {
+            name: "surface set-icon", class: .Change, method: "set_icon",
+            help: "Set or clear the Lucide icon on a surface.",
+            example: "opencraft ctl surface set-icon --profile default --page 0000000000000001 --surface key_face:1 --icon mic",
+            args: with_args(target_args(), [
+                arg_req("surface", "surface", .Surface, "Surface as kind:number"),
+                arg_opt("on", "on", .Bool, "Edit the On replacement face"),
+                arg_opt("icon", "icon.name", .Text, "Lucide icon name (omit to clear)"),
+                arg_opt("color", "icon.color", .Text, "Optional icon hex color"),
+            ]),
+        },
+
+        // --- Bindings & controls ---
+        CommandSpec {
+            name: "binding set", class: .Change, method: "set_binding",
+            help: "Set an action binding on a control gesture.",
+            example: "opencraft ctl binding set --profile default --page 0000000000000001 --control key:1 --gesture press --kind opencraft.hotkey --setting hotkey=cmd+k",
+            args: with_args(target_args(), [
+                arg_req("control", "control", .Control, "Control as kind:number (e.g. key:1)"),
+                arg_req("gesture", "gesture", .Text, "Gesture name (press, long_press, double_press, turn_left, turn_right, push, tap, swipe_left, swipe_right)"),
+                arg_opt("kind", "action.kind", .Text, "Action kind ID"),
+                arg_opt("setting", "action.settings", .Setting, "Action setting KEY=VALUE"),
+            ]),
+        },
+        CommandSpec {
+            name: "binding clear", class: .Remove, method: "set_binding",
+            help: "Remove the action binding on a control gesture.",
+            example: "opencraft ctl binding clear --profile default --page 0000000000000001 --control key:1 --gesture press",
+            args: with_args(target_args(), [
+                arg_req("control", "control", .Control, "Control as kind:number"),
+                arg_req("gesture", "gesture", .Text, "Gesture name"),
+            ]),
+        },
+        CommandSpec {
+            name: "control clear", class: .Remove, method: "clear_control",
+            help: "Clear appearance and bindings of a control.",
+            example: "opencraft ctl control clear --profile default --page 0000000000000001 --control key:1",
+            args: with_args(target_args(), [arg_req("control", "control", .Control, "Control as kind:number")]),
+        },
+        CommandSpec {
+            name: "control move", class: .Change, method: "move_control",
+            help: "Move or swap two controls of the same kind.",
+            example: "opencraft ctl control move --profile default --page 0000000000000001 --from key:1 --to key:2",
+            args: with_args(target_args(), [
+                arg_req("from", "from", .Control, "Source control"),
+                arg_req("to", "to", .Control, "Destination control"),
+            ]),
+        },
+
+        // --- Pages & folders ---
+        CommandSpec { name: "page add", class: .Change, method: "add_page", help: "Add a new empty page.", example: "opencraft ctl page add --profile default", args: [arg_req("profile", "profile", .Text, "Profile identity")] },
+        CommandSpec { name: "page duplicate", class: .Change, method: "duplicate_page", help: "Duplicate a page.", example: "opencraft ctl page duplicate --profile default --page 0000000000000001", args: page_target_args() },
+        CommandSpec { name: "page rename", class: .Change, method: "rename_page", help: "Rename a page.", example: "opencraft ctl page rename --profile default --page 0000000000000001 --name Main", args: with_args(page_target_args(), [arg_req("name", "name", .Text, "New page name")]) },
+        CommandSpec { name: "page move", class: .Change, method: "move_page", help: "Move a page to a 1-based position.", example: "opencraft ctl page move --profile default --page 0000000000000001 --to 2", args: with_args(page_target_args(), [arg_req("to", "to", .Int, "Destination position (from 1)")]) },
+        CommandSpec { name: "page remove", class: .Remove, method: "remove_page", help: "Remove a page.", example: "opencraft ctl page remove --profile default --page 0000000000000002", args: page_target_args() },
+        CommandSpec { name: "page select", class: .Change, method: "select_page", help: "Make a page active on the device.", example: "opencraft ctl page select --profile default --page 0000000000000001", args: page_target_args() },
+        CommandSpec { name: "page set-first", class: .Change, method: "set_first_page", help: "Mark the first page of a profile.", example: "opencraft ctl page set-first --profile default --page 0000000000000001", args: page_target_args() },
+        CommandSpec { name: "folder add", class: .Change, method: "add_folder", help: "Add a folder to a profile.", example: "opencraft ctl folder add --profile default --name Tools", args: [arg_req("profile", "profile", .Text, "Profile identity"), arg_opt("name", "name", .Text, "Folder name")] },
+        CommandSpec { name: "folder rename", class: .Change, method: "rename_folder", help: "Rename a folder.", example: "opencraft ctl folder rename --profile default --folder 0000000000000001 --name Audio", args: [arg_req("profile", "profile", .Text, "Profile identity"), arg_req("folder", "folder", .Text, "Folder identity"), arg_req("name", "name", .Text, "New folder name")] },
+        CommandSpec { name: "folder remove", class: .Remove, method: "remove_folder", help: "Remove a folder.", example: "opencraft ctl folder remove --profile default --folder 0000000000000001", args: [arg_req("profile", "profile", .Text, "Profile identity"), arg_req("folder", "folder", .Text, "Folder identity")] },
+        CommandSpec { name: "folder open", class: .Change, method: "open_folder", help: "Open a folder on the active page.", example: "opencraft ctl folder open --profile default --page 0000000000000001 --folder 0000000000000001", args: with_args(target_args(), [arg_req("folder", "folder", .Text, "Folder identity")]) },
+        CommandSpec { name: "folder close", class: .Change, method: "close_folder", help: "Close the last open folder.", example: "opencraft ctl folder close --profile default --page 0000000000000001 --folder 0000000000000001", args: target_args() },
+
+        // --- Profiles, settings, history ---
+        CommandSpec { name: "profile add", class: .Change, method: "add_profile", help: "Add a profile.", example: "opencraft ctl profile add --name Work", args: [arg_req("name", "name", .Text, "Profile name"), arg_opt("copy-of", "copy_of", .Text, "Optional source profile ID")] },
+        CommandSpec { name: "profile rename", class: .Change, method: "rename_profile", help: "Rename a profile.", example: "opencraft ctl profile rename --profile work --name Office", args: [arg_req("profile", "profile", .Text, "Profile identity"), arg_req("name", "name", .Text, "New name")] },
+        CommandSpec { name: "profile remove", class: .Remove, method: "remove_profile", help: "Move a profile into removed/ (no undo).", example: "opencraft ctl profile remove --profile work", args: [arg_req("profile", "profile", .Text, "Profile identity")] },
+        CommandSpec { name: "profile select", class: .Change, method: "select_profile", help: "Switch the active profile.", example: "opencraft ctl profile select --profile work", args: [arg_req("profile", "profile", .Text, "Profile identity")] },
+        CommandSpec { name: "profile set-default", class: .Change, method: "set_default_profile", help: "Set the default profile.", example: "opencraft ctl profile set-default --profile default", args: [arg_req("profile", "profile", .Text, "Profile identity")] },
+        CommandSpec { name: "profile set-color", class: .Change, method: "set_profile_color", help: "Set or clear a profile color.", example: "opencraft ctl profile set-color --profile work --color '#2563EB'", args: [arg_req("profile", "profile", .Text, "Profile identity"), arg_opt("color", "color", .Text, "Hex color")] },
+        CommandSpec { name: "profile link-app", class: .Change, method: "link_application", help: "Link an application bundle ID to a profile.", example: "opencraft ctl profile link-app --profile work --bundle-id com.apple.Safari --name Safari", args: [arg_req("profile", "profile", .Text, "Profile identity"), arg_req("bundle-id", "bundle_id", .Text, "Bundle ID"), arg_opt("name", "name", .Text, "Display name")] },
+        CommandSpec { name: "profile unlink-app", class: .Remove, method: "unlink_application", help: "Unlink an application bundle ID from a profile.", example: "opencraft ctl profile unlink-app --profile work --bundle-id com.apple.Safari", args: [arg_req("profile", "profile", .Text, "Profile identity"), arg_req("bundle-id", "bundle_id", .Text, "Bundle ID")] },
+        CommandSpec { name: "profile set-follow-front", class: .Change, method: "set_follow_front_application", help: "Enable or disable auto-switching with the frontmost app.", example: "opencraft ctl profile set-follow-front --on true", args: [arg_req("on", "on", .Bool, "true or false")] },
+        CommandSpec { name: "profile export", class: .Remove, method: "export_profile", help: "Export a profile to a .opencraft file.", example: "opencraft ctl profile export --profile default --path /tmp/default.opencraft", args: [arg_req("profile", "profile", .Text, "Profile identity"), arg_req("path", "path", .Path, "Absolute destination path")] },
+        CommandSpec { name: "profile import", class: .Change, method: "import_profile", help: "Import a profile from a .opencraft file.", example: "opencraft ctl profile import --path /tmp/default.opencraft", args: [arg_req("path", "path", .Path, "Absolute file path")] },
+        CommandSpec { name: "device-settings set", class: .Change, method: "set_device_settings", help: "Update device settings.", example: "opencraft ctl device-settings set --brightness 80 --haptic true", args: [arg_opt("brightness", "brightness", .Int, "Brightness 0..100"), arg_opt("screen-off-minutes", "screen_off_minutes", .Int, "Idle screen-off minutes"), arg_opt("haptic", "haptic", .Bool, "Haptic feedback")] },
+        CommandSpec { name: "undo", class: .Change, method: "undo", help: "Undo the last history step.", example: "opencraft ctl undo --profile default", args: [arg_opt("profile", "profile", .Text, "Profile identity")] },
+        CommandSpec { name: "redo", class: .Change, method: "redo", help: "Redo the last undone step.", example: "opencraft ctl redo --profile default", args: [arg_opt("profile", "profile", .Text, "Profile identity")] },
+    ]
+}
+
+pub fn find_command(name: str) -> Option<CommandSpec> {
+    for c in all_commands() {
+        if c.name == name { return .Some(c.clone()) }
+    }
+    .None
+}
+
+pub fn command_help(spec: CommandSpec) -> str {
+    let out = "opencraft ctl ${spec.name}\n\n${spec.help}\n\n"
+    if !spec.args.is_empty() {
+        out.push("Arguments:\n")
+        for a in spec.args {
+            let req = if a.required { " (required)" } else { "" }
+            out.push("  --${a.flag}${req}  ${a.help}\n")
+        }
+        out.push("\n")
+    }
+    out.push("Example:\n  ${spec.example}\n")
+    out
+}
+
+pub fn top_help() -> str {
+    let out = "opencraft ctl <command> [flags]\n\nCommands:\n"
+    for c in all_commands() {
+        out.push("  ${c.name}\n")
+    }
+    out.push("  skill [--install DIRECTORY]\n")
+    out
+}
+
+priv fn write_json_scalar(mut w: std.json.Writer, kind: ArgKind, raw: str, flag: str) -> Result<(), str> {
+    match kind {
+        .Text | .Path => {
+            w.str(raw)
+            .Ok(())
+        },
+        .Int => {
+            let n_res: Option<i64> = try { std.num.parse_i64(raw)? }
+            match n_res {
+                .Some(n) => {
+                    w.i64(n)
+                    .Ok(())
+                },
+                .None => .Err("flag --${flag} expects a whole number"),
+            }
+        },
+        .Bool => {
+            if raw == "true" { w.bool(true); .Ok(()) }
+            else if raw == "false" { w.bool(false); .Ok(()) }
+            else { .Err("flag --${flag} expects true or false") }
+        },
+        .Surface => {
+            match parse_surface_spec(raw) {
+                .Some(sid) => {
+                    write_surface_id(mut w, sid)
+                    .Ok(())
+                },
+                .None => .Err("flag --${flag} expects kind:number (e.g. key_face:1)"),
+            }
+        },
+        .Control => {
+            match parse_control_spec(raw) {
+                .Some(cid) => {
+                    write_control_id(mut w, cid)
+                    .Ok(())
+                },
+                .None => .Err("flag --${flag} expects kind:number (e.g. key:1)"),
+            }
+        },
+        .Json => {
+            let r = try { w.raw(raw)? }
+            match move r {
+                .Ok(()) => .Ok(()),
+                .Err(bad) => .Err("flag --${flag} invalid JSON: ${bad.format()}"),
+            }
+        },
+        .List => {
+            w.begin_array()
+            for part in raw.split(",") {
+                if !part.is_empty() { w.str(part) }
+            }
+            w.end_array()
+            .Ok(())
+        },
+        .Setting => .Err("internal: setting handled separately"),
+    }
+}
+
+/// Convert validated CLI flags into the exact JSON `params` payload for `spec.method`.
+pub fn build_params_json(spec: CommandSpec, flags: [(str, str)]) -> Result<str, str> {
+    // Check required flags.
+    for a in spec.args {
+        if a.required {
+            let present = for f in flags {
+                if f.0 == a.flag { break true }
+            } else {
+                false
+            }
+            if !present {
+                return .Err("missing required flag --${a.flag}")
+            }
+        }
+    }
+
+    let w = std.json.Writer.new()
+    w.begin_object()
+
+    // Group target.* args if any target.* flag is provided.
+    let has_target = for a in spec.args {
+        if a.path.starts_with("target.") { break true }
+    } else {
+        false
+    }
+    if has_target {
+        w.key("target")
+        w.begin_object()
+        for a in spec.args {
+            if a.path.starts_with("target.") {
+                let sub_key = a.path[7u64..a.path.len()]
+                for f in flags {
+                    if f.0 == a.flag {
+                        w.key(sub_key)
+                        match write_json_scalar(mut w, a.kind, f.1, a.flag) {
+                            .Ok(()) => {},
+                            .Err(e) => return .Err(move e),
+                        }
+                        break
+                    }
+                }
+            }
+        }
+        w.end_object()
+    }
+
+    // Group icon.* args if present.
+    let icon_name: Option<str> = for f in flags {
+        if f.0 == "icon" { break .Some(f.1.clone()) }
+    } else {
+        .None
+    }
+    if icon_name is .Some(inm) {
+        w.key("icon")
+        w.begin_object()
+        w.field_str("name", inm)
+        for f in flags {
+            if f.0 == "color" && spec.method == "set_icon" {
+                w.field_str("color", f.1)
+                break
+            }
+        }
+        w.end_object()
+    }
+
+    // Group action.* args for `binding set`.
+    if spec.method == "set_binding" {
+        let kind_opt: Option<str> = for f in flags {
+            if f.0 == "kind" { break .Some(f.1.clone()) }
+        } else {
+            .None
+        }
+        match kind_opt {
+            .None => w.field_null("action"),
+            .Some(kind_id) => {
+                w.key("action")
+                w.begin_object()
+                w.field_str("kind", kind_id)
+                w.key("settings")
+                w.begin_object()
+                for f in flags {
+                    if f.0 == "setting" {
+                        let kv = f.1.split("=")
+                        if kv.len() >= 2u64 {
+                            let sk = kv[0]
+                            let sv = f.1[sk.len() + 1u64..f.1.len()]
+                            w.key(sk)
+                            let raw_try = try { w.raw(sv)? }
+                            if raw_try is .Err(_) {
+                                w.str(sv)
+                            }
+                        }
+                    }
+                }
+                w.end_object()
+                w.end_object()
+            },
+        }
+    }
+
+    // Emit remaining flat args.
+    for a in spec.args {
+        if a.path.starts_with("target.") || a.path.starts_with("icon.") || a.path.starts_with("action.") {
+            continue
+        }
+        for f in flags {
+            if f.0 == a.flag {
+                w.key(a.path)
+                match write_json_scalar(mut w, a.kind, f.1, a.flag) {
+                    .Ok(()) => {},
+                    .Err(e) => return .Err(move e),
+                }
+                break
+            }
+        }
+    }
+
+    w.end_object()
+    .Ok(w.finish())
+}
+
+/// Write `skill_text` to `<dir>/opencraft/SKILL.md`.
+pub fn install_skill(dir: str, skill_text: str) -> Result<str, str> needs { std.sys.Fs } {
+    if !dir.starts_with("/") {
+        return .Err("directory must be an absolute path: ${dir}")
+    }
+    let folder = std.path.join(dir, "opencraft")
+    let mk_res = try { std.sys.Fs.make_dir_all(folder)? }
+    if mk_res is .Err(e) {
+        return .Err("OpenCraft cannot create ${folder}: $e")
+    }
+    let file = std.path.join(folder, "SKILL.md")
+    let wr_res = try { std.sys.write_text(file, skill_text)? }
+    if wr_res is .Err(e) {
+        return .Err("OpenCraft cannot write ${file}: $e")
+    }
+    .Ok(move file)
+}
+
+/// Parse CLI flags supporting both `--flag value` and `--flag=value`.
+pub fn parse_cli_flags(args: [str]) -> Result<Vec<(str, str)>, str> {
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if !a.starts_with("--") {
+            return .Err("unexpected argument \"${a}\"")
+        }
+        let body = a[2u64..a.len()]
+        if body.contains("=") {
+            let eq = for j in 0u64..body.len() {
+                if std.bytes.of_str(body)[j] == 61u8 { break j }
+            } else {
+                0u64
+            }
+            let key = body[0u64..eq].clone()
+            let val = body[eq + 1u64..body.len()].clone()
+            out.push((move key, move val))
+            i += 1u64
+        } else if i + 1u64 < args.len() && !args[i + 1u64].starts_with("--") {
+            out.push((body.clone(), args[i + 1u64].clone()))
+            i += 2u64
+        } else {
+            out.push((body.clone(), "true"))
+            i += 1u64
+        }
+    }
+    .Ok(move out)
+}
+
+/// Execute `opencraft ctl <args...>` returning `(exit_code, stdout, stderr)`.
+pub fn run_ctl(
+    args: [str],
+    sock_path: str,
+    skill_text: str,
+) -> (i32, str, str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+        return (EXIT_DONE, top_help(), "")
+    }
+    if args[0] == "skill" {
+        if args.len() == 1u64 {
+            return (EXIT_DONE, skill_text.clone(), "")
+        }
+        if args[1] == "--help" || args[1] == "-h" {
+            return (EXIT_DONE, "opencraft ctl skill [--install DIRECTORY]\n", "")
+        }
+        if args[1] == "--install" && args.len() == 3u64 {
+            return match install_skill(args[2], skill_text) {
+                .Ok(p) => (EXIT_DONE, "${p}\n", ""),
+                .Err(e) => (EXIT_REFUSED, "", "${e}\n"),
+            }
+        }
+        if args[1].starts_with("--install=") && args.len() == 2u64 {
+            let dir = args[1][10u64..args[1].len()].clone()
+            return match install_skill(dir, skill_text) {
+                .Ok(p) => (EXIT_DONE, "${p}\n", ""),
+                .Err(e) => (EXIT_REFUSED, "", "${e}\n"),
+            }
+        }
+        return (EXIT_ARGUMENTS, "", "Invalid skill arguments.\n")
+    }
+
+    // Match 2-word command name first, then 1-word.
+    let (spec_opt, flag_start): (Option<CommandSpec>, u64) = if args.len() >= 2u64 {
+        match find_command("${args[0]} ${args[1]}") {
+            .Some(s) => (.Some(move s), 2u64),
+            .None => (find_command(args[0]), 1u64),
+        }
+    } else {
+        (find_command(args[0]), 1u64)
+    }
+    let .Some(spec) = spec_opt else {
+        return (EXIT_ARGUMENTS, "", "Unknown command. See `opencraft ctl --help`.\n")
+    }
+    let rest = args[flag_start..args.len()]
+    if rest.len() == 1u64 && (rest[0] == "--help" || rest[0] == "-h") {
+        return (EXIT_DONE, command_help(spec), "")
+    }
+    let flags = match parse_cli_flags(rest) {
+        .Ok(f) => move f,
+        .Err(e) => return (EXIT_ARGUMENTS, "", "${e}\n"),
+    }
+    let params = match build_params_json(spec, flags) {
+        .Ok(p) => move p,
+        .Err(e) => return (EXIT_ARGUMENTS, "", "${e}\n"),
+    }
+    match send_socket_request(sock_path, spec.method, params) {
+        .Ok(result_json) => (EXIT_DONE, "${result_json}\n", ""),
+        .Err((_, text)) => (EXIT_REFUSED, "", "${text}\n"),
+    }
+}

@@ -510,7 +510,7 @@ pub fn parse_hex_id(text: str) -> Option<u64> {
 
 /// Generate a deterministic non-zero pseudo-random id using SplitMix64 mixing.
 @overflow(wrap)
-priv fn next_id_from_seed(seed: u64) -> u64 {
+pub fn next_id_from_seed(seed: u64) -> u64 {
     let z = seed + 0x9E37_79B9_7F4A_7C15u64
     let a = ((z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64)
     let b = ((a ^ (a >> 27u64)) * 0x94D0_49BB_1331_11EBu64)

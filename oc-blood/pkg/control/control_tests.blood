@@ -1,0 +1,178 @@
+namespace oc.control
+
+priv fn drop_td_c(move td: std.r#test.TempDir) needs { std.sys.Fs } {
+    let r = try { td.close()? }
+    match move r {
+        .Ok(()) => {},
+        .Err(std.sys.IoError { .. }) => {},
+    }
+}
+
+priv fn drop_hid_mu_c(move m: std.sync.Mutex<oc.core.FakeHidState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn drop_clk_mu_c(move m: std.sync.Mutex<oc.core.FakeClockState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+test "control protocol v1 handshake, errors, reads, mutations, undo/redo, and redaction" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-ctl-p-")?
+        defer drop_td_c(move td)
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu_c(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu_c(move clk_mu)
+
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+            let link = oc.core.Link.new()
+            let pd = oc.engine.ProfilesDir.new(td.path())
+            let desc = oc.core.descriptors()[0]
+            let icon_tsv = "category\tmedia\tMedia\nicon\tmic\tmedia\taudio\t<path d=\"M12 2v20\"/>\n"
+            let icons = oc.engine.IconSet.parse(icon_tsv)
+            let eng = oc.engine.Engine.new(move link, move pd, desc, oc.engine.IconSet.parse(icon_tsv), [])
+            let mirror = Mirror.new()
+            mirror.drain_from(mut eng)
+
+            // Reject request before hello and close.
+            let (r0, h0, c0) = dispatch_request_line(mut mirror, mut eng, "{\"id\":1,\"method\":\"state\",\"params\":{}}", false, icons, "/Users/demo")
+            assert r0.contains("hello_required")
+            assert !h0 && c0
+
+            // Reject wrong protocol version and close.
+            let (r1, h1, c1) = dispatch_request_line(mut mirror, mut eng, "{\"id\":1,\"method\":\"hello\",\"params\":{\"version\":99}}", false, icons, "/Users/demo")
+            assert r1.contains("version_mismatch")
+            assert !h1 && c1
+
+            // Valid hello succeeds.
+            let (r2, h2, c2) = dispatch_request_line(mut mirror, mut eng, "{\"id\":1,\"method\":\"hello\",\"params\":{\"version\":1}}", false, icons, "/Users/demo")
+            assert r2.contains("\"result\"")
+            assert h2 && !c2
+
+            // Unknown method leaves connection open.
+            let (r3, _, c3) = dispatch_request_line(mut mirror, mut eng, "{\"id\":2,\"method\":\"bogus\",\"params\":{}}", true, icons, "/Users/demo")
+            assert r3.contains("unknown_method")
+            assert !c3
+
+            // Invalid JSON.
+            let (r4, _, c4) = dispatch_request_line(mut mirror, mut eng, "{bad", true, icons, "/Users/demo")
+            assert r4.contains("invalid_request")
+            assert !c4
+
+            // Reads return valid JSON with zero image bytes.
+            let (st_r, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":3,\"method\":\"state\",\"params\":{}}", true, icons, "/Users/demo")
+            assert st_r.contains("\"layout\"") && st_r.contains("\"profiles\"") && st_r.contains("\"connection\"")
+            let (ic_r, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":4,\"method\":\"icons\",\"params\":{\"search\":\"mic\"}}", true, icons, "/Users/demo")
+            assert ic_r.contains("\"mic\"")
+
+            // Undo when empty returns nothing_to_undo.
+            let (ur, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":5,\"method\":\"undo\",\"params\":{}}", true, icons, "/Users/demo")
+            assert ur.contains("nothing_to_undo")
+
+            // Redo when empty returns nothing_to_redo.
+            let (rr, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":6,\"method\":\"redo\",\"params\":{}}", true, icons, "/Users/demo")
+            assert rr.contains("nothing_to_redo")
+
+            // Set label on active page/profile, then undo & redo.
+            let prof_id = mirror.active_profile.clone()
+            let page_id = mirror.active_page_hex() ?? ""
+            let set_lbl = "{\"id\":7,\"method\":\"set_label\",\"params\":{\"target\":{\"profile\":\"${prof_id}\",\"page\":\"${page_id}\",\"folder\":null},\"surface\":{\"kind\":\"key_face\",\"number\":1},\"label\":\"Mute\"}}"
+            let (sl_r, _, _) = dispatch_request_line(mut mirror, mut eng, set_lbl, true, icons, "/Users/demo")
+            assert sl_r.contains("\"result\"")
+            let (ct_r, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":8,\"method\":\"content\",\"params\":{}}", true, icons, "/Users/demo")
+            assert ct_r.contains("\"Mute\"")
+
+            let (ur2, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":9,\"method\":\"undo\",\"params\":{}}", true, icons, "/Users/demo")
+            assert ur2.contains("\"result\"")
+            let (rr2, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":10,\"method\":\"redo\",\"params\":{}}", true, icons, "/Users/demo")
+            assert rr2.contains("\"result\"")
+
+            // Home redaction helper.
+            assert redact_home_text("/Users/demo/Docs/x.png", "/Users/demo") == "~/Docs/x.png"
+            assert redact_home_text("/Users/demo2/x.png", "/Users/demo") == "/Users/demo2/x.png"
+
+            eng.finish()
+        }
+    }
+}
+
+test "ctl CLI parsing, help, skill install, and MCP protocol offline" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-ctl-sk-")?
+        defer drop_td_c(move td)
+        let skill = std.sys.Fs.read_text("assets/skill.md")?
+        let missing_sock = std.path.join(td.path(), "no-such.sock")
+
+        // ctl help & skill & skill --install
+        let (c_h, out_h, _) = run_ctl(["--help"], missing_sock, skill)
+        assert c_h == EXIT_DONE && out_h.contains("surface set-label")
+
+        let (c_s, out_s, _) = run_ctl(["skill"], missing_sock, skill)
+        assert c_s == EXIT_DONE && out_s.contains("opencraft")
+
+        let (c_i, out_i, _) = run_ctl(["skill", "--install", td.path()], missing_sock, skill)
+        assert c_i == EXIT_DONE
+        let installed = std.path.join(std.path.join(td.path(), "opencraft"), "SKILL.md")
+        assert out_i.contains(installed)
+        assert oc.engine.fs_exists(installed)
+
+        // Flag parsing supports both --flag value and --flag=value.
+        let .Ok(flags) = parse_cli_flags(["--profile", "default", "--label=Mute", "--on"]) else {
+            assert false; return
+        }
+        assert flags.len() == 3u64
+        assert flags[0] == ("profile", "default")
+        assert flags[1] == ("label", "Mute")
+        assert flags[2] == ("on", "true")
+
+        // MCP initialize (legacy 2025-11-25).
+        let .Some(init_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", missing_sock, skill) else {
+            assert false; return
+        }
+        assert init_r.contains(MCP_LEGACY) && init_r.contains(MCP_SERVER_NAME)
+
+        // MCP server/discover (modern 2026-07-28).
+        let .Some(disc_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server/discover\",\"params\":{}}", missing_sock, skill) else {
+            assert false; return
+        }
+        assert disc_r.contains(MCP_MODERN)
+
+        // MCP notification produces no response.
+        assert handle_mcp_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", missing_sock, skill).is_none()
+
+        // MCP tools/list exposes all 4 tools.
+        let .Some(tl_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}", missing_sock, skill) else {
+            assert false; return
+        }
+        assert tl_r.contains(TOOL_READ) && tl_r.contains(TOOL_CHANGE) && tl_r.contains(TOOL_REMOVE) && tl_r.contains(TOOL_HELP)
+
+        // MCP opencraft_help works offline.
+        let .Some(hlp_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"opencraft_help\",\"arguments\":{\"command\":\"surface set-label\"}}}", missing_sock, skill) else {
+            assert false; return
+        }
+        assert hlp_r.contains("Set or clear the label") && hlp_r.contains("\"isError\":false")
+
+        // MCP read when OpenCraft is not running returns isError: true gracefully.
+        let .Some(err_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"opencraft_read\",\"arguments\":{\"command\":\"state\"}}}", missing_sock, skill) else {
+            assert false; return
+        }
+        assert err_r.contains("\"isError\":true")
+
+        // MCP config snippets.
+        assert match mcp_config_snippet("claude") { .Ok(s) => s.contains("mcpServers"), .Err(_) => false }
+        assert match mcp_config_snippet("codex") { .Ok(s) => s.contains("mcp_servers"), .Err(_) => false }
+    }
+}
+
+test "unix socket pair end-to-end hello, read, and framing" {
+    provide { std.sys.Host } {
+        let (server_fd, client_fd) = std.sys.Unix.pair()?
+        defer { let _ = try { std.sys.Net.close(move client_fd)? } }
+        defer { let _ = try { std.sys.Net.close(move server_fd)? } }
+
+        write_line_fd(client_fd, "{\"id\":1,\"method\":\"hello\",\"params\":{\"version\":1}}")?
+        let .Some(got) = read_line_fd(server_fd, MAX_LINE)? else { assert false; return }
+        assert got.contains("\"hello\"")
+    }
+}

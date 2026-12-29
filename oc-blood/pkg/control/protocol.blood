@@ -1,0 +1,411 @@
+namespace oc.control
+
+pub const PROTOCOL_VERSION: u32 = 1u32
+pub const SOCKET_FILE_NAME: str = "control.sock"
+pub const MAX_LINE: u64 = 1_048_576u64
+pub const MAX_RESPONSE: u64 = 8_388_608u64
+
+/// Wire error codes for control socket protocol v1.
+@derive(Copy, Eq, Show)
+pub enum ErrorCode {
+    InvalidRequest,
+    UnknownMethod,
+    LineTooLong,
+    HelloRequired,
+    VersionMismatch,
+    InvalidParams,
+    Unavailable,
+    Timeout,
+    ResponseTooLarge,
+    EngineProblem,
+    Busy,
+    NothingToUndo,
+    NothingToRedo,
+}
+
+pub fn ErrorCode.wire_name(c: ErrorCode) -> str {
+    match c {
+        .InvalidRequest => "invalid_request",
+        .UnknownMethod => "unknown_method",
+        .LineTooLong => "line_too_long",
+        .HelloRequired => "hello_required",
+        .VersionMismatch => "version_mismatch",
+        .InvalidParams => "invalid_params",
+        .Unavailable => "unavailable",
+        .Timeout => "timeout",
+        .ResponseTooLarge => "response_too_large",
+        .EngineProblem => "engine_problem",
+        .Busy => "busy",
+        .NothingToUndo => "nothing_to_undo",
+        .NothingToRedo => "nothing_to_redo",
+    }
+}
+
+/// Complete list of all 53 control socket v1 methods.
+pub fn all_methods() -> Vec<str> {
+    [
+        "hello", "state", "layout", "kinds", "icons", "choices", "profiles",
+        "pages", "folders", "content", "device_settings", "history", "connection",
+        "set_label", "set_label_style", "set_color", "set_image", "set_icon", "set_image_crop",
+        "set_binding", "copy_control", "paste_control", "clear_control",
+        "copy_to_all_pages", "move_control",
+        "add_page", "duplicate_page", "rename_page", "move_page", "remove_page", "select_page",
+        "set_background", "set_background_fit",
+        "add_folder", "rename_folder", "move_folder", "remove_folder", "open_folder", "close_folder",
+        "add_profile", "rename_profile", "remove_profile", "select_profile",
+        "set_profile_color", "set_profile_default_label_style", "set_first_page",
+        "set_default_profile", "link_application", "unlink_application",
+        "set_follow_front_application", "export_profile", "import_profile",
+        "set_device_settings", "undo", "redo",
+    ]
+}
+
+pub fn is_known_method(name: str) -> bool {
+    for m in all_methods() {
+        if m == name { return true }
+    }
+    false
+}
+
+pub fn is_read_method(name: str) -> bool {
+    match name {
+        "hello" | "state" | "layout" | "kinds" | "icons" | "choices"
+        | "profiles" | "pages" | "folders" | "content" | "device_settings"
+        | "history" | "connection" => true,
+        _ => false,
+    }
+}
+
+pub fn surface_kind_name(k: oc.core.SurfaceKind) -> str {
+    match k {
+        .KeyFace => "key_face",
+        .BarPanel => "bar_panel",
+        .Background => "background",
+    }
+}
+
+pub fn parse_surface_kind(s: str) -> Option<oc.core.SurfaceKind> {
+    match s {
+        "key_face" => .Some(.KeyFace),
+        "bar_panel" => .Some(.BarPanel),
+        "background" => .Some(.Background),
+        _ => .None,
+    }
+}
+
+pub fn control_kind_name(k: oc.core.ControlKind) -> str {
+    match k {
+        .Key => "key",
+        .Knob => "knob",
+        .BarPanel => "bar_panel",
+        .TouchBar => "touch_bar",
+    }
+}
+
+pub fn parse_control_kind(s: str) -> Option<oc.core.ControlKind> {
+    match s {
+        "key" => .Some(.Key),
+        "knob" => .Some(.Knob),
+        "bar_panel" => .Some(.BarPanel),
+        "touch_bar" => .Some(.TouchBar),
+        _ => .None,
+    }
+}
+
+pub fn gesture_name(g: oc.engine.GestureKind) -> str {
+    match g {
+        .Press => "press",
+        .Release => "release",
+        .LongPress => "long_press",
+        .DoublePress => "double_press",
+        .TurnLeft => "turn_left",
+        .TurnRight => "turn_right",
+        .Push => "push",
+        .Tap => "tap",
+        .SwipeLeft => "swipe_left",
+        .SwipeRight => "swipe_right",
+    }
+}
+
+pub fn parse_gesture(s: str) -> Option<oc.engine.GestureKind> {
+    match s {
+        "press" => .Some(.Press),
+        "long_press" => .Some(.LongPress),
+        "double_press" => .Some(.DoublePress),
+        "turn_left" => .Some(.TurnLeft),
+        "turn_right" => .Some(.TurnRight),
+        "push" => .Some(.Push),
+        "tap" => .Some(.Tap),
+        "swipe_left" => .Some(.SwipeLeft),
+        "swipe_right" => .Some(.SwipeRight),
+        _ => .None,
+    }
+}
+
+/// Parse `"key_face:1"` into `SurfaceId`.
+pub fn parse_surface_spec(spec: str) -> Option<oc.core.SurfaceId> {
+    let parts = spec.split(":")
+    if parts.len() != 2u64 { return .None }
+    let .Some(kind) = parse_surface_kind(parts[0]) else { return .None }
+    let num_res: Option<u64> = try { std.num.parse_u64(parts[1])? }
+    let .Some(n) = num_res else { return .None }
+    if n > 255u64 { return .None }
+    .Some(oc.core.SurfaceId.new(kind, n.to_u8()))
+}
+
+/// Parse `"key:1"` into `ControlId`.
+pub fn parse_control_spec(spec: str) -> Option<oc.core.ControlId> {
+    let parts = spec.split(":")
+    if parts.len() != 2u64 { return .None }
+    let .Some(kind) = parse_control_kind(parts[0]) else { return .None }
+    let num_res: Option<u64> = try { std.num.parse_u64(parts[1])? }
+    let .Some(n) = num_res else { return .None }
+    if n > 255u64 { return .None }
+    .Some(oc.core.ControlId.new(kind, n.to_u8()))
+}
+
+/// Hide the user's home directory prefix as `~` at a path boundary.
+pub fn redact_home_text(s: str, home: str) -> str {
+    if home.is_empty() { s.clone() } else { oc.engine.hide_home_path(s, home) }
+}
+
+/// Encode a JSON-RPC-like v1 success response envelope.
+pub fn encode_ok_raw(id: u64, result_json: str) -> str {
+    "{\"id\":${id},\"result\":${result_json}}"
+}
+
+/// Encode a v1 error response envelope.
+pub fn encode_error(id: Option<u64>, code: ErrorCode, text: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match id {
+        .Some(n) => w.field_u64("id", n),
+        .None => w.field_null("id"),
+    }
+    w.key("error")
+    w.begin_object()
+    w.field_str("code", code.wire_name())
+    w.field_str("text", text)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+/// Parse a `std.json.Value` into an `oc.engine.Value`.
+pub fn json_to_engine_value(v: std.json.Value) -> Option<oc.engine.Value> {
+    match v.kind() {
+        .Str => match v.as_str() {
+            .Some(s) => .Some(.Text(s)),
+            .None => .None,
+        },
+        .Number => match v.as_i64() {
+            .Some(n) => .Some(.Integer(n)),
+            .None => .None,
+        },
+        .Bool => match v.as_bool() {
+            .Some(b) => .Some(.Boolean(b)),
+            .None => .None,
+        },
+        .Array => {
+            let out: Vec<oc.engine.Value> = []
+            let n = v.len()
+            for i in 0u64..n {
+                match v.at_view(i) {
+                    .Some(item) => match json_to_engine_value(item.clone()) {
+                        .Some(ev) => out.push(move ev),
+                        .None => return .None,
+                    },
+                    .None => return .None,
+                }
+            }
+            .Some(.List(move out))
+        },
+        .Object => {
+            let encoded = v.encode()
+            let cur = std.json.Cursor.new(std.bytes.of_str(encoded))
+            let out: Vec<(str, oc.engine.Value)> = []
+            let c_res: Result<(), std.json.Bad> = try {
+                loop {
+                    match cur.next_field()? {
+                        .None => break,
+                        .Some(f) => {
+                            let k = f.key_str()?
+                            let raw_val = std.text.from_utf8_lossy(f.value.raw()?)
+                            let parsed_sub = std.json.Value.parse(raw_val)?
+                            match json_to_engine_value(parsed_sub) {
+                                .Some(ev) => out.push((move k, move ev)),
+                                .None => return .None,
+                            }
+                        },
+                    }
+                }
+            }
+            match move c_res {
+                .Ok(()) => .Some(.Table(move out)),
+                .Err(_) => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Write an `oc.engine.Value` directly into a `std.json.Writer`, redacting home paths on strings.
+pub fn write_engine_value(mut w: std.json.Writer, v: oc.engine.Value, home: str) {
+    match v {
+        .Text(s) => w.str(redact_home_text(s, home)),
+        .Integer(n) => w.i64(n),
+        .Boolean(b) => w.bool(b),
+        .List(items) => {
+            w.begin_array()
+            for item in items {
+                write_engine_value(mut w, item, home)
+            }
+            w.end_array()
+        },
+        .Table(entries) => {
+            w.begin_object()
+            for pair in entries {
+                w.key(pair.0)
+                write_engine_value(mut w, pair.1, home)
+            }
+            w.end_object()
+        },
+    }
+}
+
+pub fn write_action(mut w: std.json.Writer, a: oc.engine.Action, home: str) {
+    w.begin_object()
+    w.field_str("kind", a.kind)
+    w.key("settings")
+    w.begin_object()
+    for pair in a.settings {
+        w.key(pair.0)
+        write_engine_value(mut w, pair.1, home)
+    }
+    w.end_object()
+    w.end_object()
+}
+
+pub fn parse_action_json(v: std.json.Value) -> Option<oc.engine.Action> {
+    let kind_v = v.get_view("kind") ?? return .None
+    let kind = kind_v.as_str() ?? return .None
+    if kind.trim().is_empty() { return .None }
+    let settings: Vec<(str, oc.engine.Value)> = match v.get_view("settings") {
+        .None => [],
+        .Some(sv) => match json_to_engine_value(sv.clone()) {
+            .Some(.Table(entries)) => move entries,
+            _ => return .None,
+        },
+    }
+    .Some(oc.engine.Action { kind: move kind, settings: move settings })
+}
+
+pub fn write_surface_id(mut w: std.json.Writer, id: oc.core.SurfaceId) {
+    w.begin_object()
+    w.field_str("kind", surface_kind_name(id.kind))
+    w.field_u64("number", id.number.to_u64())
+    w.end_object()
+}
+
+pub fn write_control_id(mut w: std.json.Writer, id: oc.core.ControlId) {
+    w.begin_object()
+    w.field_str("kind", control_kind_name(id.kind))
+    w.field_u64("number", id.number.to_u64())
+    w.end_object()
+}
+
+pub fn parse_surface_id_json(v: std.json.Value) -> Option<oc.core.SurfaceId> {
+    let kv = v.get_view("kind") ?? return .None
+    let ks = kv.as_str() ?? return .None
+    let .Some(kind) = parse_surface_kind(ks) else { return .None }
+    let nv = v.get_view("number") ?? return .None
+    let n = nv.as_u64() ?? return .None
+    if n > 255u64 { return .None }
+    .Some(oc.core.SurfaceId.new(kind, n.to_u8()))
+}
+
+pub fn parse_control_id_json(v: std.json.Value) -> Option<oc.core.ControlId> {
+    let kv = v.get_view("kind") ?? return .None
+    let ks = kv.as_str() ?? return .None
+    let .Some(kind) = parse_control_kind(ks) else { return .None }
+    let nv = v.get_view("number") ?? return .None
+    let n = nv.as_u64() ?? return .None
+    if n > 255u64 { return .None }
+    .Some(oc.core.ControlId.new(kind, n.to_u8()))
+}
+
+pub fn write_opt_hex_id(mut w: std.json.Writer, key: str, id: Option<u64>) {
+    match id {
+        .Some(v) => w.field_str(key, oc.engine.format_hex_id(v)),
+        .None => w.field_null(key),
+    }
+}
+
+pub fn write_opt_str(mut w: std.json.Writer, key: str, val: Option<str>) {
+    match val {
+        .Some(s) => w.field_str(key, s),
+        .None => w.field_null(key),
+    }
+}
+
+pub fn write_device_settings(mut w: std.json.Writer, s: oc.engine.DeviceSettings) {
+    w.begin_object()
+    w.field_u64("brightness", s.brightness.to_u64())
+    w.field_u64("screen_off_minutes", s.screen_off_minutes.to_u64())
+    w.field_bool("haptic", s.haptic)
+    w.key("knob_lights")
+    w.begin_object()
+    w.field_str("mode", s.knob_lights.mode.name())
+    w.field_u64("brightness", s.knob_lights.brightness.to_u64())
+    w.key("colors")
+    w.begin_array()
+    for c in s.knob_lights.colors {
+        w.str(c.to_hex())
+    }
+    w.end_array()
+    w.end_object()
+    w.end_object()
+}
+
+pub fn parse_device_settings_json(v: std.json.Value, fallback: oc.engine.DeviceSettings) -> oc.engine.DeviceSettings {
+    let out = fallback.clone()
+    if v.get_view("brightness") is .Some(bv) {
+        if bv.as_u64() is .Some(b) { out.brightness = std.num.min(b, 100u64).to_u8() }
+    }
+    if v.get_view("screen_off_minutes") is .Some(sv) {
+        if sv.as_u64() is .Some(s) { out.screen_off_minutes = std.num.min(s, 1440u64).to_u16() }
+    }
+    if v.get_view("haptic") is .Some(hv) {
+        if hv.as_bool() is .Some(h) { out.haptic = h }
+    }
+    if v.get_view("knob_lights") is .Some(kv) {
+        if kv.get_view("mode") is .Some(mv) {
+            if mv.as_str() is .Some(ms) {
+                if oc.engine.KnobLightMode.from_name(ms) is .Some(m) {
+                    out.knob_lights.mode = m
+                }
+            }
+        }
+        if kv.get_view("brightness") is .Some(kbv) {
+            if kbv.as_u64() is .Some(kb) {
+                out.knob_lights.brightness = std.num.clamp(kb, 1u64, 100u64).to_u8()
+            }
+        }
+        if kv.get_view("colors") is .Some(cv) {
+            let colors: Vec<oc.engine.Color> = []
+            for i in 0u64..cv.len() {
+                if cv.at_view(i) is .Some(iv) {
+                    if iv.as_str() is .Some(cs) {
+                        if oc.engine.Color.parse(cs) is .Some(c) {
+                            colors.push(c)
+                        }
+                    }
+                }
+            }
+            if !colors.is_empty() {
+                out.knob_lights.colors = move colors
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,413 @@
+namespace oc.control
+
+/// Mirror of public engine state exposed over the control socket.
+/// Intentionally holds NO rendered image bytes, NO serial numbers, and NO logs.
+pub struct Mirror {
+    pub layout: Option<oc.engine.DeviceLayout>,
+    pub kinds: Vec<oc.engine.KindDescription>,
+    pub profiles: Vec<oc.engine.ProfileEntry>,
+    pub active_profile: str,
+    pub default_profile: str,
+    pub follow_front: bool,
+    pub page_names: Vec<str>,
+    pub page_ids: Vec<u64>,
+    pub location: oc.engine.Location,
+    pub first_page: u64,
+    pub folders: Vec<oc.engine.FolderEntry>,
+    pub bindings: Vec<oc.engine.BindingState>,
+    pub surfaces: Vec<(oc.core.SurfaceId, oc.engine.SurfaceContent)>,
+    pub background: Option<oc.engine.Background>,
+    pub device_settings: oc.engine.DeviceSettings,
+    pub undo_name: Option<str>,
+    pub redo_name: Option<str>,
+    pub connected: bool,
+    pub firmware: Option<str>,
+}
+
+pub fn Mirror.new() -> Mirror {
+    let sup = oc.core.descriptors()[0].settings
+    Mirror {
+        layout: .None,
+        kinds: [],
+        profiles: [],
+        active_profile: "",
+        default_profile: "",
+        follow_front: true,
+        page_names: [],
+        page_ids: [],
+        location: oc.engine.Location.start(),
+        first_page: 0u64,
+        folders: [],
+        bindings: [],
+        surfaces: [],
+        background: .None,
+        device_settings: oc.engine.DeviceSettings.defaults(sup),
+        undo_name: .None,
+        redo_name: .None,
+        connected: false,
+        firmware: .None,
+    }
+}
+
+pub fn Mirror.apply_event(mut m: Mirror, ev: oc.engine.Event) {
+    match ev {
+        .Layout(layout) => m.layout = .Some(layout.clone()),
+        .Kinds(kinds) => m.kinds = kinds.clone(),
+        .Profiles { profiles, active, default, .. } => {
+            m.profiles = profiles.clone()
+            m.active_profile = active.clone()
+            m.default_profile = default.clone()
+        },
+        .FollowFrontApplication(on) => m.follow_front = on,
+        .Pages { names, ids, location, first, folders } => {
+            m.page_names = names.clone()
+            m.page_ids = ids.clone()
+            m.location = location.clone()
+            m.first_page = first
+            m.folders = folders.clone()
+            m.bindings = []
+        },
+        .Binding(bs) => {
+            let found = for i in 0u64..m.bindings.len() {
+                if m.bindings[i].binding == bs.binding {
+                    m.bindings[i] = bs.clone()
+                    break true
+                }
+            } else {
+                false
+            }
+            if !found { m.bindings.push(bs.clone()) }
+        },
+        .History { undo, redo } => {
+            m.undo_name = undo.clone()
+            m.redo_name = redo.clone()
+        },
+        .DeviceSettings(ds) => m.device_settings = ds.clone(),
+        .Surface(ss) => {
+            let found = for i in 0u64..m.surfaces.len() {
+                if m.surfaces[i].0 == ss.id {
+                    m.surfaces[i].1 = ss.content.clone()
+                    break true
+                }
+            } else {
+                false
+            }
+            if !found { m.surfaces.push((ss.id, ss.content.clone())) }
+        },
+        .Background(bg) => m.background = bg.background.clone(),
+        .Connected => m.connected = true,
+        .Firmware(fw) => m.firmware = fw.clone(),
+        .Disconnected => {
+            m.connected = false
+            m.firmware = .None
+        },
+        _ => {},
+    }
+}
+
+pub fn Mirror.drain_from(mut m: Mirror, mut eng: oc.engine.Engine) {
+    let evs = eng.drain_events()
+    for ev in evs {
+        m.apply_event(ev)
+    }
+}
+
+pub fn Mirror.active_page_hex(m: Mirror) -> Option<str> {
+    if m.location.page < m.page_ids.len() {
+        .Some(oc.engine.format_hex_id(m.page_ids[m.location.page]))
+    } else {
+        .None
+    }
+}
+
+pub fn Mirror.page_number_of_hex(m: Mirror, hex: str) -> Option<u64> {
+    let .Some(pid) = oc.engine.parse_hex_id(hex) else { return .None }
+    for i in 0u64..m.page_ids.len() {
+        if m.page_ids[i] == pid { return .Some(i) }
+    }
+    .None
+}
+
+priv fn write_face_json(mut w: std.json.Writer, f: oc.engine.SurfaceFace, home: str) {
+    w.begin_object()
+    write_opt_str(mut w, "label", f.label)
+    match f.color {
+        .Some(c) => w.field_str("color", c.to_hex()),
+        .None => w.field_null("color"),
+    }
+    match f.image {
+        .Some(p) => w.field_str("image", redact_home_text(p, home)),
+        .None => w.field_null("image"),
+    }
+    match f.icon {
+        .Some(ic) => {
+            w.key("icon")
+            w.begin_object()
+            w.field_str("name", ic.name)
+            match ic.color {
+                .Some(c) => w.field_str("color", c.to_hex()),
+                .None => w.field_null("color"),
+            }
+            w.end_object()
+        },
+        .None => w.field_null("icon"),
+    }
+    w.end_object()
+}
+
+pub fn json_layout(m: Mirror) -> str {
+    let w = std.json.Writer.new()
+    match m.layout {
+        .None => {
+            w.begin_object()
+            w.field_str("model", "")
+            w.key("surfaces")
+            w.begin_array()
+            w.end_array()
+            w.key("controls")
+            w.begin_array()
+            w.end_array()
+            w.end_object()
+        },
+        .Some(l) => {
+            w.begin_object()
+            w.field_str("name", l.name)
+            w.field_u64("display_width", l.display_width.to_u64())
+            w.field_u64("display_height", l.display_height.to_u64())
+            w.key("surfaces")
+            w.begin_array()
+            for s in l.surfaces {
+                w.begin_object()
+                w.key("id")
+                write_surface_id(mut w, s.id)
+                w.field_u64("width", s.width.to_u64())
+                w.field_u64("height", s.height.to_u64())
+                w.field_u64("x", s.x.to_u64())
+                w.field_u64("y", s.y.to_u64())
+                w.end_object()
+            }
+            w.end_array()
+            w.key("controls")
+            w.begin_array()
+            for c in l.controls {
+                w.begin_object()
+                w.key("id")
+                write_control_id(mut w, c.id)
+                w.field_u64("row", c.row.to_u64())
+                w.field_u64("column", c.column.to_u64())
+                match c.surface {
+                    .Some(sid) => {
+                        w.key("surface")
+                        write_surface_id(mut w, sid)
+                    },
+                    .None => w.field_null("surface"),
+                }
+                w.key("gestures")
+                w.begin_array()
+                match c.id.kind {
+                    .Key => { w.str("press"); w.str("long_press"); w.str("double_press") },
+                    .Knob => { w.str("turn_left"); w.str("turn_right"); w.str("push") },
+                    .BarPanel => { w.str("tap") },
+                    .TouchBar => { w.str("swipe_left"); w.str("swipe_right") },
+                }
+                w.end_array()
+                w.end_object()
+            }
+            w.end_array()
+            w.end_object()
+        },
+    }
+    w.finish()
+}
+
+pub fn json_kinds(m: Mirror) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for k in m.kinds {
+        w.begin_object()
+        w.field_str("kind", k.kind)
+        w.field_str("name", k.name)
+        w.field_str("group", k.group)
+        write_opt_str(mut w, "icon", k.icon)
+        write_opt_str(mut w, "help", k.help)
+        w.field_bool("needs_accessibility", k.needs_accessibility)
+        w.field_bool("folder_back", k.folder_back)
+        w.key("fields")
+        w.begin_array()
+        for f in k.fields {
+            w.begin_object()
+            w.field_str("key", f.key)
+            w.field_str("label", f.label)
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}
+
+pub fn json_icons(icons: oc.engine.IconSet, search: Option<str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    let idxs = match search {
+        .Some(q) => icons.search(q, 200u64),
+        .None => icons.search("", 0u64),
+    }
+    for i in idxs {
+        w.str(icons.icons[i].name)
+    }
+    w.end_array()
+    w.finish()
+}
+
+pub fn json_profiles(m: Mirror) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("active", m.active_profile)
+    w.field_str("default", m.default_profile)
+    w.field_bool("follow_front_application", m.follow_front)
+    w.key("profiles")
+    w.begin_array()
+    for p in m.profiles {
+        w.begin_object()
+        w.field_str("id", p.id)
+        w.field_str("name", p.name)
+        match p.color {
+            .Some(c) => w.field_str("color", c.to_hex()),
+            .None => w.field_null("color"),
+        }
+        w.field_bool("default", p.is_default)
+        w.key("applications")
+        w.begin_array()
+        for a in p.applications {
+            w.begin_object()
+            w.field_str("bundle_id", a.bundle_id)
+            w.field_str("name", a.name)
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+pub fn json_pages(m: Mirror) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("profile", m.active_profile)
+    w.key("pages")
+    w.begin_array()
+    for i in 0u64..m.page_names.len() {
+        w.begin_object()
+        if i < m.page_ids.len() {
+            w.field_str("id", oc.engine.format_hex_id(m.page_ids[i]))
+        }
+        w.field_str("name", m.page_names[i])
+        w.field_bool("first", i == m.first_page)
+        w.end_object()
+    }
+    w.end_array()
+    w.key("location")
+    w.begin_object()
+    write_opt_str(mut w, "page", m.active_page_hex())
+    w.key("open")
+    w.begin_array()
+    for fid in m.location.open {
+        w.str(oc.engine.format_hex_id(fid))
+    }
+    w.end_array()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+pub fn json_folders(m: Mirror) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("profile", m.active_profile)
+    w.key("folders")
+    w.begin_array()
+    for f in m.folders {
+        w.begin_object()
+        w.field_str("id", oc.engine.format_hex_id(f.id))
+        w.field_str("name", f.name)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+pub fn json_content(m: Mirror, home: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("profile", m.active_profile)
+    write_opt_str(mut w, "page", m.active_page_hex())
+    write_opt_hex_id(mut w, "folder", m.location.last_folder())
+    w.key("surfaces")
+    w.begin_array()
+    for pair in m.surfaces {
+        w.begin_object()
+        w.key("surface")
+        write_surface_id(mut w, pair.0)
+        w.key("base")
+        write_face_json(mut w, pair.1.base, home)
+        match pair.1.on_face {
+            .Some(onf) => {
+                w.key("on")
+                write_face_json(mut w, onf, home)
+            },
+            .None => w.field_null("on"),
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.key("bindings")
+    w.begin_array()
+    for bs in m.bindings {
+        if bs.action is .Some(act) {
+            w.begin_object()
+            w.key("control")
+            write_control_id(mut w, bs.binding.control)
+            w.field_str("gesture", gesture_name(bs.binding.gesture))
+            w.field_bool("available", bs.available)
+            w.key("action")
+            write_action(mut w, act, home)
+            w.end_object()
+        }
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+pub fn json_device_settings(m: Mirror) -> str {
+    let w = std.json.Writer.new()
+    write_device_settings(mut w, m.device_settings)
+    w.finish()
+}
+
+pub fn json_history(m: Mirror) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    write_opt_str(mut w, "undo", m.undo_name)
+    write_opt_str(mut w, "redo", m.redo_name)
+    w.end_object()
+    w.finish()
+}
+
+pub fn json_connection(m: Mirror) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_bool("connected", m.connected)
+    write_opt_str(mut w, "firmware", m.firmware)
+    w.end_object()
+    w.finish()
+}
+
+pub fn json_state(m: Mirror, home: str) -> str {
+    "{\"layout\":${json_layout(m)},\"profiles\":${json_profiles(m)},\"pages\":${json_pages(m)},\"folders\":${json_folders(m)},\"content\":${json_content(m, home)},\"device_settings\":${json_device_settings(m)},\"history\":${json_history(m)},\"connection\":${json_connection(m)}}"
+}
