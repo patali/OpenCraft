@@ -1,0 +1,194 @@
+namespace oc.engine
+
+pub const HISTORY_LIMIT: u64 = 100u64
+pub const KEPT_HISTORIES: u64 = 8u64
+
+/// Edit target used for coalescing typing into one undo step (decision 0030).
+@derive(Copy, Eq, Show)
+pub enum EditTarget {
+    Label { page: u64, folder: Option<u64>, surface: oc.core.SurfaceId, on: bool },
+    PageName { page: u64 },
+    FolderName { folder: u64 },
+    Binding(BindingId),
+}
+
+/// Snapshot of the pages and folders of a profile.
+@derive(Eq, Show)
+pub struct SavedProfile {
+    pub pages: Vec<Page>,
+    pub folders: Vec<Folder>,
+}
+
+priv struct HistoryStep {
+    name: str,
+    snapshot: SavedProfile,
+    undo_place: Location,
+    redo_place: Location,
+}
+
+priv struct KeptHistory {
+    profile: str,
+    undo: Vec<HistoryStep>,
+    redo: Vec<HistoryStep>,
+}
+
+/// Undo/redo history for the active profile plus cached histories for recently visited profiles.
+pub struct History {
+    undo: Vec<HistoryStep>,
+    redo: Vec<HistoryStep>,
+    kept: Vec<KeptHistory>,
+    pub text_edit: bool,
+    open_target: Option<EditTarget>,
+}
+
+pub fn History.new() -> History {
+    History {
+        undo: [],
+        redo: [],
+        kept: [],
+        text_edit: false,
+        open_target: .None,
+    }
+}
+
+pub fn History.names(h: History) -> (Option<str>, Option<str>) {
+    let u: Option<str> = if h.undo.is_empty() {
+        .None
+    } else {
+        .Some(h.undo[h.undo.len() - 1u64].name.clone())
+    }
+    let r: Option<str> = if h.redo.is_empty() {
+        .None
+    } else {
+        .Some(h.redo[h.redo.len() - 1u64].name.clone())
+    }
+    (move u, move r)
+}
+
+pub fn History.start_text_edit(mut h: History) {
+    h.text_edit = true
+}
+
+pub fn History.end_text_edit(mut h: History) {
+    h.text_edit = false
+    h.open_target = .None
+}
+
+pub fn History.joins(h: History, target: Option<EditTarget>) -> bool {
+    h.text_edit && target.is_some() && h.open_target == target
+}
+
+pub fn History.joined(mut h: History, pages: [Page], folders: [Folder], place: Location) {
+    if h.undo.is_empty() { return }
+    let last_idx = h.undo.len() - 1u64
+    h.undo[last_idx].redo_place = place.clone()
+    if h.undo[last_idx].snapshot.pages == pages && h.undo[last_idx].snapshot.folders == folders {
+        let _ = vec_pop(mut h.undo)
+        h.open_target = .None
+    }
+}
+
+pub fn History.push(
+    mut h: History,
+    move name: str,
+    target: Option<EditTarget>,
+    move before: SavedProfile,
+    move undo_place: Location,
+    move redo_place: Location,
+) {
+    h.redo.clear()
+    h.undo.push(HistoryStep {
+        name: move name,
+        snapshot: move before,
+        undo_place: move undo_place,
+        redo_place: move redo_place,
+    })
+    if h.undo.len() > HISTORY_LIMIT {
+        let _ = vec_drop(mut h.undo, 0u64)
+    }
+    h.open_target = if h.text_edit { target } else { .None }
+}
+
+pub fn History.pop_undo(mut h: History) -> Option<(str, SavedProfile, Location, Location)> {
+    h.open_target = .None
+    let .Some(step) = vec_pop(mut h.undo) else { return .None }
+    .Some((step.name, step.snapshot, step.undo_place, step.redo_place))
+}
+
+pub fn History.push_redo(
+    mut h: History,
+    move name: str,
+    move after: SavedProfile,
+    move undo_place: Location,
+    move redo_place: Location,
+) {
+    h.redo.push(HistoryStep {
+        name: move name,
+        snapshot: move after,
+        undo_place: move undo_place,
+        redo_place: move redo_place,
+    })
+}
+
+pub fn History.pop_redo(mut h: History) -> Option<(str, SavedProfile, Location, Location)> {
+    h.open_target = .None
+    let .Some(step) = vec_pop(mut h.redo) else { return .None }
+    .Some((step.name, step.snapshot, step.undo_place, step.redo_place))
+}
+
+pub fn History.push_undo_from_redo(
+    mut h: History,
+    move name: str,
+    move before: SavedProfile,
+    move undo_place: Location,
+    move redo_place: Location,
+) {
+    h.undo.push(HistoryStep {
+        name: move name,
+        snapshot: move before,
+        undo_place: move undo_place,
+        redo_place: move redo_place,
+    })
+}
+
+pub fn History.switch_profile(mut h: History, move old_id: str, new_id: str) {
+    let old_undo = std.mem.replace(mut h.undo, [])
+    let old_redo = std.mem.replace(mut h.redo, [])
+    h.open_target = .None
+    h.text_edit = false
+    if !old_undo.is_empty() || !old_redo.is_empty() {
+        // Drop any stale slot for old_id.
+        for i in 0u64..h.kept.len() {
+            if h.kept[i].profile == old_id {
+                let _ = vec_drop(mut h.kept, i)
+                break
+            }
+        }
+        h.kept.push(KeptHistory {
+            profile: move old_id,
+            undo: move old_undo,
+            redo: move old_redo,
+        })
+        if h.kept.len() > KEPT_HISTORIES {
+            let _ = vec_drop(mut h.kept, 0u64)
+        }
+    }
+    for i in 0u64..h.kept.len() {
+        if h.kept[i].profile == new_id {
+            if vec_take(mut h.kept, i) is .Some(restored) {
+                h.undo = move restored.undo
+                h.redo = move restored.redo
+            }
+            break
+        }
+    }
+}
+
+pub fn History.forget(mut h: History, id: str) {
+    for i in 0u64..h.kept.len() {
+        if h.kept[i].profile == id {
+            let _ = vec_drop(mut h.kept, i)
+            break
+        }
+    }
+}

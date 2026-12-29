@@ -1,0 +1,223 @@
+namespace oc.engine
+
+/// Ownership info for one application link shown in the shell.
+@derive(Eq, Show)
+pub struct LinkOwner {
+    pub profile: str,
+    pub bundle_id: str,
+    pub applies: bool,
+}
+
+/// One profile entry in the profile list sent to shells.
+@derive(Eq, Show)
+pub struct ProfileEntry {
+    pub id: str,
+    pub name: str,
+    pub color: Option<Color>,
+    pub applications: Vec<ApplicationLink>,
+    pub applied: Vec<str>,
+    pub link_owners: Vec<LinkOwner>,
+    pub is_default: bool,
+}
+
+pub fn ProfileEntry.empty(move id: str, move name: str) -> ProfileEntry {
+    ProfileEntry {
+        id: move id,
+        name: move name,
+        color: .None,
+        applications: [],
+        applied: [],
+        link_owners: [],
+        is_default: false,
+    }
+}
+
+/// Updated links for one profile file after a link change.
+@derive(Eq, Show)
+pub struct LinkWrite {
+    pub profile: str,
+    pub links: Vec<ApplicationLink>,
+}
+
+/// All profile link file edits required when linking an application.
+@derive(Eq, Show)
+pub struct LinkChange {
+    pub add: Option<LinkWrite>,
+    pub release: Vec<LinkWrite>,
+}
+
+/// Profiles of one device model sorted by id, plus default mark (decision 0035).
+@derive(Eq, Show)
+pub struct ProfileList {
+    pub entries: Vec<ProfileEntry>,
+    pub default_mark: Option<str>,
+}
+
+pub fn ProfileList.new(move entries_in: Vec<ProfileEntry>, move default_mark: Option<str>) -> ProfileList {
+    let entries = move entries_in
+    entries.sort_by { (a: ProfileEntry, b: ProfileEntry) -> std.Ordering => a.id.cmp(b.id) }
+    let list = ProfileList { entries: move entries, default_mark: move default_mark }
+    list.refresh()
+    list
+}
+
+pub fn ProfileList.find_index(l: ProfileList, id: str) -> Option<u64> {
+    for i in 0u64..l.entries.len() {
+        if l.entries[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn ProfileList.default_id(l: ProfileList) -> Option<str> {
+    if l.default_mark is .Some(m) && l.find_index(m).is_some() {
+        return .Some(m.clone())
+    }
+    for e in l.entries {
+        if e.applied.is_empty() {
+            return .Some(e.id.clone())
+        }
+    }
+    if l.entries.is_empty() { .None } else { .Some(l.entries[0].id.clone()) }
+}
+
+pub fn ProfileList.owner_of(l: ProfileList, bundle_id: str) -> Option<LinkOwner> {
+    for e in l.entries {
+        for app_id in e.applied {
+            if same_bundle(app_id, bundle_id) {
+                return .Some(LinkOwner {
+                    profile: e.id.clone(),
+                    bundle_id: app_id.clone(),
+                    applies: true,
+                })
+            }
+        }
+    }
+    .None
+}
+
+/// Recompute clash order, applied links, link owners, and default mark.
+pub fn ProfileList.refresh(mut l: ProfileList) {
+    let claimed: Vec<(str, str)> = [] // (bundle_id, owner_profile_id)
+    for i in 0u64..l.entries.len() {
+        let applied: Vec<str> = []
+        let owners: Vec<LinkOwner> = []
+        for link in l.entries[i].applications {
+            let existing_owner: Option<str> = .None
+            for pair in claimed {
+                if same_bundle(pair.0, link.bundle_id) {
+                    existing_owner = .Some(pair.1.clone())
+                    break
+                }
+            }
+            match move existing_owner {
+                .None => {
+                    claimed.push((link.bundle_id.clone(), l.entries[i].id.clone()))
+                    applied.push(link.bundle_id.clone())
+                    owners.push(LinkOwner {
+                        profile: l.entries[i].id.clone(),
+                        bundle_id: link.bundle_id.clone(),
+                        applies: true,
+                    })
+                },
+                .Some(owner_id) => {
+                    owners.push(LinkOwner {
+                        profile: move owner_id,
+                        bundle_id: link.bundle_id.clone(),
+                        applies: false,
+                    })
+                },
+            }
+        }
+        l.entries[i].applied = move applied
+        l.entries[i].link_owners = move owners
+    }
+    let def_id = l.default_id()
+    for i in 0u64..l.entries.len() {
+        l.entries[i].is_default = match def_id {
+            .Some(d) => l.entries[i].id == d,
+            .None => false,
+        }
+    }
+}
+
+pub fn ProfileList.upsert(mut l: ProfileList, move entry: ProfileEntry) {
+    if l.find_index(entry.id) is .Some(i) {
+        l.entries[i] = move entry
+    } else {
+        l.entries.push(move entry)
+        l.entries.sort_by { (a: ProfileEntry, b: ProfileEntry) -> std.Ordering => a.id.cmp(b.id) }
+    }
+    l.refresh()
+}
+
+pub fn ProfileList.remove(mut l: ProfileList, id: str) -> Option<(u64, bool)> {
+    let .Some(idx) = l.find_index(id) else { return .None }
+    let _ = vec_drop(mut l.entries, idx)
+    let was_default = match l.default_mark {
+        .Some(m) => m == id,
+        .None => false,
+    }
+    if was_default {
+        l.default_mark = .None
+    }
+    l.refresh()
+    .Some((idx, was_default))
+}
+
+pub fn ProfileList.set_default_mark(mut l: ProfileList, id: str) -> bool {
+    if l.find_index(id).is_none() { return false }
+    if l.default_mark is .Some(m) && m == id { return false }
+    l.default_mark = .Some(id.clone())
+    l.refresh()
+    true
+}
+
+pub fn ProfileList.pin_default(mut l: ProfileList) -> Option<str> {
+    if l.default_mark is .Some(m) && l.find_index(m).is_some() {
+        return .None
+    }
+    let .Some(def_id) = l.default_id() else { return .None }
+    l.default_mark = .Some(def_id.clone())
+    l.refresh()
+    .Some(move def_id)
+}
+
+pub fn ProfileList.plan_link(l: ProfileList, profile_id: str, link: ApplicationLink) -> LinkChange fails { Error } {
+    let .Some(idx) = l.find_index(profile_id) else {
+        fail .NotFound { message: "Profile ${profile_id} does not exist." }
+    }
+    let cur = l.entries[idx].applications.clone()
+    let already = false
+    for existing in cur {
+        if same_bundle(existing.bundle_id, link.bundle_id) {
+            already = true
+            break
+        }
+    }
+    if !already && cur.len() >= MAX_LINKS {
+        fail .Refused { message: "A profile can link at most ${MAX_LINKS} applications." }
+    }
+    let add: Option<LinkWrite> = if already {
+        .None
+    } else {
+        cur.push(link.clone())
+        .Some(LinkWrite { profile: profile_id.clone(), links: move cur })
+    }
+    let release: Vec<LinkWrite> = []
+    for e in l.entries {
+        if e.id == profile_id { continue }
+        let kept: Vec<ApplicationLink> = []
+        let dropped = false
+        for other in e.applications {
+            if same_bundle(other.bundle_id, link.bundle_id) {
+                dropped = true
+            } else {
+                kept.push(other.clone())
+            }
+        }
+        if dropped {
+            release.push(LinkWrite { profile: e.id.clone(), links: move kept })
+        }
+    }
+    LinkChange { add: move add, release: move release }
+}

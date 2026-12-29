@@ -1,0 +1,76 @@
+namespace oc.engine
+
+/// One surface of a device layout message sent to shells (architecture rule 2).
+@derive(Copy, Eq, Show)
+pub struct SurfaceLayout {
+    pub id: oc.core.SurfaceId,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+/// One control of a device layout message sent to shells.
+@derive(Copy, Eq, Show)
+pub struct ControlLayout {
+    pub id: oc.core.ControlId,
+    pub row: u8,
+    pub column: u8,
+    pub surface: Option<oc.core.SurfaceId>,
+    pub feedback_surface: Option<oc.core.SurfaceId>,
+}
+
+/// Complete static layout data for one device model.
+@derive(Eq, Show)
+pub struct DeviceLayout {
+    pub name: str,
+    pub display_width: u16,
+    pub display_height: u16,
+    pub surfaces: Vec<SurfaceLayout>,
+    pub controls: Vec<ControlLayout>,
+    pub settings: oc.core.SettingsSupport,
+}
+
+pub fn DeviceLayout.from_descriptor(d: oc.core.Descriptor) -> DeviceLayout {
+    let sz = d.display_size()
+    let surfaces: Vec<SurfaceLayout> = Vec.with_capacity(d.surfaces.len())
+    for s in d.surfaces {
+        surfaces.push(SurfaceLayout {
+            id: s.id,
+            x: s.x,
+            y: s.y,
+            width: s.width,
+            height: s.height,
+        })
+    }
+    let controls: Vec<ControlLayout> = Vec.with_capacity(d.controls.len())
+    for c in d.controls {
+        controls.push(ControlLayout {
+            id: c.id(),
+            row: c.position.row,
+            column: c.position.column,
+            surface: c.surface,
+            feedback_surface: c.feedback(),
+        })
+    }
+    DeviceLayout {
+        name: d.name.clone(),
+        display_width: sz.0,
+        display_height: sz.1,
+        surfaces: move surfaces,
+        controls: move controls,
+        settings: d.settings,
+    }
+}
+
+pub fn DeviceLayout.of_default_model() -> DeviceLayout {
+    let list = oc.core.descriptors()
+    DeviceLayout.from_descriptor(list[0])
+}
+
+pub fn DeviceLayout.surface(l: DeviceLayout, id: oc.core.SurfaceId) -> Option<SurfaceLayout> {
+    for s in l.surfaces {
+        if s.id == id { return .Some(s) }
+    }
+    .None
+}

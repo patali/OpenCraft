@@ -1,0 +1,106 @@
+namespace oc.engine
+
+/// Decision emitted by the pure automatic profile switch state machine (decision 0035).
+@derive(Eq, Show)
+pub enum SwitchDecision {
+    Nothing,
+    SetCause(ActiveCause),
+    Select { profile: str, cause: ActiveCause },
+}
+
+/// Pure state machine for front-application automatic profile switching (decision 0035).
+@derive(Eq, Show)
+pub struct FrontSwitch {
+    pub follow: bool,
+    pub shell_in_front: bool,
+    pub last_target: Option<str>,
+    pub chosen_in_window: bool,
+    pub before_select: Option<(Option<str>, bool)>,
+}
+
+pub fn FrontSwitch.new(follow: bool) -> FrontSwitch {
+    FrontSwitch {
+        follow,
+        shell_in_front: false,
+        last_target: .None,
+        chosen_in_window: false,
+        before_select: .None,
+    }
+}
+
+pub fn FrontSwitch.set_follow(mut s: FrontSwitch, follow: bool) -> bool {
+    if s.follow == follow { return false }
+    s.follow = follow
+    if follow {
+        s.last_target = .None
+    }
+    true
+}
+
+pub fn FrontSwitch.manual_selection(mut s: FrontSwitch) {
+    if s.shell_in_front {
+        s.chosen_in_window = true
+    }
+}
+
+pub fn FrontSwitch.select_failed(mut s: FrontSwitch) {
+    if s.before_select is .Some(prev) {
+        s.last_target = prev.0.clone()
+        s.chosen_in_window = prev.1
+        s.before_select = .None
+    }
+}
+
+pub fn FrontSwitch.notice(
+    mut s: FrontSwitch,
+    front: FrontApplication,
+    list: ProfileList,
+    active: str,
+    cause: ActiveCause,
+    locked: bool,
+    sleeping: bool,
+) -> SwitchDecision {
+    s.before_select = .None
+    // Rule 1: Shell itself keeps the current profile.
+    if front is .Shell {
+        s.shell_in_front = true
+        return .Nothing
+    }
+    // Rule 2: Lock, sleep, or disabled switch keeps the current profile.
+    if !s.follow || locked || sleeping {
+        s.shell_in_front = false
+        return .Nothing
+    }
+    // Rule 3: Compute target profile and cause.
+    let owner: Option<LinkOwner> = match front {
+        .Bundle(bundle_id) => list.owner_of(bundle_id),
+        .NoBundle | .Shell => .None,
+    }
+    let (target, next_cause): (str, ActiveCause) = match move owner {
+        .Some(o) => (o.profile.clone(), .Linked { bundle_id: o.bundle_id.clone() }),
+        .None => (list.default_id() ?? active.clone(), .Default),
+    }
+    // Rule 4: Select if user chose in window or target changed.
+    let same_target = match s.last_target {
+        .Some(lt) => lt == target,
+        .None => false,
+    }
+    let should_select = s.chosen_in_window || !same_target
+    let decision: SwitchDecision = if !should_select {
+        .Nothing
+    } else if target == active {
+        if cause == next_cause {
+            .Nothing
+        } else {
+            .SetCause(next_cause.clone())
+        }
+    } else {
+        s.before_select = .Some((s.last_target.clone(), s.chosen_in_window))
+        .Select { profile: target.clone(), cause: next_cause.clone() }
+    }
+    // Rule 5: Record state.
+    s.last_target = .Some(move target)
+    s.shell_in_front = false
+    s.chosen_in_window = false
+    decision
+}

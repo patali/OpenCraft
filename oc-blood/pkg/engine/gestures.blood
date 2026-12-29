@@ -1,0 +1,230 @@
+namespace oc.engine
+
+/// Long-press threshold in nanoseconds (500 ms, decision 0042).
+pub const LONG_PRESS_NS: u64 = 500_000_000u64
+
+/// Double-press window in nanoseconds (300 ms, decision 0042).
+pub const DOUBLE_PRESS_NS: u64 = 300_000_000u64
+
+/// Binding capabilities of one key relevant to gesture timing.
+@derive(Copy, Eq, Show)
+pub struct KeyFacts {
+    pub press_receives_release: bool,
+    pub long_press: bool,
+    pub double_press: bool,
+}
+
+pub fn KeyFacts.none() -> KeyFacts {
+    KeyFacts {
+        press_receives_release: false,
+        long_press: false,
+        double_press: false,
+    }
+}
+
+/// Resolved gesture dispatch emitted by `Gestures`.
+@derive(Copy, Eq, Show)
+pub enum Dispatch {
+    Invoke { control: oc.core.ControlId, gesture: GestureKind },
+    HoldStart(oc.core.ControlId),
+    HoldEnd(oc.core.ControlId),
+}
+
+@derive(Copy, Eq, Show)
+priv enum KeyState {
+    DownHold,
+    DownImmediate,
+    DownWaitingLong { deadline_ns: u64, double_press: bool },
+    DownWaitingDouble,
+    WaitingDouble { deadline_ns: u64 },
+    Ignored,
+}
+
+priv fn KeyState.is_down(s: KeyState) -> bool {
+    !(s is .WaitingDouble { .. })
+}
+
+priv fn KeyState.deadline(s: KeyState) -> Option<u64> {
+    match s {
+        .DownWaitingLong { deadline_ns, .. } => .Some(deadline_ns),
+        .WaitingDouble { deadline_ns } => .Some(deadline_ns),
+        _ => .None,
+    }
+}
+
+/// Gesture timer recognizer for long press, double press, and hold (decision 0042).
+/// Keys with no long-press and no double-press binding fire Press with zero delay.
+pub struct Gestures {
+    states: Vec<(oc.core.ControlId, KeyState)>,
+}
+
+pub fn Gestures.new() -> Gestures {
+    Gestures { states: [] }
+}
+
+priv fn push_short(mut out: Vec<Dispatch>, control: oc.core.ControlId) {
+    out.push(.Invoke { control, gesture: .Press })
+    out.push(.Invoke { control, gesture: .Release })
+}
+
+priv fn Gestures.find_idx(g: Gestures, control: oc.core.ControlId) -> Option<u64> {
+    for i in 0u64..g.states.len() {
+        if g.states[i].0 == control { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Gestures.set_state(mut g: Gestures, control: oc.core.ControlId, state: KeyState) {
+    if g.find_idx(control) is .Some(i) {
+        g.states[i].1 = state
+    } else {
+        g.states.push((control, state))
+    }
+}
+
+priv fn Gestures.remove_state(mut g: Gestures, control: oc.core.ControlId) -> Option<KeyState> {
+    let .Some(i) = g.find_idx(control) else { return .None }
+    let .Some(pair) = vec_take(mut g.states, i) else { return .None }
+    .Some(pair.1)
+}
+
+pub fn Gestures.deadline_ns(g: Gestures) -> Option<u64> {
+    let best: Option<u64> = .None
+    for pair in g.states {
+        if pair.1.deadline() is .Some(d) {
+            best = match best {
+                .None => .Some(d),
+                .Some(cur) => .Some(std.num.min(cur, d)),
+            }
+        }
+    }
+    best
+}
+
+pub fn Gestures.any_key_down(g: Gestures) -> bool {
+    for pair in g.states {
+        if pair.1.is_down() { return true }
+    }
+    false
+}
+
+pub fn Gestures.tick(mut g: Gestures, now_ns: u64) -> Vec<Dispatch> {
+    let out: Vec<Dispatch> = []
+    let kept: Vec<(oc.core.ControlId, KeyState)> = []
+    for pair in g.states {
+        let control = pair.0
+        let state = pair.1
+        match state.deadline() {
+            .Some(at) if at <= now_ns => {
+                if state.is_down() {
+                    out.push(.Invoke { control, gesture: .LongPress })
+                    kept.push((control, .Ignored))
+                } else {
+                    push_short(mut out, control)
+                }
+            },
+            _ => kept.push((control, state)),
+        }
+    }
+    g.states = move kept
+    out
+}
+
+pub fn Gestures.input(
+    mut g: Gestures,
+    event: oc.core.InputEvent,
+    now_ns: u64,
+    facts: KeyFacts,
+) -> Vec<Dispatch> {
+    let out = g.tick(now_ns)
+    let control = event.control
+    // Flush any other key waiting for a double-press window.
+    let kept_other: Vec<(oc.core.ControlId, KeyState)> = []
+    for pair in g.states {
+        if pair.0 != control && !pair.1.is_down() {
+            push_short(mut out, pair.0)
+        } else {
+            kept_other.push(pair)
+        }
+    }
+    g.states = move kept_other
+
+    if control.kind != .Key {
+        if GestureKind.from_gesture(event.gesture) is .Some(gk) {
+            out.push(.Invoke { control, gesture: gk })
+        }
+        return out
+    }
+
+    match event.gesture {
+        .Press => {
+            // A different key press means a previous release was lost.
+            let stay: Vec<(oc.core.ControlId, KeyState)> = []
+            for pair in g.states {
+                if pair.0 == control {
+                    stay.push(pair)
+                } else if pair.1 is .DownHold {
+                    out.push(.HoldEnd(pair.0))
+                }
+            }
+            g.states = move stay
+
+            let next_state: KeyState = match g.find_idx(control) {
+                .Some(i) => {
+                    let cur = g.states[i].1
+                    if cur.is_down() {
+                        return out
+                    }
+                    out.push(.Invoke { control, gesture: .DoublePress })
+                    .Ignored
+                },
+                .None => {
+                    if facts.press_receives_release {
+                        out.push(.HoldStart(control))
+                        .DownHold
+                    } else if facts.long_press {
+                        .DownWaitingLong {
+                            deadline_ns: now_ns + LONG_PRESS_NS,
+                            double_press: facts.double_press,
+                        }
+                    } else if facts.double_press {
+                        .DownWaitingDouble
+                    } else {
+                        out.push(.Invoke { control, gesture: .Press })
+                        .DownImmediate
+                    }
+                },
+            }
+            g.set_state(control, next_state)
+        },
+        .Release => {
+            match g.remove_state(control) {
+                .Some(.DownHold) => {
+                    out.push(.HoldEnd(control))
+                    out.push(.Invoke { control, gesture: .Release })
+                },
+                .Some(.DownImmediate) => out.push(.Invoke { control, gesture: .Release }),
+                .Some(.DownWaitingLong { double_press: false, .. }) => push_short(mut out, control),
+                .Some(.DownWaitingLong { double_press: true, .. }) | .Some(.DownWaitingDouble) => {
+                    g.set_state(control, .WaitingDouble { deadline_ns: now_ns + DOUBLE_PRESS_NS })
+                },
+                .Some(.WaitingDouble { deadline_ns }) => {
+                    g.set_state(control, .WaitingDouble { deadline_ns })
+                },
+                .Some(.Ignored) | .None => {},
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+pub fn Gestures.cancel(mut g: Gestures, control: oc.core.ControlId) {
+    if g.remove_state(control) is .Some(st) && st.is_down() {
+        g.set_state(control, .Ignored)
+    }
+}
+
+pub fn Gestures.cancel_all(mut g: Gestures) {
+    g.states.clear()
+}

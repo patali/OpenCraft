@@ -1,0 +1,62 @@
+namespace oc.engine
+
+/// Errors returned by the OpenCraft engine and profile store.
+@derive(Eq, Show)
+pub enum Error {
+    Io { message: str },
+    Toml { message: str },
+    Schema { message: str },
+    NotFound { message: str },
+    Invalid { message: str },
+    Image { message: str },
+    Device { err: oc.core.DeviceError },
+    Refused { message: str },
+}
+
+pub fn Error.describe(e: Error) -> str {
+    match e {
+        .Io { message } => message.clone(),
+        .Toml { message } => "TOML error: ${message}",
+        .Schema { message } => "schema error: ${message}",
+        .NotFound { message } => "not found: ${message}",
+        .Invalid { message } => message.clone(),
+        .Image { message } => "image error: ${message}",
+        .Device { err } => err.describe(),
+        .Refused { message } => message.clone(),
+    }
+}
+
+/// Remove element at `index`, returning `None` if out of range.
+pub fn vec_take<T>(mut v: Vec<T>, index: u64) -> Option<T> {
+    if index >= v.len() { return .None }
+    let r = try { v.remove(index)? }
+    match move r {
+        .Ok(val) => .Some(move val),
+        .Err(std.NotFound) => .None,
+    }
+}
+
+/// Remove element at `index`, returning `true` if removed.
+pub fn vec_drop<T>(mut v: Vec<T>, index: u64) -> bool {
+    vec_take(mut v, index).is_some()
+}
+
+/// Pop last element, returning `None` if empty.
+pub fn vec_pop<T>(mut v: Vec<T>) -> Option<T> {
+    if v.is_empty() { return .None }
+    let r = try { v.pop()? }
+    match move r {
+        .Ok(val) => .Some(move val),
+        .Err(std.NotFound) => .None,
+    }
+}
+
+/// Insert element at `index`, clamping to `v.len()`.
+pub fn vec_insert<T>(mut v: Vec<T>, index: u64, move val: T) {
+    let at = std.num.min(index, v.len())
+    let r = try { v.insert(at, move val)? }
+    match move r {
+        .Ok(()) => {},
+        .Err(std.NotFound) => {},
+    }
+}

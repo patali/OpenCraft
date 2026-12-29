@@ -1,0 +1,144 @@
+namespace oc.engine
+
+/// Parts of a profile that belong to one control on a page.
+@derive(Copy, Eq, Show)
+pub struct ControlParts {
+    pub surface: Option<oc.core.SurfaceId>,
+    pub panel: Option<oc.core.ControlId>,
+}
+
+pub fn ControlParts.of(d: oc.core.Descriptor, control: oc.core.ControlId) -> Option<ControlParts> {
+    let .Some(found) = d.control(control) else { return .None }
+    if found.surface.is_some() {
+        return .Some(ControlParts { surface: found.surface, panel: .None })
+    }
+    let fb: Option<oc.core.SurfaceId> = match found.feedback_surface {
+        .Some(sid) => {
+            match d.surface(sid) {
+                .Some(surf) if surf.slot.is_some() => .Some(sid),
+                _ => .None,
+            }
+        },
+        .None => .None,
+    }
+    let panel: Option<oc.core.ControlId> = match fb {
+        .Some(sid) => {
+            let out: Option<oc.core.ControlId> = .None
+            for c in d.controls {
+                if c.surface is .Some(cs) && cs == sid {
+                    out = .Some(c.id())
+                    break
+                }
+            }
+            out
+        },
+        .None => .None,
+    }
+    .Some(ControlParts { surface: fb, panel })
+}
+
+/// Snapshot of one control's appearance and bindings for Copy/Paste/Move/Clear.
+@derive(Eq, Show)
+pub struct ControlContent {
+    pub kind: oc.core.ControlKind,
+    pub surface: Option<SurfaceContent>,
+    pub bindings: Vec<(GestureKind, Action)>,
+    pub panel: Option<Vec<(GestureKind, Action)>>,
+}
+
+priv fn bindings_of_control(page: Page, control: oc.core.ControlId) -> Vec<(GestureKind, Action)> {
+    let out: Vec<(GestureKind, Action)> = []
+    for item in page.bindings {
+        if item.0 == control {
+            out.push((item.1, item.2.clone()))
+        }
+    }
+    out
+}
+
+pub fn ControlContent.read(page: Page, control: oc.core.ControlId, parts: ControlParts) -> ControlContent {
+    let surface: Option<SurfaceContent> = match parts.surface {
+        .Some(sid) => .Some(page.content(sid)),
+        .None => .None,
+    }
+    let panel: Option<Vec<(GestureKind, Action)>> = match parts.panel {
+        .Some(pid) => .Some(bindings_of_control(page, pid)),
+        .None => .None,
+    }
+    ControlContent {
+        kind: control.kind,
+        surface: move surface,
+        bindings: bindings_of_control(page, control),
+        panel: move panel,
+    }
+}
+
+pub fn ControlContent.empty(kind: oc.core.ControlKind) -> ControlContent {
+    ControlContent {
+        kind,
+        surface: .Some(SurfaceContent.empty()),
+        bindings: [],
+        panel: .Some([]),
+    }
+}
+
+pub fn ControlContent.is_empty(c: ControlContent) -> bool {
+    let surf_empty = match c.surface {
+        .Some(s) => s.is_empty(),
+        .None => true,
+    }
+    let panel_empty = match c.panel {
+        .Some(p) => p.is_empty(),
+        .None => true,
+    }
+    surf_empty && c.bindings.is_empty() && panel_empty
+}
+
+priv fn apply_binding_list(
+    mut page: Page,
+    control: oc.core.ControlId,
+    target: [(GestureKind, Action)],
+) -> bool {
+    let changed = false
+    let existing = bindings_of_control(page, control)
+    for ex in existing {
+        let keep = false
+        for t in target {
+            if t.0 == ex.0 { keep = true; break }
+        }
+        if !keep {
+            if page.set_binding(control, ex.0, .None) {
+                changed = true
+            }
+        }
+    }
+    for t in target {
+        if page.set_binding(control, t.0, .Some(t.1.clone())) {
+            changed = true
+        }
+    }
+    changed
+}
+
+pub fn ControlContent.write(
+    c: ControlContent,
+    mut page: Page,
+    control: oc.core.ControlId,
+    parts: ControlParts,
+) -> bool {
+    let changed = false
+    if parts.surface is .Some(sid) && c.surface is .Some(sc) {
+        if page.set_content(sid, sc.clone()) {
+            changed = true
+        }
+    }
+    if apply_binding_list(mut page, control, c.bindings) {
+        changed = true
+    }
+    if parts.panel is .Some(pid) && c.panel is .Some(pb) {
+        if apply_binding_list(mut page, pid, pb) {
+            changed = true
+        }
+    }
+    changed
+}

@@ -1,0 +1,64 @@
+namespace oc.engine
+
+/// Platform-neutral system power notice translated by the shell (decision 0034).
+@derive(Copy, Eq, Show)
+pub enum PowerNotice {
+    WillSleep,
+    DidWake,
+    DisplaysSleep,
+    DisplaysWake,
+    Locked,
+    Unlocked,
+}
+
+/// Requested device display light state, independent of saved device settings.
+@derive(Copy, Eq, Show)
+pub enum DisplayState {
+    Awake,
+    /// `HAN` with keep-alive: a device input report wakes this state.
+    ScreenOff,
+    /// `DC` then `HAN`: device sends no input report, only the computer wakes it.
+    DeviceSleep,
+}
+
+/// Internal power policy state tracked by the engine.
+@derive(Copy, Eq, Show)
+pub struct PowerState {
+    pub state: DisplayState,
+    pub locked: bool,
+    pub sleeping: bool,
+    pub displays_asleep: bool,
+    pub ready_after_ns: Option<u64>,
+    pub consumed_key: Option<oc.core.ControlId>,
+    pub down_key: Option<oc.core.ControlId>,
+    pub consumed_touch: bool,
+    pub idle_deadline_ns: Option<u64>,
+}
+
+pub fn PowerState.new() -> PowerState {
+    PowerState {
+        state: .Awake,
+        locked: false,
+        sleeping: false,
+        displays_asleep: false,
+        ready_after_ns: .None,
+        consumed_key: .None,
+        down_key: .None,
+        consumed_touch: false,
+        idle_deadline_ns: .None,
+    }
+}
+
+pub fn PowerState.system_off(p: PowerState) -> bool {
+    p.locked || p.sleeping || p.displays_asleep
+}
+
+pub fn PowerState.target_state(p: PowerState) -> DisplayState {
+    if p.sleeping {
+        .DeviceSleep
+    } else if p.locked || p.displays_asleep {
+        .ScreenOff
+    } else {
+        p.state
+    }
+}

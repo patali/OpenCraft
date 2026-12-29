@@ -1,0 +1,862 @@
+namespace oc.engine
+
+pub const DEFAULT_PROFILE_NAME: str = "Default"
+pub const DEFAULT_PAGE_NAME: str = "Page 1"
+pub const SYSTEM_FONT_WORD: str = "system"
+
+pub const DEFAULT_LABEL_SIZE: u8 = 20u8
+pub const DEFAULT_LABEL_BOLD: bool = true
+pub const MIN_LABEL_SIZE: u8 = 10u8
+pub const MAX_LABEL_SIZE: u8 = 80u8
+
+pub const MIN_IMAGE_ZOOM: u16 = 100u16
+pub const MAX_IMAGE_ZOOM: u16 = 400u16
+pub const MAX_IMAGE_PAN: i16 = 1000
+
+pub fn default_model() -> str {
+    let ds = oc.core.descriptors()
+    ds[0].model.clone()
+}
+
+pub fn label_sizes() -> Vec<u8> {
+    [10u8, 12u8, 14u8, 16u8, 18u8, 20u8, 24u8, 28u8, 32u8, 40u8, 48u8, 56u8, 64u8, 72u8, 80u8]
+}
+
+pub fn image_zooms() -> Vec<u16> {
+    [100u16, 125u16, 150u16, 200u16, 250u16, 300u16, 400u16]
+}
+
+/// RGB colour, stored on disk as `#RRGGBB`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+pub fn Color.rgb(r: u8, g: u8, b: u8) -> Color {
+    Color { r, g, b }
+}
+
+pub fn Color.black() -> Color {
+    Color { r: 0u8, g: 0u8, b: 0u8 }
+}
+
+pub fn Color.white() -> Color {
+    Color { r: 255u8, g: 255u8, b: 255u8 }
+}
+
+pub fn Color.to_bytes(c: Color) -> [u8; 3] {
+    [c.r, c.g, c.b]
+}
+
+priv fn hex_upper(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 55u8 + v }
+}
+
+priv fn parse_hex_digit(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { .Some(b - 48u8) }
+    else if b >= 65u8 && b <= 70u8 { .Some(b - 55u8) }
+    else if b >= 97u8 && b <= 102u8 { .Some(b - 87u8) }
+    else { .None }
+}
+
+pub fn Color.to_hex(c: Color) -> str {
+    let buf = std.bytes.Bytes.with_capacity(7u64)
+    buf.push_byte(35u8) // '#'
+    buf.push_byte(hex_upper(c.r >> 4u8))
+    buf.push_byte(hex_upper(c.r & 0xFu8))
+    buf.push_byte(hex_upper(c.g >> 4u8))
+    buf.push_byte(hex_upper(c.g & 0xFu8))
+    buf.push_byte(hex_upper(c.b >> 4u8))
+    buf.push_byte(hex_upper(c.b & 0xFu8))
+    buf.to_str() ?? "#000000"
+}
+
+pub fn Color.parse(text: str) -> Option<Color> {
+    let hex: view str = if text.starts_with("#") { text[1u64..text.len()] } else { text[0u64..text.len()] }
+    if hex.len() != 6u64 {
+        return .None
+    }
+    let vals: [u8; 3] = [0u8, 0u8, 0u8]
+    for i in 0u64..3u64 {
+        let .Some(hi) = parse_hex_digit(hex.byte(i * 2u64)) else { return .None }
+        let .Some(lo) = parse_hex_digit(hex.byte(i * 2u64 + 1u64)) else { return .None }
+        vals[i] = (hi << 4u8) | lo
+    }
+    .Some(Color { r: vals[0], g: vals[1], b: vals[2] })
+}
+
+/// Vertical position of a surface label.
+@derive(Copy, Eq, Hash, Show)
+pub enum LabelPosition {
+    Top,
+    Middle,
+    Bottom,
+    Hidden,
+}
+
+pub fn LabelPosition.key(p: LabelPosition) -> str {
+    match p {
+        .Top => "top",
+        .Middle => "middle",
+        .Bottom => "bottom",
+        .Hidden => "none",
+    }
+}
+
+pub fn LabelPosition.from_key(k: str) -> Option<LabelPosition> {
+    if k == "top" { .Some(.Top) }
+    else if k == "middle" { .Some(.Middle) }
+    else if k == "bottom" { .Some(.Bottom) }
+    else if k == "none" { .Some(.Hidden) }
+    else { .None }
+}
+
+/// Crop zoom and pan for a surface image (decision 0043).
+@derive(Copy, Eq, Hash, Show)
+pub struct ImageCrop {
+    pub zoom: u16,
+    pub x: i16,
+    pub y: i16,
+}
+
+pub fn ImageCrop.fit() -> ImageCrop {
+    ImageCrop { zoom: MIN_IMAGE_ZOOM, x: 0, y: 0 }
+}
+
+pub fn ImageCrop.is_fit(c: ImageCrop) -> bool {
+    c.zoom == MIN_IMAGE_ZOOM && c.x == 0 && c.y == 0
+}
+
+pub fn ImageCrop.clamped(c: ImageCrop) -> ImageCrop {
+    ImageCrop {
+        zoom: std.num.clamp(c.zoom, MIN_IMAGE_ZOOM, MAX_IMAGE_ZOOM),
+        x: std.num.clamp(c.x, -MAX_IMAGE_PAN, MAX_IMAGE_PAN),
+        y: std.num.clamp(c.y, -MAX_IMAGE_PAN, MAX_IMAGE_PAN),
+    }
+}
+
+/// Tri-state for inheritable label style properties (decision 0043).
+@derive(Eq, Hash, Show)
+pub enum Auto<T> {
+    Auto,
+    Value(T),
+}
+
+/// Inheritable label style stored on a surface or as a profile default.
+@derive(Eq, Hash, Show)
+pub struct LabelStyle {
+    pub font: Option<Auto<str>>,
+    pub position: Option<Auto<LabelPosition>>,
+    pub size: Option<u8>,
+    pub color: Option<Auto<Color>>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+}
+
+pub fn LabelStyle.empty() -> LabelStyle {
+    LabelStyle {
+        font: .None,
+        position: .None,
+        size: .None,
+        color: .None,
+        bold: .None,
+        italic: .None,
+        underline: .None,
+    }
+}
+
+/// Fully resolved label style passed to the renderer.
+@derive(Eq, Hash, Show)
+pub struct ResolvedLabelStyle {
+    pub font: Option<str>,
+    pub position: Option<LabelPosition>,
+    pub size: u8,
+    pub color: Option<Color>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+pub fn ResolvedLabelStyle.position_for(r: ResolvedLabelStyle, has_picture: bool) -> LabelPosition {
+    match r.position {
+        .Some(p) => p,
+        .None => if has_picture { .Bottom } else { .Middle },
+    }
+}
+
+priv fn normalize_font_opt(font: Option<Auto<str>>) -> Option<Auto<str>> {
+    match font {
+        .None => .None,
+        .Some(.Auto) => .Some(.Auto),
+        .Some(.Value(name)) => {
+            let trimmed = name.trim()
+            if trimmed.is_empty() {
+                .None
+            } else if trimmed == SYSTEM_FONT_WORD {
+                .Some(.Auto)
+            } else {
+                .Some(.Value(trimmed))
+            }
+        },
+    }
+}
+
+pub fn LabelStyle.resolve(own: LabelStyle, profile_default: LabelStyle) -> ResolvedLabelStyle {
+    let font: Option<str> = match own.font {
+        .Some(.Auto) => .None,
+        .Some(.Value(v)) => .Some(v.clone()),
+        .None => match profile_default.font {
+            .Some(.Value(v)) => .Some(v.clone()),
+            _ => .None,
+        },
+    }
+    let position: Option<LabelPosition> = match own.position {
+        .Some(.Auto) => .None,
+        .Some(.Value(v)) => .Some(v),
+        .None => match profile_default.position {
+            .Some(.Value(v)) => .Some(v),
+            _ => .None,
+        },
+    }
+    let color: Option<Color> = match own.color {
+        .Some(.Auto) => .None,
+        .Some(.Value(v)) => .Some(v),
+        .None => match profile_default.color {
+            .Some(.Value(v)) => .Some(v),
+            _ => .None,
+        },
+    }
+    let size = match own.size {
+        .Some(s) => s,
+        .None => profile_default.size ?? DEFAULT_LABEL_SIZE,
+    }
+    let bold = match own.bold {
+        .Some(b) => b,
+        .None => profile_default.bold ?? DEFAULT_LABEL_BOLD,
+    }
+    let italic = match own.italic {
+        .Some(b) => b,
+        .None => profile_default.italic ?? false,
+    }
+    let underline = match own.underline {
+        .Some(b) => b,
+        .None => profile_default.underline ?? false,
+    }
+    ResolvedLabelStyle {
+        font: move font,
+        position,
+        size,
+        color,
+        bold,
+        italic,
+        underline,
+    }
+}
+
+pub fn LabelStyle.as_own(own: LabelStyle, profile_default: LabelStyle) -> LabelStyle {
+    let r = own.resolve(profile_default)
+    LabelStyle {
+        font: match r.font { .Some(f) => .Some(.Value(f)), .None => .None },
+        position: match r.position { .Some(p) => .Some(.Value(p)), .None => .None },
+        size: .Some(r.size),
+        color: match r.color { .Some(c) => .Some(.Value(c)), .None => .None },
+        bold: .Some(r.bold),
+        italic: .Some(r.italic),
+        underline: .Some(r.underline),
+    }
+}
+
+pub fn LabelStyle.normalized(s: LabelStyle) -> LabelStyle {
+    LabelStyle {
+        font: normalize_font_opt(s.font),
+        position: s.position.clone(),
+        size: match s.size {
+            .Some(v) => .Some(std.num.clamp(v, MIN_LABEL_SIZE, MAX_LABEL_SIZE)),
+            .None => .None,
+        },
+        color: s.color.clone(),
+        bold: s.bold,
+        italic: s.italic,
+        underline: s.underline,
+    }
+}
+
+/// Incremental change to one property of a `LabelStyle`.
+@derive(Eq, Hash, Show)
+pub enum LabelChange {
+    Font(Option<Auto<str>>),
+    Position(Option<Auto<LabelPosition>>),
+    Size(Option<u8>),
+    Color(Option<Auto<Color>>),
+    Bold(Option<bool>),
+    Italic(Option<bool>),
+    Underline(Option<bool>),
+}
+
+pub fn LabelStyle.apply(mut s: LabelStyle, move change: LabelChange) {
+    match move change {
+        .Font(f) => s.font = normalize_font_opt(f),
+        .Position(p) => s.position = p,
+        .Size(sz) => {
+            s.size = match sz {
+                .Some(v) => .Some(std.num.clamp(v, MIN_LABEL_SIZE, MAX_LABEL_SIZE)),
+                .None => .None,
+            }
+        },
+        .Color(c) => s.color = c,
+        .Bold(b) => s.bold = b,
+        .Italic(b) => s.italic = b,
+        .Underline(b) => s.underline = b,
+    }
+}
+
+/// Built-in Lucide icon placed on a surface (decision 0033).
+@derive(Eq, Hash, Show)
+pub struct SurfaceIcon {
+    pub name: str,
+    pub color: Option<Color>,
+}
+
+pub fn SurfaceIcon.new(move name: str) -> SurfaceIcon {
+    SurfaceIcon { name: move name, color: .None }
+}
+
+pub fn SurfaceIcon.is_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// Content of one surface face (base or replacement On face).
+@derive(Eq, Show)
+pub struct SurfaceFace {
+    pub label: Option<str>,
+    pub label_style: LabelStyle,
+    pub color: Option<Color>,
+    pub image: Option<str>,
+    pub icon: Option<SurfaceIcon>,
+    pub image_crop: Option<ImageCrop>,
+}
+
+pub fn SurfaceFace.empty() -> SurfaceFace {
+    SurfaceFace {
+        label: .None,
+        label_style: LabelStyle.empty(),
+        color: .None,
+        image: .None,
+        icon: .None,
+        image_crop: .None,
+    }
+}
+
+pub fn SurfaceFace.is_empty(f: SurfaceFace) -> bool {
+    f.label.is_none()
+        && f.label_style == LabelStyle.empty()
+        && f.color.is_none()
+        && f.image.is_none()
+        && f.icon.is_none()
+        && f.image_crop.is_none()
+}
+
+pub fn SurfaceFace.normalize(mut f: SurfaceFace) {
+    if f.label is .Some(lbl) && lbl.is_empty() {
+        f.label = .None
+    }
+    if f.image.is_none() {
+        f.image_crop = .None
+    } else if f.image_crop is .Some(c) && c.is_fit() {
+        f.image_crop = .None
+    }
+}
+
+/// Content of one surface: base face plus optional replacement On face.
+/// Using `Option<SurfaceFace>` avoids recursive boxing cleanly while
+/// enforcing by construction that an On face can never nest a second On face!
+@derive(Eq, Show)
+pub struct SurfaceContent {
+    pub base: SurfaceFace,
+    pub on_face: Option<SurfaceFace>,
+}
+
+pub fn SurfaceContent.empty() -> SurfaceContent {
+    SurfaceContent {
+        base: SurfaceFace.empty(),
+        on_face: .None,
+    }
+}
+
+pub fn SurfaceContent.is_empty(c: SurfaceContent) -> bool {
+    c.base.is_empty() && c.on_face.is_none()
+}
+
+pub fn SurfaceContent.normalize(mut c: SurfaceContent) {
+    c.base.normalize()
+    if c.on_face is .Some(onf) {
+        let copy = onf.clone()
+        copy.normalize()
+        c.on_face = .Some(move copy)
+    }
+}
+
+pub fn SurfaceContent.face(c: SurfaceContent, on: bool) -> view SurfaceFace from { c } {
+    if on {
+        match c.on_face {
+            .Some(f) => f,
+            .None => c.base,
+        }
+    } else {
+        c.base
+    }
+}
+
+pub fn SurfaceContent.ensure_on_face(mut c: SurfaceContent) {
+    if c.on_face.is_none() {
+        c.on_face = .Some(c.base.clone())
+    }
+}
+
+pub fn SurfaceContent.with_resolved_label_style(c: SurfaceContent, profile_default: LabelStyle) -> SurfaceContent {
+    let base = c.base.clone()
+    base.label_style = base.label_style.as_own(profile_default)
+    let on_face: Option<SurfaceFace> = match c.on_face {
+        .Some(f) => {
+            let nf = f.clone()
+            nf.label_style = nf.label_style.as_own(profile_default)
+            .Some(move nf)
+        },
+        .None => .None,
+    }
+    SurfaceContent { base: move base, on_face: move on_face }
+}
+
+/// How a page background image fits the display (decision 0032).
+@derive(Copy, Eq, Hash, Show)
+pub enum BackgroundFit {
+    Fill,
+    Fit,
+}
+
+pub fn BackgroundFit.key(f: BackgroundFit) -> str {
+    match f {
+        .Fill => "fill",
+        .Fit => "fit",
+    }
+}
+
+pub fn BackgroundFit.from_key(k: str) -> Option<BackgroundFit> {
+    if k == "fill" { .Some(.Fill) }
+    else if k == "fit" { .Some(.Fit) }
+    else { .None }
+}
+
+/// Page background behind keys and bar panels.
+@derive(Eq, Hash, Show)
+pub enum Background {
+    Color(Color),
+    Image { image: str, fit: BackgroundFit },
+}
+
+pub fn Background.image_path(b: Background) -> Option<str> {
+    match b {
+        .Image { image, .. } => .Some(image.clone()),
+        .Color(_) => .None,
+    }
+}
+
+/// Use category for an image file inside a profile directory.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum ImageUse {
+    Surface,
+    Background,
+}
+
+/// Format a non-zero u64 identity as 16 lowercase hexadecimal characters.
+pub fn format_hex_id(id: u64) -> str {
+    let digits = "0123456789abcdef"
+    let b = std.bytes.Bytes.with_capacity(16u64)
+    let shift: u64 = 60u64
+    for _ in 0u64..16u64 {
+        let nib = ((id >> shift) & 0xFu64)
+        b.push_byte(digits.byte(nib))
+        if shift >= 4u64 { shift -= 4u64 }
+    }
+    b.to_str() ?? "0000000000000001"
+}
+
+/// Parse a 16-char lowercase hex non-zero identity.
+pub fn parse_hex_id(text: str) -> Option<u64> {
+    if text.len() != 16u64 { return .None }
+    let acc: u64 = 0u64
+    for i in 0u64..16u64 {
+        let ch = text.byte(i)
+        let nib: u64 = if ch >= 48u8 && ch <= 57u8 {
+            (ch - 48u8).to_u64()
+        } else if ch >= 97u8 && ch <= 102u8 {
+            (ch - 87u8).to_u64()
+        } else {
+            return .None
+        }
+        acc = (acc << 4u64) | nib
+    }
+    if acc == 0u64 { .None } else { .Some(acc) }
+}
+
+/// Generate a deterministic non-zero pseudo-random id using SplitMix64 mixing.
+@overflow(wrap)
+priv fn next_id_from_seed(seed: u64) -> u64 {
+    let z = seed + 0x9E37_79B9_7F4A_7C15u64
+    let a = ((z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64)
+    let b = ((a ^ (a >> 27u64)) * 0x94D0_49BB_1331_11EBu64)
+    let out = b ^ (b >> 31u64)
+    if out == 0u64 { 1u64 } else { out }
+}
+
+/// Generate a fresh non-zero page/folder id using the host entropy source.
+pub fn random_hex_id() -> u64 needs { std.sys.Random } {
+    let raw_res = try { std.sys.Random.bytes(8u64)? }
+    let raw: Vec<u8> = match move raw_res {
+        .Ok(b) => move b,
+        .Err(std.os.Errno { .. }) => return 1u64,
+    }
+    let acc: u64 = 0u64
+    for i in 0u64..std.num.min(raw.len(), 8u64) {
+        acc = (acc << 8u64) | raw[i].to_u64()
+    }
+    if acc == 0u64 { 1u64 } else { acc }
+}
+
+/// One page of surface content and bindings.
+@derive(Eq, Show)
+pub struct Page {
+    pub id: u64,
+    pub name: str,
+    pub background: Option<Background>,
+    pub surfaces: Vec<(oc.core.SurfaceId, SurfaceContent)>,
+    pub bindings: Vec<(oc.core.ControlId, GestureKind, Action)>,
+    pub first: bool,
+}
+
+pub fn Page.new(id: u64, move name: str) -> Page {
+    Page {
+        id: if id == 0u64 { 1u64 } else { id },
+        name: move name,
+        background: .None,
+        surfaces: [],
+        bindings: [],
+        first: false,
+    }
+}
+
+pub fn Page.binding(p: Page, control: oc.core.ControlId, gesture: GestureKind) -> Option<view Action> from { p } {
+    for i in 0u64..p.bindings.len() {
+        if p.bindings[i].0 == control && p.bindings[i].1 == gesture {
+            return .Some(p.bindings[i].2)
+        }
+    }
+    .None
+}
+
+pub fn Page.set_binding(
+    mut p: Page,
+    control: oc.core.ControlId,
+    gesture: GestureKind,
+    move action: Option<Action>,
+) -> bool {
+    for i in 0u64..p.bindings.len() {
+        if p.bindings[i].0 == control && p.bindings[i].1 == gesture {
+            match move action {
+                .Some(a) => {
+                    if p.bindings[i].2 == a {
+                        return false
+                    }
+                    p.bindings[i].2 = move a
+                    return true
+                },
+                .None => {
+                    let _ = vec_drop(mut p.bindings, i)
+                    return true
+                },
+            }
+        }
+    }
+    match move action {
+        .Some(a) => {
+            p.bindings.push((control, gesture, move a))
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn Page.content(p: Page, surface: oc.core.SurfaceId) -> SurfaceContent {
+    for i in 0u64..p.surfaces.len() {
+        if p.surfaces[i].0 == surface {
+            return p.surfaces[i].1.clone()
+        }
+    }
+    SurfaceContent.empty()
+}
+
+pub fn Page.set_content(mut p: Page, surface: oc.core.SurfaceId, move next_raw: SurfaceContent) -> bool {
+    let next = move next_raw
+    next.normalize()
+    for i in 0u64..p.surfaces.len() {
+        if p.surfaces[i].0 == surface {
+            if p.surfaces[i].1 == next {
+                return false
+            }
+            if next.is_empty() {
+                let _ = vec_drop(mut p.surfaces, i)
+            } else {
+                p.surfaces[i].1 = move next
+            }
+            return true
+        }
+    }
+    if next.is_empty() {
+        return false
+    }
+    p.surfaces.push((surface, move next))
+    true
+}
+
+pub fn Page.keep_keys_only(mut p: Page) {
+    p.background = .None
+    p.first = false
+    let kept_s: Vec<(oc.core.SurfaceId, SurfaceContent)> = []
+    for pair in p.surfaces {
+        if pair.0.kind == .KeyFace {
+            kept_s.push(pair.clone())
+        }
+    }
+    p.surfaces = move kept_s
+    let kept_b: Vec<(oc.core.ControlId, GestureKind, Action)> = []
+    for item in p.bindings {
+        if item.0.kind == .Key {
+            kept_b.push(item.clone())
+        }
+    }
+    p.bindings = move kept_b
+}
+
+/// Application link stored on a profile (decision 0035).
+@derive(Eq, Show)
+pub struct ApplicationLink {
+    pub bundle_id: str,
+    pub name: str,
+}
+
+/// A folder: a page of keys outside the page cycle (decision 0036).
+@derive(Eq, Show)
+pub struct Folder {
+    pub id: u64,
+    pub page: Page,
+}
+
+/// Summary entry for a folder in `Event.Pages`.
+@derive(Eq, Show)
+pub struct FolderEntry {
+    pub id: u64,
+    pub name: str,
+}
+
+/// A named set of pages and folders for one device model.
+@derive(Eq, Show)
+pub struct Profile {
+    pub name: str,
+    pub model: str,
+    pub color: Option<Color>,
+    pub applications: Vec<ApplicationLink>,
+    pub default_label_style: LabelStyle,
+    pub pages: Vec<Page>,
+    pub folders: Vec<Folder>,
+}
+
+pub fn Profile.for_model(move model: str, move name: str, move pages_in: Vec<Page>) -> Profile {
+    let pages = move pages_in
+    if pages.is_empty() {
+        pages.push(Page.new(1u64, DEFAULT_PAGE_NAME.clone()))
+    }
+    // Ensure all page ids are unique.
+    let seen: Set<u64> = Set.new()
+    let bump: u64 = 1u64
+    for i in 0u64..pages.len() {
+        let pid = pages[i].id
+        while pid == 0u64 || seen.contains(pid) {
+            pid = next_id_from_seed(bump + i)
+            bump += 1u64
+        }
+        pages[i].id = pid
+        let _ = seen.insert(pid)
+    }
+    Profile {
+        name: move name,
+        model: move model,
+        color: .None,
+        applications: [],
+        default_label_style: LabelStyle.empty(),
+        pages: move pages,
+        folders: [],
+    }
+}
+
+pub fn Profile.empty(move name: str) -> Profile {
+    Profile.for_model(default_model(), move name, [])
+}
+
+pub fn Profile.page_number(p: Profile, id: u64) -> Option<u64> {
+    for i in 0u64..p.pages.len() {
+        if p.pages[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Profile.first_page(p: Profile) -> u64 {
+    for i in 0u64..p.pages.len() {
+        if p.pages[i].first { return i }
+    }
+    0u64
+}
+
+pub fn Profile.set_first_page(mut p: Profile, page: u64) -> bool {
+    if page >= p.pages.len() || page == p.first_page() {
+        return false
+    }
+    for i in 0u64..p.pages.len() {
+        p.pages[i].first = i == page
+    }
+    true
+}
+
+pub fn Profile.has_first_page(p: Profile) -> bool {
+    for pg in p.pages {
+        if pg.first { return true }
+    }
+    false
+}
+
+pub fn Profile.mark_first_page(mut p: Profile, page: u64) {
+    for i in 0u64..p.pages.len() {
+        p.pages[i].first = i == page
+    }
+}
+
+pub fn Profile.add_page(mut p: Profile, move page: Page) -> u64 {
+    let pg = move page
+    pg.first = false
+    let seed: u64 = p.pages.len() + 1u64
+    while pg.id == 0u64 || p.page_number(pg.id).is_some() {
+        pg.id = next_id_from_seed(seed)
+        seed += 1u64
+    }
+    p.pages.push(move pg)
+    p.pages.len() - 1u64
+}
+
+pub fn Profile.move_page(mut p: Profile, from: u64, to: u64) -> bool {
+    if from >= p.pages.len() || to >= p.pages.len() {
+        return false
+    }
+    let .Some(moved) = vec_take(mut p.pages, from) else { return false }
+    vec_insert(mut p.pages, to, move moved)
+    true
+}
+
+pub fn Profile.remove_page(mut p: Profile, page: u64) -> bool {
+    if page >= p.pages.len() || p.pages.len() <= 1u64 {
+        return false
+    }
+    vec_drop(mut p.pages, page)
+}
+
+pub fn Profile.new_page_name(p: Profile) -> str {
+    let n = p.pages.len() + 1u64
+    loop {
+        let candidate = "Page ${n}"
+        let taken = false
+        for pg in p.pages {
+            if pg.name == candidate { taken = true; break }
+        }
+        if !taken { return candidate }
+        n += 1u64
+    }
+}
+
+pub fn Profile.folder_index(p: Profile, id: u64) -> Option<u64> {
+    for i in 0u64..p.folders.len() {
+        if p.folders[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Profile.add_folder(mut p: Profile, move folder: Folder) -> bool {
+    if p.folder_index(folder.id).is_some() {
+        return false
+    }
+    let f = move folder
+    f.page.keep_keys_only()
+    p.folders.push(move f)
+    true
+}
+
+pub fn Profile.move_folder(mut p: Profile, id: u64, to: u64) -> bool {
+    let .Some(from) = p.folder_index(id) else { return false }
+    if to >= p.folders.len() { return false }
+    let .Some(f) = vec_take(mut p.folders, from) else { return false }
+    vec_insert(mut p.folders, to, move f)
+    true
+}
+
+pub fn Profile.remove_folder(mut p: Profile, id: u64) -> bool {
+    let .Some(idx) = p.folder_index(id) else { return false }
+    vec_drop(mut p.folders, idx)
+}
+
+pub fn Profile.new_folder_name(p: Profile) -> str {
+    let n = p.folders.len() + 1u64
+    loop {
+        let candidate = "Folder ${n}"
+        let taken = false
+        for f in p.folders {
+            if f.page.name == candidate { taken = true; break }
+        }
+        if !taken { return candidate }
+        n += 1u64
+    }
+}
+
+/// Collect every relative image path referenced by a profile, tagged by use.
+pub fn image_uses_of(p: Profile) -> Vec<(str, ImageUse)> {
+    let out: Vec<(str, ImageUse)> = []
+    for pg in p.pages {
+        if pg.background is .Some(.Image { image, .. }) {
+            out.push((image.clone(), .Background))
+        }
+        for pair in pg.surfaces {
+            if pair.1.base.image is .Some(img) {
+                out.push((img.clone(), .Surface))
+            }
+            if pair.1.on_face is .Some(onf) && onf.image is .Some(img) {
+                out.push((img.clone(), .Surface))
+            }
+        }
+    }
+    for f in p.folders {
+        for pair in f.page.surfaces {
+            if pair.1.base.image is .Some(img) {
+                out.push((img.clone(), .Surface))
+            }
+            if pair.1.on_face is .Some(onf) && onf.image is .Some(img) {
+                out.push((img.clone(), .Surface))
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,157 @@
+namespace oc.engine
+
+/// The page or folder that holds a control at the current location.
+@derive(Copy, Eq, Show)
+pub enum Holder {
+    Page(u64),
+    Folder(u64),
+}
+
+/// Active page and open folder stack (decision 0036).
+@derive(Eq, Show)
+pub struct Location {
+    pub page: u64,
+    pub open: Vec<u64>,
+}
+
+pub fn Location.start() -> Location {
+    Location { page: 0u64, open: [] }
+}
+
+pub fn Location.last_folder(l: Location) -> Option<u64> {
+    if l.open.is_empty() {
+        .None
+    } else {
+        .Some(l.open[l.open.len() - 1u64])
+    }
+}
+
+pub fn Location.folder_of_control(l: Location, control: oc.core.ControlId) -> Option<u64> {
+    if control.kind == .Key { l.last_folder() } else { .None }
+}
+
+pub fn Location.folder_of_surface(l: Location, surface: oc.core.SurfaceId) -> Option<u64> {
+    if surface.kind == .KeyFace { l.last_folder() } else { .None }
+}
+
+pub fn Location.holder(l: Location, profile: Profile, control: oc.core.ControlId) -> Holder {
+    if control.kind == .Key {
+        if l.last_folder() is .Some(fid) && profile.folder_index(fid).is_some() {
+            return .Folder(fid)
+        }
+    }
+    .Page(l.page)
+}
+
+pub fn Location.surface_holder(l: Location, profile: Profile, surface: oc.core.SurfaceId) -> Holder {
+    if surface.kind == .KeyFace {
+        if l.last_folder() is .Some(fid) && profile.folder_index(fid).is_some() {
+            return .Folder(fid)
+        }
+    }
+    .Page(l.page)
+}
+
+pub fn Location.binding_id(l: Location, control: oc.core.ControlId, gesture: GestureKind) -> BindingId {
+    BindingId {
+        page: l.page,
+        control,
+        gesture,
+        folder: l.folder_of_control(control),
+    }
+}
+
+pub fn Location.shows(l: Location, binding: BindingId) -> bool {
+    binding.page == l.page && binding.folder == l.folder_of_control(binding.control)
+}
+
+pub fn Location.content(l: Location, profile: Profile, surface: oc.core.SurfaceId) -> SurfaceContent {
+    match l.surface_holder(profile, surface) {
+        .Page(idx) => {
+            if idx < profile.pages.len() { profile.pages[idx].content(surface) }
+            else { SurfaceContent.empty() }
+        },
+        .Folder(fid) => {
+            match profile.folder_index(fid) {
+                .Some(i) => profile.folders[i].page.content(surface),
+                .None => SurfaceContent.empty(),
+            }
+        },
+    }
+}
+
+pub fn Location.binding(
+    l: Location,
+    profile: Profile,
+    control: oc.core.ControlId,
+    gesture: GestureKind,
+) -> Option<(BindingId, Action)> {
+    if control.kind == .Key {
+        if l.last_folder() is .Some(fid) {
+            let .Some(i) = profile.folder_index(fid) else { return .None }
+            let .Some(a) = profile.folders[i].page.binding(control, gesture) else { return .None }
+            return .Some((l.binding_id(control, gesture), a.to_owned()))
+        }
+    }
+    if l.page >= profile.pages.len() {
+        return .None
+    }
+    let .Some(a) = profile.pages[l.page].binding(control, gesture) else { return .None }
+    .Some((l.binding_id(control, gesture), a.to_owned()))
+}
+
+pub fn Location.bindings(l: Location, profile: Profile) -> Vec<(BindingId, Action)> {
+    let out: Vec<(BindingId, Action)> = []
+    if l.page >= profile.pages.len() {
+        return out
+    }
+    match l.last_folder() {
+        .None => {
+            for item in profile.pages[l.page].bindings {
+                out.push((
+                    BindingId { page: l.page, control: item.0, gesture: item.1, folder: .None },
+                    item.2.clone(),
+                ))
+            }
+        },
+        .Some(fid) => {
+            if profile.folder_index(fid) is .Some(fi) {
+                for item in profile.folders[fi].page.bindings {
+                    if item.0.kind == .Key {
+                        out.push((
+                            BindingId { page: l.page, control: item.0, gesture: item.1, folder: .Some(fid) },
+                            item.2.clone(),
+                        ))
+                    }
+                }
+            }
+            for item in profile.pages[l.page].bindings {
+                if item.0.kind != .Key {
+                    out.push((
+                        BindingId { page: l.page, control: item.0, gesture: item.1, folder: .None },
+                        item.2.clone(),
+                    ))
+                }
+            }
+        },
+    }
+    out
+}
+
+pub fn Location.opened(l: Location, folder: u64) -> Location {
+    let open = l.open.clone()
+    open.push(folder)
+    Location { page: l.page, open: move open }
+}
+
+/// Filter open folder ids, stopping at the first missing or duplicate entry.
+pub fn restored_open(profile: Profile, open: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in open {
+        if profile.folder_index(id).is_none() || out.contains(id) {
+            break
+        }
+        out.push(id)
+    }
+    out
+}

@@ -1,0 +1,553 @@
+namespace oc.engine
+
+/// A settings value preserved losslessly across TOML load/save.
+@derive(Eq, Show)
+pub enum Value {
+    Text(str),
+    Integer(i64),
+    Boolean(bool),
+    List(Vec<Value>),
+    Table(Vec<(str, Value)>),
+}
+
+/// Ordered key/value settings map for an action.
+/// Stored as a sorted/ordered association list so `Eq`, `Clone`, and TOML
+/// serialization are completely deterministic with zero hash-order drift.
+pub fn settings_get(settings: [(str, Value)], key: str) -> Option<view Value> from { settings } {
+    for i in 0u64..settings.len() {
+        if settings[i].0 == key {
+            return .Some(settings[i].1)
+        }
+    }
+    .None
+}
+
+pub fn settings_get_cloned(settings: [(str, Value)], key: str) -> Option<Value> {
+    for i in 0u64..settings.len() {
+        if settings[i].0 == key {
+            return .Some(settings[i].1.clone())
+        }
+    }
+    .None
+}
+
+pub fn settings_set(mut settings: Vec<(str, Value)>, move key: str, move val: Value) {
+    for i in 0u64..settings.len() {
+        if settings[i].0 == key {
+            settings[i].1 = move val
+            return
+        }
+    }
+    settings.push((move key, move val))
+}
+
+pub fn settings_remove(mut settings: Vec<(str, Value)>, key: str) -> bool {
+    for i in 0u64..settings.len() {
+        if settings[i].0 == key {
+            let _ = vec_drop(mut settings, i)
+            return true
+        }
+    }
+    false
+}
+
+pub fn settings_has_only_keys(settings: [(str, Value)], allowed: [str]) -> bool {
+    for pair in settings {
+        let ok = false
+        for k in allowed {
+            if pair.0 == k { ok = true; break }
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+/// A unit of work stored as data (architecture rule 8).
+@derive(Eq, Show)
+pub struct Action {
+    pub kind: str,
+    pub settings: Vec<(str, Value)>,
+}
+
+priv const KIND_KEY: str = "kind"
+priv const SETTINGS_KEY: str = "settings"
+
+pub fn Action.new(move kind: str) -> Action {
+    Action { kind: move kind, settings: [] }
+}
+
+pub fn Action.with_settings(move kind: str, move settings: Vec<(str, Value)>) -> Action {
+    Action { kind: move kind, settings: move settings }
+}
+
+/// Read a nested action from a `Value.Table { kind, settings? }`.
+pub fn Action.from_value(v: Value) -> Option<Action> {
+    let Value.Table(table) = v else { return .None }
+    if !settings_has_only_keys(table, [KIND_KEY, SETTINGS_KEY]) {
+        return .None
+    }
+    let kind: str = match settings_get(table, KIND_KEY) {
+        .Some(.Text(k)) if !k.trim().is_empty() => k.clone(),
+        _ => return .None,
+    }
+    let settings: Vec<(str, Value)> = match settings_get(table, SETTINGS_KEY) {
+        .None => [],
+        .Some(.Table(t)) => t.clone(),
+        .Some(_) => return .None,
+    }
+    .Some(Action { kind: move kind, settings: move settings })
+}
+
+/// Serialize this action into a nested `Value.Table`.
+pub fn Action.to_value(a: Action) -> Value {
+    .Table([
+        (KIND_KEY, .Text(a.kind.clone())),
+        (SETTINGS_KEY, .Table(a.settings.clone())),
+    ])
+}
+
+/// Read an ordered list of actions from a `Value.List`.
+pub fn action_list_from_value(v: Value) -> Option<Vec<Action>> {
+    let Value.List(items) = v else { return .None }
+    let out: Vec<Action> = Vec.with_capacity(items.len())
+    for item in items {
+        let .Some(a) = Action.from_value(item) else { return .None }
+        out.push(move a)
+    }
+    .Some(move out)
+}
+
+/// Serialize an ordered list of actions into a `Value.List`.
+pub fn action_list_to_value(actions: [Action]) -> Value {
+    let out: Vec<Value> = Vec.with_capacity(actions.len())
+    for a in actions {
+        out.push(a.to_value())
+    }
+    .List(move out)
+}
+
+/// Two turn actions plus an optional label for one multi-function knob slot.
+@derive(Eq, Show)
+pub struct TurnFunction {
+    pub label: Option<str>,
+    pub left: Action,
+    pub right: Action,
+}
+
+pub fn TurnFunction.from_value(v: Value) -> Option<TurnFunction> {
+    let Value.Table(table) = v else { return .None }
+    if !settings_has_only_keys(table, ["label", "left", "right"]) {
+        return .None
+    }
+    let label: Option<str> = match settings_get(table, "label") {
+        .Some(.Text(s)) => if s.is_empty() { .None } else { .Some(s.clone()) },
+        .None => .None,
+        .Some(_) => return .None,
+    }
+    let .Some(lv) = settings_get(table, "left") else { return .None }
+    let .Some(rv) = settings_get(table, "right") else { return .None }
+    let .Some(left) = Action.from_value(lv) else { return .None }
+    let .Some(right) = Action.from_value(rv) else { return .None }
+    .Some(TurnFunction { label: move label, left: move left, right: move right })
+}
+
+pub fn TurnFunction.to_value(tf: TurnFunction) -> Value {
+    let table: Vec<(str, Value)> = [
+        ("left", tf.left.to_value()),
+        ("right", tf.right.to_value()),
+    ]
+    if tf.label is .Some(lbl) && !lbl.is_empty() {
+        table.push(("label", .Text(lbl.clone())))
+    }
+    .Table(move table)
+}
+
+pub fn turn_list_from_value(v: Value) -> Option<Vec<TurnFunction>> {
+    let Value.List(items) = v else { return .None }
+    let out: Vec<TurnFunction> = Vec.with_capacity(items.len())
+    for item in items {
+        let .Some(tf) = TurnFunction.from_value(item) else { return .None }
+        out.push(move tf)
+    }
+    .Some(move out)
+}
+
+pub fn turn_list_to_value(items: [TurnFunction]) -> Value {
+    let out: Vec<Value> = Vec.with_capacity(items.len())
+    for tf in items {
+        out.push(tf.to_value())
+    }
+    .List(move out)
+}
+
+/// Gesture kind stored in profiles (kebab-case on disk).
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum GestureKind {
+    Press,
+    Release,
+    TurnLeft,
+    TurnRight,
+    Push,
+    Tap,
+    SwipeLeft,
+    SwipeRight,
+    LongPress,
+    DoublePress,
+}
+
+pub fn GestureKind.key(g: GestureKind) -> str {
+    match g {
+        .Press => "press",
+        .Release => "release",
+        .TurnLeft => "turn-left",
+        .TurnRight => "turn-right",
+        .Push => "push",
+        .Tap => "tap",
+        .SwipeLeft => "swipe-left",
+        .SwipeRight => "swipe-right",
+        .LongPress => "long-press",
+        .DoublePress => "double-press",
+    }
+}
+
+pub fn GestureKind.from_key(k: str) -> Option<GestureKind> {
+    if k == "press" { .Some(.Press) }
+    else if k == "release" { .Some(.Release) }
+    else if k == "turn-left" { .Some(.TurnLeft) }
+    else if k == "turn-right" { .Some(.TurnRight) }
+    else if k == "push" { .Some(.Push) }
+    else if k == "tap" { .Some(.Tap) }
+    else if k == "swipe-left" { .Some(.SwipeLeft) }
+    else if k == "swipe-right" { .Some(.SwipeRight) }
+    else if k == "long-press" { .Some(.LongPress) }
+    else if k == "double-press" { .Some(.DoublePress) }
+    else { .None }
+}
+
+pub fn GestureKind.of_control(kind: oc.core.ControlKind) -> Vec<GestureKind> {
+    match kind {
+        .Key => [.Press, .Release, .LongPress, .DoublePress],
+        .Knob => [.TurnLeft, .TurnRight, .Push],
+        .BarPanel => [.Tap],
+        .TouchBar => [.SwipeLeft, .SwipeRight],
+    }
+}
+
+pub fn GestureKind.from_gesture(g: oc.core.Gesture) -> Option<GestureKind> {
+    match g {
+        .Press => .Some(.Press),
+        .Release => .Some(.Release),
+        .TurnLeft => .Some(.TurnLeft),
+        .TurnRight => .Some(.TurnRight),
+        .Push => .Some(.Push),
+        .Tap { .. } => .Some(.Tap),
+        .SwipeLeft => .Some(.SwipeLeft),
+        .SwipeRight => .Some(.SwipeRight),
+        .TouchStart { .. } | .TouchPoint { .. } | .TouchEnd => .None,
+    }
+}
+
+/// Identity of a binding. `page` is always the active page under open folders.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub struct BindingId {
+    pub page: u64,
+    pub control: oc.core.ControlId,
+    pub gesture: GestureKind,
+    pub folder: Option<u64>,
+}
+
+/// Feedback state (Off or On) for two-state keys.
+@derive(Copy, Eq, Hash, Show)
+pub enum FeedbackState {
+    Off,
+    On,
+}
+
+/// Surface feedback pushed by an action handler (decisions 0013, 0017, 0042).
+@derive(Eq, Show)
+pub struct Feedback {
+    pub label: Option<str>,
+    pub level: Option<u8>,
+    pub state: Option<FeedbackState>,
+    pub other_label: Option<str>,
+    pub other_level: Option<u8>,
+    pub other_state: Option<FeedbackState>,
+    pub step: Option<u64>,
+}
+
+pub fn Feedback.empty() -> Feedback {
+    Feedback {
+        label: .None,
+        level: .None,
+        state: .None,
+        other_label: .None,
+        other_level: .None,
+        other_state: .None,
+        step: .None,
+    }
+}
+
+/// Brightness change requested by an action handler.
+@derive(Copy, Eq, Show)
+pub enum BrightnessChange {
+    Set(u8),
+    Step(i16),
+}
+
+/// Target profile for `EngineRequest.SelectProfile`.
+@derive(Eq, Show)
+pub enum ProfileTarget {
+    Profile(str),
+    Next,
+    Previous,
+}
+
+/// Target page for `EngineRequest.SelectPage`.
+@derive(Copy, Eq, Show)
+pub enum PageTarget {
+    Next,
+    Previous,
+    Number(u64),
+}
+
+pub fn PageTarget.resolve(t: PageTarget, active: u64, count: u64) -> u64 {
+    if count == 0u64 { return 0u64 }
+    match t {
+        .Next => (active + 1u64) % count,
+        .Previous => (active + count - 1u64) % count,
+        .Number(p) => p,
+    }
+}
+
+/// Work requested from the engine by an action handler (decision 0016).
+@derive(Eq, Show)
+pub enum EngineRequest {
+    SelectPage(PageTarget),
+    DeviceDisplay(DisplayState),
+    DeviceBrightness(BrightnessChange),
+    SelectProfile { target: ProfileTarget, page: Option<u64> },
+    OpenFolder(u64),
+    CloseFolder,
+    Invoke { binding: BindingId, action: Action },
+}
+
+/// Choice option for static or runtime choice fields.
+@derive(Eq, Show)
+pub struct ChoiceOption {
+    pub value: str,
+    pub label: str,
+}
+
+/// Path field subtype.
+@derive(Eq, Show)
+pub enum PathKind {
+    File,
+    Application { bundle_id: str },
+}
+
+/// Field input types described by handlers (decision 0014).
+@derive(Eq, Show)
+pub enum InputType {
+    Text,
+    LongText,
+    Integer { min: i64, max: i64 },
+    Choice { options: Vec<ChoiceOption> },
+    RuntimeChoice,
+    RuntimeChoiceList,
+    Profile,
+    Colour,
+    Toggle,
+    Hotkey,
+    Path { kind: PathKind },
+    Action,
+    ActionList,
+    TimedActionList,
+    TurnList,
+    Folder,
+}
+
+pub fn InputType.is_action_list(t: InputType) -> bool {
+    t is .ActionList | .TimedActionList
+}
+
+/// One settings field in a `KindDescription`.
+@derive(Eq, Show)
+pub struct Field {
+    pub key: str,
+    pub label: str,
+    pub input: InputType,
+    pub default: Option<Value>,
+}
+
+pub fn Field.step_delay(default: i64) -> Field {
+    Field {
+        key: "delay_before_ms",
+        label: "Delay before, in milliseconds",
+        input: .Integer { min: 0, max: 10_000 },
+        default: .Some(.Integer(default)),
+    }
+}
+
+/// Conditional visibility rule for a field or permission check (decision 0038).
+@derive(Eq, Show)
+pub struct ShownWhen {
+    pub field: str,
+    pub key: str,
+    pub values: Vec<str>,
+}
+
+pub fn ShownWhen.new(move field: str, move key: str, move values: Vec<str>) -> ShownWhen {
+    ShownWhen { field: move field, key: move key, values: move values }
+}
+
+/// Direction metadata for knob actions (shows one Turn card in shell).
+@derive(Eq, Show)
+pub struct Direction {
+    pub key: str,
+    pub right: str,
+    pub left: str,
+}
+
+/// Two-state key metadata.
+@derive(Eq, Show)
+pub struct TwoStates {
+    pub on_label: Option<str>,
+}
+
+/// Complete self-description of one action kind (decision 0014).
+@derive(Eq, Show)
+pub struct KindDescription {
+    pub kind: str,
+    pub name: str,
+    pub group: str,
+    pub help: Option<str>,
+    pub icon: Option<str>,
+    pub needs_accessibility: bool,
+    pub receives_release: bool,
+    pub handles_long_press: bool,
+    pub knob_group: bool,
+    pub fields: Vec<Field>,
+    pub direction: Option<Direction>,
+    pub states: Option<TwoStates>,
+    pub folder_back: bool,
+    pub steps: Option<str>,
+    pub shown_when: Vec<ShownWhen>,
+    pub permission_when: Option<ShownWhen>,
+}
+
+pub fn KindDescription.empty(move kind: str, move name: str, move group: str) -> KindDescription {
+    KindDescription {
+        kind: move kind,
+        name: move name,
+        group: move group,
+        help: .None,
+        icon: .None,
+        needs_accessibility: false,
+        receives_release: false,
+        handles_long_press: false,
+        knob_group: false,
+        fields: [],
+        direction: .None,
+        states: .None,
+        folder_back: false,
+        steps: .None,
+        shown_when: [],
+        permission_when: .None,
+    }
+}
+
+pub fn KindDescription.choice_text(d: KindDescription, settings: [(str, Value)], key: str) -> Option<str> {
+    match settings_get(settings, key) {
+        .Some(.Text(t)) => return .Some(t.clone()),
+        .Some(_) => return .None,
+        .None => {},
+    }
+    for f in d.fields {
+        if f.key == key {
+            if f.default is .Some(.Text(t)) {
+                return .Some(t.clone())
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn rule_holds(d: KindDescription, settings: [(str, Value)], rule: ShownWhen) -> bool {
+    let .Some(val) = d.choice_text(settings, rule.key) else { return false }
+    for allowed in rule.values {
+        if allowed == val { return true }
+    }
+    false
+}
+
+pub fn KindDescription.needs_permission_for(d: KindDescription, settings: [(str, Value)]) -> bool {
+    if d.needs_accessibility { return true }
+    match d.permission_when {
+        .Some(rule) => rule_holds(d, settings, rule),
+        .None => false,
+    }
+}
+
+pub fn KindDescription.status_applies_to(d: KindDescription, settings: [(str, Value)]) -> bool {
+    match d.permission_when {
+        .Some(rule) => rule_holds(d, settings, rule),
+        .None => true,
+    }
+}
+
+/// Readiness status reported by an action handler.
+@derive(Eq, Show)
+pub enum Status {
+    Ready,
+    NeedsUser { text: str, button: str },
+}
+
+/// Requests delivered from the engine to an action handler.
+@derive(Eq, Show)
+pub enum Request {
+    Appear { binding: BindingId, action: Action },
+    Disappear { binding: BindingId },
+    Invoke { binding: BindingId, action: Action },
+    LongPress { binding: BindingId, action: Action },
+    HoldStart { binding: BindingId, action: Action },
+    HoldEnd { binding: BindingId },
+    Resolve { kind: str },
+    Choices { id: u64, action: Action, field: str },
+}
+
+/// Messages delivered from an action handler back to the engine.
+@derive(Eq, Show)
+pub enum Message {
+    Choices { id: u64, options: Vec<ChoiceOption> },
+    Feedback { binding: BindingId, feedback: Option<Feedback> },
+    Status { kind: str, status: Status },
+    Problem(str),
+    Engine(EngineRequest),
+}
+
+/// The state of a binding reported to a shell.
+@derive(Eq, Show)
+pub struct BindingState {
+    pub binding: BindingId,
+    pub action: Option<Action>,
+    pub available: bool,
+    pub inert_by: Option<GestureKind>,
+}
+
+/// Rendered Off/On state images for a two-state surface.
+pub struct StateImages {
+    pub off: image.Image,
+    pub on: image.Image,
+}
+
+/// Channel-based port connecting the engine to one action handler (rule 8).
+pub linear struct HandlerPort {
+    pub kinds: Vec<KindDescription>,
+    pub sender: std.sync.Sink<Request>,
+}
+
+pub fn HandlerPort.release(move p: HandlerPort) {
+    let HandlerPort { sender, .. } = move p
+    std.sync.Sink.release(move sender)
+}

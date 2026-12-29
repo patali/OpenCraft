@@ -1,0 +1,54 @@
+namespace oc.engine
+
+/// Front application notice reported by the shell (decision 0035).
+@derive(Eq, Show)
+pub enum FrontApplication {
+    Bundle(str),
+    NoBundle,
+    Shell,
+}
+
+/// Why the active profile is currently active.
+@derive(Eq, Show)
+pub enum ActiveCause {
+    Selected,
+    Linked { bundle_id: str },
+    Default,
+}
+
+/// Maximum number of application links on a single profile.
+pub const MAX_LINKS: u64 = 32u64
+
+/// True if `id` is a valid bundle identifier (1..=255 ASCII alnum, '-', '.').
+pub fn valid_bundle_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 255u64 {
+        return false
+    }
+    for i in 0u64..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 // '-'
+            || b == 46u8 // '.'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Case-insensitive ASCII bundle identifier equality.
+pub fn same_bundle(left: str, right: str) -> bool {
+    if left.len() != right.len() {
+        return false
+    }
+    for i in 0u64..left.len() {
+        if ascii_lower_byte(left.byte(i)) != ascii_lower_byte(right.byte(i)) {
+            return false
+        }
+    }
+    true
+}

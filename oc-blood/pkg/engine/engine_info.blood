@@ -1,0 +1,5 @@
+namespace oc.engine
+
+pub fn version() -> str {
+    "0.7.0"
+}

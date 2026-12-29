@@ -1,0 +1,221 @@
+namespace oc.engine
+
+test "color parse and format round trip" {
+    assert Color.parse("#ff00aa") == .Some(Color.rgb(255u8, 0u8, 170u8))
+    assert Color.parse("0a1B2c") == .Some(Color.rgb(10u8, 27u8, 44u8))
+    assert Color.rgb(10u8, 27u8, 44u8).to_hex() == "#0A1B2C"
+    assert Color.parse("#12345").is_none()
+    assert Color.parse("zzzzzz").is_none()
+}
+
+test "property: color hex round trips" {
+    verify.property(verify.TrialOptions { seed: 9u64, trials: 150u64, name: "color-rt" }) { mut t =>
+        let r = t.pick(256u64).to_u8()
+        let g = t.pick(256u64).to_u8()
+        let b = t.pick(256u64).to_u8()
+        let c = Color.rgb(r, g, b)
+        Color.parse(c.to_hex()) == .Some(c)
+    }
+}
+
+test "label style inheritance and explicit auto override" {
+    let def = LabelStyle {
+        font: .Some(.Value("Avenir Next")),
+        position: .Some(.Value(.Top)),
+        size: .Some(24u8),
+        color: .Some(.Value(Color.rgb(255u8, 200u8, 0u8))),
+        bold: .Some(false),
+        italic: .Some(true),
+        underline: .Some(true),
+    }
+    let inherited = LabelStyle.empty().resolve(def)
+    assert inherited.font == .Some("Avenir Next")
+    assert inherited.position == .Some(.Top)
+    assert inherited.size == 24u8
+    assert inherited.bold == false
+    assert inherited.italic == true
+    assert inherited.underline == true
+
+    let override_auto = LabelStyle {
+        font: .Some(.Auto),
+        position: .Some(.Auto),
+        size: .None,
+        color: .Some(.Auto),
+        bold: .Some(true),
+        italic: .None,
+        underline: .None,
+    }
+    let r = override_auto.resolve(def)
+    assert r.font.is_none()
+    assert r.position.is_none()
+    assert r.position_for(true) == .Bottom
+    assert r.position_for(false) == .Middle
+    assert r.color.is_none()
+    assert r.size == 24u8
+    assert r.bold == true
+}
+
+test "image crop fit and clamp" {
+    assert ImageCrop.fit().is_fit()
+    let clamped = ImageCrop { zoom: 999u16, x: -5000, y: 2000 }.clamped()
+    assert clamped.zoom == MAX_IMAGE_ZOOM
+    assert clamped.x == -MAX_IMAGE_PAN
+    assert clamped.y == MAX_IMAGE_PAN
+}
+
+test "action and turn function value round trip" {
+    let a = Action.with_settings("test.kind", [("key", .Text("value")), ("n", .Integer(3))])
+    let v = a.to_value()
+    assert Action.from_value(v) == .Some(a.clone())
+    assert Action.from_value(.Text("bad")).is_none()
+    assert Action.from_value(.Table([("kind", .Text("  "))])).is_none()
+    assert Action.from_value(.Table([("kind", .Text("k")), ("extra", .Integer(1))])).is_none()
+
+    let tf = TurnFunction {
+        label: .Some("Vol"),
+        left: Action.new("test.left"),
+        right: Action.new("test.right"),
+    }
+    let list_v = turn_list_to_value([tf.clone()])
+    assert turn_list_from_value(list_v) == .Some([move tf])
+}
+
+test "gesture recognizer timing and zero delay" {
+    let k1 = oc.core.ControlId.new(.Key, 1u8)
+    let k2 = oc.core.ControlId.new(.Key, 2u8)
+    let g = Gestures.new()
+
+    // Plain key fires Press immediately with zero timer deadline.
+    let d1 = g.input(oc.core.InputEvent { control: k1, gesture: .Press }, 0u64, KeyFacts.none())
+    assert d1 == [.Invoke { control: k1, gesture: .Press }]
+    assert g.deadline_ns().is_none()
+    let d2 = g.input(oc.core.InputEvent { control: k1, gesture: .Release }, 10_000_000u64, KeyFacts.none())
+    assert d2 == [.Invoke { control: k1, gesture: .Release }]
+
+    // Long press fires at 500 ms and suppresses short press on release.
+    let lf = KeyFacts { press_receives_release: false, long_press: true, double_press: false }
+    assert g.input(oc.core.InputEvent { control: k1, gesture: .Press }, 1_000_000_000u64, lf).is_empty()
+    assert g.deadline_ns() == .Some(1_000_000_000u64 + LONG_PRESS_NS)
+    assert g.tick(1_499_999_999u64).is_empty()
+    assert g.tick(1_500_000_000u64) == [.Invoke { control: k1, gesture: .LongPress }]
+    assert g.input(oc.core.InputEvent { control: k1, gesture: .Release }, 1_600_000_000u64, lf).is_empty()
+
+    // Double press fires within 300 ms window.
+    let df = KeyFacts { press_receives_release: false, long_press: false, double_press: true }
+    assert g.input(oc.core.InputEvent { control: k1, gesture: .Press }, 2_000_000_000u64, df).is_empty()
+    assert g.input(oc.core.InputEvent { control: k1, gesture: .Release }, 2_050_000_000u64, df).is_empty()
+    assert g.input(oc.core.InputEvent { control: k1, gesture: .Press }, 2_200_000_000u64, df) ==
+        [.Invoke { control: k1, gesture: .DoublePress }]
+    assert g.input(oc.core.InputEvent { control: k1, gesture: .Release }, 2_250_000_000u64, df).is_empty()
+
+    // Hold key emits HoldStart, and pressing another key ends previous hold.
+    let hf = KeyFacts { press_receives_release: true, long_press: false, double_press: false }
+    assert g.input(oc.core.InputEvent { control: k1, gesture: .Press }, 3_000_000_000u64, hf) == [.HoldStart(k1)]
+    let next_d = g.input(oc.core.InputEvent { control: k2, gesture: .Press }, 3_100_000_000u64, KeyFacts.none())
+    assert next_d == [.HoldEnd(k1), .Invoke { control: k2, gesture: .Press }]
+}
+
+test "location routes keys to open folder and knobs to underlying page" {
+    let k1 = oc.core.ControlId.new(.Key, 1u8)
+    let knob1 = oc.core.ControlId.new(.Knob, 1u8)
+    let p = Profile.empty("Main")
+    let _ = p.pages[0].set_binding(k1, .Press, .Some(Action.new("page.key")))
+    let _ = p.pages[0].set_binding(knob1, .TurnRight, .Some(Action.new("page.knob")))
+
+    let fpage = Page.new(99u64, "Tools")
+    let _ = fpage.set_binding(k1, .Press, .Some(Action.new("folder.key")))
+    let _ = fpage.set_binding(knob1, .TurnRight, .Some(Action.new("ignored.knob")))
+    assert p.add_folder(Folder { id: 99u64, page: move fpage })
+
+    let loc = Location.start().opened(99u64)
+    let kb = loc.binding(p, k1, .Press)
+    assert kb is .Some(_)
+    if kb is .Some(pair) {
+        assert pair.0.folder == .Some(99u64)
+        assert pair.1.kind == "folder.key"
+    }
+    let nb = loc.binding(p, knob1, .TurnRight)
+    assert nb is .Some(_)
+    if nb is .Some(pair) {
+        assert pair.0.folder.is_none()
+        assert pair.1.kind == "page.knob"
+    }
+    assert loc.bindings(p).len() == 2u64
+}
+
+test "profile list clash order and front switch rules" {
+    let calls = ProfileEntry.empty("calls", "Calls")
+    calls.applications.push(ApplicationLink { bundle_id: "us.zoom.xos", name: "Zoom" })
+    let dupe = ProfileEntry.empty("z-dupe", "Dupe")
+    dupe.applications.push(ApplicationLink { bundle_id: "US.ZOOM.XOS", name: "Zoom" })
+    let home = ProfileEntry.empty("home", "Home")
+    let list = ProfileList.new([move dupe, move home, move calls], .Some("home"))
+
+    assert list.owner_of("us.zoom.XOS") is .Some(o) && o.profile == "calls"
+    assert list.default_id() == .Some("home")
+    assert list.entries[2].link_owners[0].applies == false
+
+    let sw = FrontSwitch.new(true)
+    assert sw.notice(.Bundle("us.zoom.xos"), list, "home", .Selected, false, false) ==
+        .Select { profile: "calls", cause: .Linked { bundle_id: "us.zoom.xos" } }
+    // Locked screen ignores loginwindow.
+    assert sw.notice(.Bundle("com.apple.loginwindow"), list, "calls", .Linked { bundle_id: "us.zoom.xos" }, true, false) == .Nothing
+    // Shell itself keeps active profile.
+    assert sw.notice(.Shell, list, "calls", .Linked { bundle_id: "us.zoom.xos" }, false, false) == .Nothing
+    // Manual selection inside shell triggers re-switch when leaving shell.
+    sw.manual_selection()
+    assert sw.notice(.Bundle("us.zoom.xos"), list, "home", .Selected, false, false) ==
+        .Select { profile: "calls", cause: .Linked { bundle_id: "us.zoom.xos" } }
+    // Unlinked app returns to default profile.
+    assert sw.notice(.Bundle("com.apple.Safari"), list, "calls", .Linked { bundle_id: "us.zoom.xos" }, false, false) ==
+        .Select { profile: "home", cause: .Default }
+}
+
+test "history undo redo coalescing and profile cache" {
+    let h = History.new()
+    let s1 = oc.core.SurfaceId.new(.KeyFace, 1u8)
+    let tgt: Option<EditTarget> = .Some(.Label { page: 0u64, folder: .None, surface: s1, on: false })
+    let p_a = Profile.empty("A")
+    let p_b = p_a.clone()
+    let _ = p_b.pages[0].set_binding(oc.core.ControlId.new(.Key, 1u8), .Press, .Some(Action.new("k")))
+
+    h.start_text_edit()
+    h.push("Set Title", tgt, SavedProfile { pages: p_a.pages.clone(), folders: [] }, Location.start(), Location.start())
+    assert h.joins(tgt)
+    assert h.names().0 == .Some("Set Title")
+    // Typing back to original cancels the undo step.
+    h.joined(p_a.pages, [], Location.start())
+    assert h.names().0.is_none()
+
+    h.end_text_edit()
+    h.push("Set Action", .None, SavedProfile { pages: p_a.pages.clone(), folders: [] }, Location.start(), Location.start())
+    h.switch_profile("a", "b")
+    assert h.names().0.is_none()
+    h.switch_profile("b", "a")
+    assert h.names().0 == .Some("Set Action")
+    let popped = h.pop_undo()
+    assert popped.is_some()
+    h.push_redo("Set Action", SavedProfile { pages: p_b.pages.clone(), folders: [] }, Location.start(), Location.start())
+    assert h.names().1 == .Some("Set Action")
+}
+
+test "clipboard reads and writes key and knob parts" {
+    let .Some(desc) = oc.core.find_descriptor(0x5548u16, 0x1023u16) else { assert false; return }
+    let knob1 = oc.core.ControlId.new(.Knob, 1u8)
+    let .Some(parts) = ControlParts.of(desc, knob1) else { assert false; return }
+    assert parts.surface == .Some(oc.core.SurfaceId.new(.BarPanel, 1u8))
+    assert parts.panel == .Some(oc.core.ControlId.new(.BarPanel, 1u8))
+
+    let pg = Page.new(1u64, "P1")
+    let _ = pg.set_binding(knob1, .TurnRight, .Some(Action.new("vol.up")))
+    let _ = pg.set_binding(oc.core.ControlId.new(.BarPanel, 1u8), .Tap, .Some(Action.new("vol.mute")))
+    let snap = ControlContent.read(pg, knob1, parts)
+    assert !snap.is_empty()
+
+    let dst = Page.new(2u64, "P2")
+    let knob2 = oc.core.ControlId.new(.Knob, 2u8)
+    let .Some(parts2) = ControlParts.of(desc, knob2) else { assert false; return }
+    assert snap.write(mut dst, knob2, parts2)
+    assert dst.binding(knob2, .TurnRight).is_some()
+    assert dst.binding(oc.core.ControlId.new(.BarPanel, 2u8), .Tap).is_some()
+}
