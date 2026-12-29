@@ -1,0 +1,513 @@
+namespace oc.core
+
+/// JPEG quality for background images (matches the vendor SDK).
+pub const BACKGROUND_JPEG_QUALITY: u8 = 60u8
+
+/// JPEG quality for key faces and bar panels (decision 0007).
+pub const SLOT_JPEG_QUALITY: u8 = 90u8
+
+/// 1-pixel outer border color for bar edge and wide patterns.
+pub const EDGE_COLOR: [u8; 3] = [255u8, 255u8, 255u8]
+
+/// Corner colors of the upright background test pattern:
+/// top left, top right, bottom left, bottom right.
+pub fn background_corner_colors() -> [[u8; 3]; 4] {
+    [[255u8, 0u8, 0u8], [0u8, 200u8, 0u8], [0u8, 80u8, 255u8], [255u8, 220u8, 0u8]]
+}
+
+/// JPEG quality used for `surface`.
+pub fn jpeg_quality_for(surface: Surface) -> u8 {
+    match surface.slot {
+        .Some(_) => SLOT_JPEG_QUALITY,
+        .None => BACKGROUND_JPEG_QUALITY,
+    }
+}
+
+/// Construct a solid RGBA8 `image.Image`.
+pub fn solid_image(width: u32, height: u32, rgb: [u8; 3]) -> image.Image {
+    let count = width.to_u64() * height.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(count * 4u64)
+    for _ in 0u64..count {
+        pixels.push(rgb[0])
+        pixels.push(rgb[1])
+        pixels.push(rgb[2])
+        pixels.push(255u8)
+    }
+    image.Image { w: width, h: height, pixels: move pixels }
+}
+
+/// Set one pixel `(x, y)` in an RGBA8 `image.Image` if in bounds.
+pub fn set_pixel(mut img: image.Image, x: u32, y: u32, rgb: [u8; 3]) {
+    if x >= img.w || y >= img.h {
+        return
+    }
+    let idx = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+    img.pixels[idx] = rgb[0]
+    img.pixels[idx + 1u64] = rgb[1]
+    img.pixels[idx + 2u64] = rgb[2]
+    img.pixels[idx + 3u64] = 255u8
+}
+
+/// Read RGB at `(x, y)` in an RGBA8 `image.Image`.
+pub fn get_rgb(img: image.Image, x: u32, y: u32) -> [u8; 3] {
+    let idx = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+    [img.pixels[idx], img.pixels[idx + 1u64], img.pixels[idx + 2u64]]
+}
+
+/// Fill a rectangle in an RGBA8 `image.Image`.
+pub fn fill_rect(mut img: image.Image, x0: u32, y0: u32, rw: u32, rh: u32, rgb: [u8; 3]) {
+    let max_x = std.num.min(x0 + rw, img.w)
+    let max_y = std.num.min(y0 + rh, img.h)
+    for y in y0..max_y {
+        for x in x0..max_x {
+            set_pixel(mut img, x, y, rgb)
+        }
+    }
+}
+
+/// Draw a 1-pixel outer border on `img`.
+pub fn draw_border(mut img: image.Image, rgb: [u8; 3]) {
+    if img.w == 0u32 || img.h == 0u32 { return }
+    for x in 0u32..img.w {
+        set_pixel(mut img, x, 0u32, rgb)
+        set_pixel(mut img, x, img.h - 1u32, rgb)
+    }
+    for y in 0u32..img.h {
+        set_pixel(mut img, 0u32, y, rgb)
+        set_pixel(mut img, img.w - 1u32, y, rgb)
+    }
+}
+
+/// Rotate an RGBA8 image by 180 degrees.
+pub fn rotate_180(src: image.Image) -> image.Image {
+    let count = src.w.to_u64() * src.h.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(count * 4u64)
+    if count == 0u64 {
+        return image.Image { w: src.w, h: src.h, pixels: move out }
+    }
+    let last = count - 1u64
+    for i in 0u64..count {
+        let sidx = (last - i) * 4u64
+        out.push(src.pixels[sidx])
+        out.push(src.pixels[sidx + 1u64])
+        out.push(src.pixels[sidx + 2u64])
+        out.push(src.pixels[sidx + 3u64])
+    }
+    image.Image { w: src.w, h: src.h, pixels: move out }
+}
+
+/// Turn `img` as `surface` requires and encode in `surface.format`.
+pub fn encode_for(surface: Surface, img: image.Image, jpeg_quality: u8) -> Vec<u8> fails { DeviceError } {
+    encode_as(surface, img, surface.format, jpeg_quality)?
+}
+
+/// Turn `img` as `surface` requires and encode in `format` (overriding descriptor format).
+pub fn encode_as(
+    surface: Surface,
+    img: image.Image,
+    format: ImageFormat,
+    jpeg_quality: u8,
+) -> Vec<u8> fails { DeviceError } {
+    let prepared = match surface.rotation {
+        .Deg0 => img.clone(),
+        .Deg180 => rotate_180(img),
+    }
+    match format {
+        .Png => try { image.png_encode(prepared)? } catch { e => fail .Image { message: "$e" } },
+        .Jpeg => {
+            let q = std.num.clamp(jpeg_quality.to_u32(), 1u32, 100u32)
+            try { image.jpeg_encode(prepared, q)? } catch { e => fail .Image { message: "$e" } }
+        },
+    }
+}
+
+/// Distinct HSV->RGB test color using golden-ratio hue spacing (integer arithmetic).
+pub fn test_color(i: u64) -> [u8; 3] {
+    // 0.6180339 * 100000 = 61803
+    let hue_permille = ((i % 100000u64) * 61803u64) % 100000u64
+    hsv_to_rgb_i(hue_permille.to_u32(), 750u32, 550u32)
+}
+
+/// Integer HSV (h in 0..100000, s/v in 0..1000) to RGB8.
+pub fn hsv_to_rgb_i(h: u32, s: u32, v: u32) -> [u8; 3] {
+    let h6 = (h % 100000u32) * 6u32
+    let sector = h6 / 100000u32
+    let f = (h6 % 100000u32) / 100u32 // 0..1000
+    let p = (v * (1000u32 - s)) / 1000u32
+    let q = (v * (1000u32 - (f * s) / 1000u32)) / 1000u32
+    let t = (v * (1000u32 - ((1000u32 - f) * s) / 1000u32)) / 1000u32
+    let (r, g, b) = match sector {
+        0u32 => (v, t, p),
+        1u32 => (q, v, p),
+        2u32 => (p, v, t),
+        3u32 => (p, q, v),
+        4u32 => (t, p, v),
+        _ => (v, p, q),
+    }
+    [
+        std.num.min((r * 255u32 + 500u32) / 1000u32, 255u32).to_u8(),
+        std.num.min((g * 255u32 + 500u32) / 1000u32, 255u32).to_u8(),
+        std.num.min((b * 255u32 + 500u32) / 1000u32, 255u32).to_u8(),
+    ]
+}
+
+// --- 5x7 Bitmap Font ---------------------------------------------------------
+
+priv fn digit_glyph(d: u8) -> [u8; 7] {
+    match d {
+        0u8 => [0b01110u8, 0b10001u8, 0b10011u8, 0b10101u8, 0b11001u8, 0b10001u8, 0b01110u8],
+        1u8 => [0b00100u8, 0b01100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b01110u8],
+        2u8 => [0b01110u8, 0b10001u8, 0b00001u8, 0b00010u8, 0b00100u8, 0b01000u8, 0b11111u8],
+        3u8 => [0b11111u8, 0b00010u8, 0b00100u8, 0b00010u8, 0b00001u8, 0b10001u8, 0b01110u8],
+        4u8 => [0b00010u8, 0b00110u8, 0b01010u8, 0b10010u8, 0b11111u8, 0b00010u8, 0b00010u8],
+        5u8 => [0b11111u8, 0b10000u8, 0b11110u8, 0b00001u8, 0b00001u8, 0b10001u8, 0b01110u8],
+        6u8 => [0b00110u8, 0b01000u8, 0b10000u8, 0b11110u8, 0b10001u8, 0b10001u8, 0b01110u8],
+        7u8 => [0b11111u8, 0b00001u8, 0b00010u8, 0b00100u8, 0b01000u8, 0b01000u8, 0b01000u8],
+        8u8 => [0b01110u8, 0b10001u8, 0b10001u8, 0b01110u8, 0b10001u8, 0b10001u8, 0b01110u8],
+        _ => [0b01110u8, 0b10001u8, 0b10001u8, 0b01111u8, 0b00001u8, 0b00010u8, 0b01100u8],
+    }
+}
+
+pub fn glyph_of(ch: u32) -> Option<[u8; 7]> {
+    if ch >= 48u32 && ch <= 57u32 {
+        return .Some(digit_glyph((ch - 48u32).to_u8()))
+    }
+    let c = if ch >= 97u32 && ch <= 122u32 { ch - 32u32 } else { ch }
+    match c {
+        65u32 => .Some([0b01110u8, 0b10001u8, 0b10001u8, 0b11111u8, 0b10001u8, 0b10001u8, 0b10001u8]), // A
+        66u32 => .Some([0b11110u8, 0b10001u8, 0b10001u8, 0b11110u8, 0b10001u8, 0b10001u8, 0b11110u8]), // B
+        67u32 => .Some([0b01110u8, 0b10001u8, 0b10000u8, 0b10000u8, 0b10000u8, 0b10001u8, 0b01110u8]), // C
+        68u32 => .Some([0b11110u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b11110u8]), // D
+        69u32 => .Some([0b11111u8, 0b10000u8, 0b10000u8, 0b11110u8, 0b10000u8, 0b10000u8, 0b11111u8]), // E
+        70u32 => .Some([0b11111u8, 0b10000u8, 0b10000u8, 0b11110u8, 0b10000u8, 0b10000u8, 0b10000u8]), // F
+        71u32 => .Some([0b01110u8, 0b10001u8, 0b10000u8, 0b10111u8, 0b10001u8, 0b10001u8, 0b01111u8]), // G
+        72u32 => .Some([0b10001u8, 0b10001u8, 0b10001u8, 0b11111u8, 0b10001u8, 0b10001u8, 0b10001u8]), // H
+        73u32 => .Some([0b01110u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b01110u8]), // I
+        74u32 => .Some([0b00111u8, 0b00010u8, 0b00010u8, 0b00010u8, 0b00010u8, 0b10010u8, 0b01100u8]), // J
+        75u32 => .Some([0b10001u8, 0b10010u8, 0b10100u8, 0b11000u8, 0b10100u8, 0b10010u8, 0b10001u8]), // K
+        76u32 => .Some([0b10000u8, 0b10000u8, 0b10000u8, 0b10000u8, 0b10000u8, 0b10000u8, 0b11111u8]), // L
+        77u32 => .Some([0b10001u8, 0b11011u8, 0b10101u8, 0b10101u8, 0b10001u8, 0b10001u8, 0b10001u8]), // M
+        78u32 => .Some([0b10001u8, 0b10001u8, 0b11001u8, 0b10101u8, 0b10011u8, 0b10001u8, 0b10001u8]), // N
+        79u32 => .Some([0b01110u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b01110u8]), // O
+        80u32 => .Some([0b11110u8, 0b10001u8, 0b10001u8, 0b11110u8, 0b10000u8, 0b10000u8, 0b10000u8]), // P
+        81u32 => .Some([0b01110u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10101u8, 0b10010u8, 0b01101u8]), // Q
+        82u32 => .Some([0b11110u8, 0b10001u8, 0b10001u8, 0b11110u8, 0b10100u8, 0b10010u8, 0b10001u8]), // R
+        83u32 => .Some([0b01111u8, 0b10000u8, 0b10000u8, 0b01110u8, 0b00001u8, 0b00001u8, 0b11110u8]), // S
+        84u32 => .Some([0b11111u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8]), // T
+        85u32 => .Some([0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b01110u8]), // U
+        86u32 => .Some([0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b10001u8, 0b01010u8, 0b00100u8]), // V
+        87u32 => .Some([0b10001u8, 0b10001u8, 0b10001u8, 0b10101u8, 0b10101u8, 0b11011u8, 0b10001u8]), // W
+        88u32 => .Some([0b10001u8, 0b10001u8, 0b01010u8, 0b00100u8, 0b01010u8, 0b10001u8, 0b10001u8]), // X
+        89u32 => .Some([0b10001u8, 0b10001u8, 0b01010u8, 0b00100u8, 0b00100u8, 0b00100u8, 0b00100u8]), // Y
+        90u32 => .Some([0b11111u8, 0b00001u8, 0b00010u8, 0b00100u8, 0b01000u8, 0b10000u8, 0b11111u8]), // Z
+        32u32 => .Some([0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]), // ' '
+        44u32 => .Some([0b00000u8, 0b00000u8, 0b00000u8, 0b00000u8, 0b01100u8, 0b00100u8, 0b01000u8]), // ','
+        45u32 => .Some([0b00000u8, 0b00000u8, 0b00000u8, 0b11111u8, 0b00000u8, 0b00000u8, 0b00000u8]), // '-'
+        46u32 => .Some([0b00000u8, 0b00000u8, 0b00000u8, 0b00000u8, 0b00000u8, 0b01100u8, 0b01100u8]), // '.'
+        _ => .None,
+    }
+}
+
+priv fn draw_glyph(mut img: image.Image, x: u32, y: u32, glyph: [u8; 7], scale: u32, rgb: [u8; 3]) {
+    for row in 0u64..7u64 {
+        let bits = glyph[row]
+        for col in 0u32..5u32 {
+            let mask = 1u8 << (4u8 - col.to_u8())
+            if (bits & mask) != 0u8 {
+                fill_rect(mut img, x + col * scale, y + row.to_u32() * scale, scale, scale, rgb)
+            }
+        }
+    }
+}
+
+pub fn text_width(text: str, scale: u32) -> u32 {
+    let n: u32 = 0u32
+    for ch in text.chars() {
+        if glyph_of(ch).is_some() { n += 1u32 }
+    }
+    let w = n * 6u32
+    if w == 0u32 { 0u32 } else { (w - 1u32) * scale }
+}
+
+pub fn draw_text(mut img: image.Image, x: u32, y: u32, text: str, scale: u32, rgb: [u8; 3]) {
+    let gx = x
+    for ch in text.chars() {
+        match glyph_of(ch) {
+            .Some(g) => {
+                draw_glyph(mut img, gx, y, g, scale, rgb)
+                gx += 6u32 * scale
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn draw_number_centered(mut img: image.Image, number: u8, scale: u32, rgb: [u8; 3]) {
+    let s = "$number"
+    let tw = text_width(s, scale)
+    let th = 7u32 * scale
+    let ox = if img.w > tw { (img.w - tw) / 2u32 } else { 0u32 }
+    let oy = if img.h > th { (img.h - th) / 2u32 } else { 0u32 }
+    draw_text(mut img, ox, oy, s, scale, rgb)
+}
+
+// --- Renderers & Patterns ----------------------------------------------------
+
+/// Render a numbered test image for `surface` ready to send.
+pub fn render_test_surface(surface: Surface, number: u8, bg: [u8; 3]) -> Vec<u8> fails { DeviceError } {
+    let w = surface.width.to_u32()
+    let h = surface.height.to_u32()
+    let img = solid_image(w, h, bg)
+    let white = [255u8, 255u8, 255u8]
+    let m = std.num.max(h / 16u32, 3u32)
+    for y in 0u32..m {
+        for x in 0u32..m {
+            set_pixel(mut img, x, y, white)
+            set_pixel(mut img, w - 1u32 - x, h - 1u32 - y, white)
+        }
+    }
+    let scale = std.num.max(h / 14u32, 2u32)
+    draw_number_centered(mut img, number, scale, white)
+    encode_for(surface, img, jpeg_quality_for(surface))?
+}
+
+/// Fill `surface` with one solid color ready to send.
+pub fn render_solid(surface: Surface, bg: [u8; 3]) -> Vec<u8> fails { DeviceError } {
+    let img = solid_image(surface.width.to_u32(), surface.height.to_u32(), bg)
+    encode_for(surface, img, jpeg_quality_for(surface))?
+}
+
+/// Draw the upright background test pattern.
+pub fn background_test_pattern(width: u16, height: u16) -> image.Image {
+    let w = width.to_u32()
+    let h = height.to_u32()
+    let img = solid_image(w, h, [16u8, 16u8, 24u8])
+    let minor = [70u8, 70u8, 80u8]
+    let major = [150u8, 150u8, 170u8]
+    let x: u32 = 0u32
+    while x < w {
+        let color = if x % 160u32 == 0u32 { major } else { minor }
+        for y in 0u32..h {
+            set_pixel(mut img, x, y, color)
+        }
+        x += 40u32
+    }
+    let y: u32 = 0u32
+    while y < h {
+        let color = if y % 80u32 == 0u32 { major } else { minor }
+        for cx in 0u32..w {
+            set_pixel(mut img, cx, y, color)
+        }
+        y += 40u32
+    }
+    let cell = std.num.min(40u32, std.num.min(w, h))
+    let cc = background_corner_colors()
+    fill_rect(mut img, 0u32, 0u32, cell, cell, cc[0])
+    fill_rect(mut img, w - cell, 0u32, cell, cell, cc[1])
+    fill_rect(mut img, 0u32, h - cell, cell, cell, cc[2])
+    fill_rect(mut img, w - cell, h - cell, cell, cell, cc[3])
+    let white = [255u8, 255u8, 255u8]
+    let gy: u32 = 0u32
+    while gy < h {
+        let gx: u32 = 0u32
+        while gx < w {
+            let tx = if gx == 0u32 && gy == 0u32 { cell + 3u32 } else { gx + 3u32 }
+            draw_text(mut img, tx, gy + 3u32, "${gx},${gy}", 2u32, white)
+            gx += 160u32
+        }
+        gy += 80u32
+    }
+    draw_border(mut img, white)
+    img
+}
+
+/// Render and encode the background test pattern for `surface`.
+pub fn render_background_test(surface: Surface, quality: u8) -> Vec<u8> fails { DeviceError } {
+    let img = background_test_pattern(surface.width, surface.height)
+    encode_for(surface, img, quality)?
+}
+
+/// Composite an RGBA8 image over black, resize to `surface`, rotate, and encode.
+pub fn render_background_file(data: [u8], surface: Surface, quality: u8) -> Vec<u8> fails { DeviceError } {
+    let decoded = try {
+        image.decode(data, image.Caps.default())?
+    } catch {
+        e => fail .Image { message: "$e" }
+    }
+    let target_w = surface.width.to_u32()
+    let target_h = surface.height.to_u32()
+    let resized = try {
+        image.resample(decoded, target_w, target_h, .Bilinear)?
+    } catch {
+        e => fail .Image { message: "$e" }
+    }
+    let count = resized.w.to_u64() * resized.h.to_u64()
+    for i in 0u64..count {
+        let idx = i * 4u64
+        let a = resized.pixels[idx + 3u64].to_u16()
+        resized.pixels[idx] = ((resized.pixels[idx].to_u16() * a + 127u16) / 255u16).to_u8()
+        resized.pixels[idx + 1u64] = ((resized.pixels[idx + 1u64].to_u16() * a + 127u16) / 255u16).to_u8()
+        resized.pixels[idx + 2u64] = ((resized.pixels[idx + 2u64].to_u16() * a + 127u16) / 255u16).to_u8()
+        resized.pixels[idx + 3u64] = 255u8
+    }
+    encode_for(surface, resized, quality)?
+}
+
+/// Bar panel edge diagnostic pattern.
+pub fn bar_edge_pattern(width: u16, height: u16, number: u8) -> image.Image {
+    let w = width.to_u32()
+    let h = height.to_u32()
+    let img = solid_image(w, h, test_color(number.to_u64()))
+    let half = std.num.min(w / 2u32, h / 2u32)
+    let raw_side = std.num.min(8u32, half)
+    let side = if raw_side > 1u32 { raw_side - 1u32 } else { 1u32 }
+    let cc = background_corner_colors()
+    fill_rect(mut img, 1u32, 1u32, side, side, cc[0])
+    fill_rect(mut img, w - 1u32 - side, 1u32, side, side, cc[1])
+    fill_rect(mut img, 1u32, h - 1u32 - side, side, side, cc[2])
+    fill_rect(mut img, w - 1u32 - side, h - 1u32 - side, side, side, cc[3])
+    let white = [255u8, 255u8, 255u8]
+    draw_number_centered(mut img, number, std.num.max(h / 14u32, 2u32), white)
+    let label = "${width}X${height}"
+    let tw = text_width(label, 2u32)
+    let tx = if w > tw { (w - tw) / 2u32 } else { 0u32 }
+    let ty = if h > 24u32 { h - 24u32 } else { 0u32 }
+    draw_text(mut img, tx, ty, label, 2u32, white)
+    draw_border(mut img, EDGE_COLOR)
+    img
+}
+
+/// Wide-image probe diagnostic pattern.
+pub fn wide_pattern(width: u16, height: u16, unit: u16) -> image.Image {
+    let w = width.to_u32()
+    let h = height.to_u32()
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    let denom = std.num.max(w, 1u32)
+    let row_colors: Vec<[u8; 3]> = Vec.with_capacity(w.to_u64())
+    for x in 0u32..w {
+        let hue = (x.to_u64() * 90000u64) / denom.to_u64()
+        row_colors.push(hsv_to_rgb_i(hue.to_u32(), 550u32, 450u32))
+    }
+    for _ in 0u32..h {
+        for x in 0u64..w.to_u64() {
+            let c = row_colors[x]
+            pixels.push(c[0])
+            pixels.push(c[1])
+            pixels.push(c[2])
+            pixels.push(255u8)
+        }
+    }
+    let img = image.Image { w, h, pixels: move pixels }
+    let u = std.num.max(unit.to_u32(), 4u32)
+    let white = [255u8, 255u8, 255u8]
+    let grey = [200u8, 200u8, 200u8]
+    let step_q = std.num.max(u / 4u32, 1u32)
+    let qx: u32 = 0u32
+    while qx < w {
+        fill_rect(mut img, qx, 0u32, 1u32, h, grey)
+        qx += step_q
+    }
+    let ux: u32 = 0u32
+    while ux < w {
+        fill_rect(mut img, ux, 0u32, 3u32, h, white)
+        ux += u
+    }
+    let step_h = std.num.max(u / 2u32, 1u32)
+    let hx: u32 = 0u32
+    let ty_bot = if h > 18u32 { h - 18u32 } else { 0u32 }
+    while hx < w {
+        draw_text(mut img, hx + 5u32, 4u32, "$hx", 2u32, white)
+        draw_text(mut img, hx + 5u32, ty_bot, "$hx", 2u32, white)
+        hx += step_h
+    }
+    let half = std.num.min(w / 2u32, h / 2u32)
+    let raw_side = std.num.min(8u32, half)
+    let side = if raw_side > 1u32 { raw_side - 1u32 } else { 1u32 }
+    let cc = background_corner_colors()
+    fill_rect(mut img, 1u32, 1u32, side, side, cc[0])
+    fill_rect(mut img, w - 1u32 - side, 1u32, side, side, cc[1])
+    fill_rect(mut img, 1u32, h - 1u32 - side, side, side, cc[2])
+    fill_rect(mut img, w - 1u32 - side, h - 1u32 - side, side, side, cc[3])
+    draw_border(mut img, EDGE_COLOR)
+    img
+}
+
+priv fn in_round_rect(x: i32, y: i32, x0: i32, y0: i32, rw: i32, rh: i32, r: i32) -> bool {
+    if x < x0 || y < y0 || x >= x0 + rw || y >= y0 + rh {
+        return false
+    }
+    let dx = std.num.max(std.num.max(x0 + r - x, x - (x0 + rw - 1 - r)), 0)
+    let dy = std.num.max(std.num.max(y0 + r - y, y - (y0 + rh - 1 - r)), 0)
+    dx * dx + dy * dy <= r * r
+}
+
+priv fn symbol_contains(kind: u8, dx: i32, dy: i32, r: i32) -> bool {
+    let adx = if dx < 0 { -dx } else { dx }
+    let ady = if dy < 0 { -dy } else { dy }
+    match kind {
+        0u8 => { // Ring
+            let d2 = dx * dx + dy * dy
+            let inner = (r * 6) / 10
+            d2 <= r * r && d2 >= inner * inner
+        },
+        1u8 => { // Play
+            let x0 = -(r * 6) / 10
+            let x1 = (r * 8) / 10
+            dx >= x0 && dx <= x1 && ady * (x1 - x0) <= r * (x1 - dx)
+        },
+        2u8 => { // Pause
+            ady <= r && ((dx >= -(r * 7) / 10 && dx <= -(r * 2) / 10) || (dx >= (r * 2) / 10 && dx <= (r * 7) / 10))
+        },
+        3u8 => { // Plus
+            let arm = std.num.max((r * 2) / 10, 1)
+            (ady <= arm && adx <= r) || (adx <= arm && ady <= r)
+        },
+        _ => dx * dx + dy * dy <= r * r, // Disc
+    }
+}
+
+/// Realistic icon image used by `opencraft-probe repaint`.
+pub fn icon_image(width: u16, height: u16, slot: u8, word: str, variant: u8) -> image.Image {
+    let w = width.to_u32()
+    let h = height.to_u32()
+    let img = solid_image(w, h, [22u8, 22u8, 28u8])
+    let hue = ((slot.to_u64() * 61803u64) + (variant.to_u64() * 37000u64)) % 100000u64
+    let top = hsv_to_rgb_i(hue.to_u32(), 550u32, 950u32)
+    let bot = hsv_to_rgb_i(hue.to_u32(), 850u32, 400u32)
+    let margin = std.num.max(h / 28u32, 1u32).to_i32()
+    let rw = w.to_i32() - 2 * margin
+    let rh = h.to_i32() - 2 * margin
+    let radius = std.num.max(h / 9u32, 2u32).to_i32()
+    let denom = std.num.max(rh, 1)
+    for y in 0i32..h.to_i32() {
+        let t = std.num.clamp(((y - margin) * 1000) / denom, 0, 1000)
+        let cr = ((top[0].to_i32() * (1000 - t) + bot[0].to_i32() * t) / 1000).to_u8()
+        let cg = ((top[1].to_i32() * (1000 - t) + bot[1].to_i32() * t) / 1000).to_u8()
+        let cb = ((top[2].to_i32() * (1000 - t) + bot[2].to_i32() * t) / 1000).to_u8()
+        for x in 0i32..w.to_i32() {
+            if in_round_rect(x, y, margin, margin, rw, rh, radius) {
+                set_pixel(mut img, x.to_u32(), y.to_u32(), [cr, cg, cb])
+            }
+        }
+    }
+    let sym = ((slot.to_u64() + variant.to_u64()) % 5u64).to_u8()
+    let cx = w.to_i32() / 2
+    let cy = (h.to_i32() * 34) / 100
+    let r = (h.to_i32() * 17) / 100
+    let white = [255u8, 255u8, 255u8]
+    for y in std.num.max(cy - r, 0)..=std.num.min(cy + r + 1, h.to_i32() - 1) {
+        for x in std.num.max(cx - r, 0)..=std.num.min(cx + r + 1, w.to_i32() - 1) {
+            if symbol_contains(sym, x - cx, y - cy, r) {
+                set_pixel(mut img, x.to_u32(), y.to_u32(), white)
+            }
+        }
+    }
+    let tw = text_width(word, 2u32)
+    let tx = if w > tw { (w - tw) / 2u32 } else { 0u32 }
+    draw_text(mut img, tx, (h * 60u32) / 100u32, word, 2u32, white)
+    let small = "SLOT ${slot}"
+    let sw = text_width(small, 1u32)
+    let sx = if w > sw { (w - sw) / 2u32 } else { 0u32 }
+    draw_text(mut img, sx, (h * 78u32) / 100u32, small, 1u32, [235u8, 235u8, 235u8])
+    img
+}

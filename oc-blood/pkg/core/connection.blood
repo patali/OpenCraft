@@ -1,0 +1,127 @@
+namespace oc.core
+
+/// An open StreamDock controller owning a linear `HidHandle` and its `Descriptor`.
+/// All command logic lives above `HidTransport` so every path runs against fakes.
+pub linear struct Device {
+    pub handle: HidHandle,
+    pub descriptor: Descriptor,
+}
+
+/// Open a discovered device. Enforces architecture rule 6 (vendor interface only)
+/// before calling `HidTransport.open`.
+pub fn Device.open(found: Found) -> Device needs { HidTransport } fails { DeviceError } {
+    let descriptor = found.openable()?
+    let handle = HidTransport.open(found)?
+    Device { handle: move handle, descriptor: move descriptor }
+}
+
+/// Close the underlying HID handle cleanly.
+pub fn Device.close(move d: Device) needs { HidTransport } {
+    let Device { handle, .. } = move d
+    HidTransport.close(move handle)
+}
+
+/// Write one command report, padded to `1 + descriptor.packet_size` bytes.
+pub fn Device.send(d: Device, payload: [u8]) needs { HidTransport } fails { DeviceError } {
+    let padded = pad_report(payload, d.descriptor.packet_size)
+    HidTransport.write(d.handle, padded)?
+}
+
+/// Send raw image payload bytes in report-sized chunks, each prefixed with `REPORT_ID`.
+priv fn send_parts(d: Device, data: [u8]) needs { HidTransport } fails { DeviceError } {
+    let chunk = d.descriptor.packet_size
+    let off: u64 = 0u64
+    let buf = std.bytes.Bytes.with_capacity(1u64 + chunk)
+    while off < data.len() {
+        let end = std.num.min(off + chunk, data.len())
+        buf.clear()
+        buf.push_byte(REPORT_ID)
+        buf.push_bytes(data[off..end])
+        d.send(buf.view_of())?
+        off = end
+    }
+}
+
+priv fn image_len_u32(data: [u8]) -> u32 fails { DeviceError } {
+    if data.len() > 0xFFFF_FFFFu64 {
+        fail .ImageTooLarge { size: data.len() }
+    }
+    data.len().to_u32()
+}
+
+/// Send an encoded image to `slot`. Send `Device.commit` after the batch.
+pub fn Device.send_image(d: Device, slot: u8, data: [u8]) needs { HidTransport } fails { DeviceError } {
+    if d.descriptor.surface_at_slot(slot).is_none() {
+        fail .NoSuchSlot { slot }
+    }
+    let len = image_len_u32(data)?
+    d.send(cmd_image_header(len, slot))?
+    send_parts(d, data)?
+}
+
+/// Send an encoded temporary background image to the device. Send `Device.commit` after.
+pub fn Device.send_background(d: Device, data: [u8]) needs { HidTransport } fails { DeviceError } {
+    let .Some(bg) = d.descriptor.background() else {
+        fail .NoBackground
+    }
+    let len = image_len_u32(data)?
+    d.send(cmd_background_header(len, 0u16, 0u16, bg.width, bg.height, 0u8))?
+    send_parts(d, data)?
+}
+
+/// Clear the temporary background behind keys and touch bar (area 0x03).
+pub fn Device.clear_background(d: Device) needs { HidTransport } fails { DeviceError } {
+    if d.descriptor.background().is_none() {
+        fail .NoBackground
+    }
+    d.send(cmd_clear_background(0x03u8))?
+}
+
+/// Wait up to `timeout_ms` for one raw input report.
+pub fn Device.read(d: Device, timeout_ms: u64) -> Option<Vec<u8>> needs { HidTransport } fails { DeviceError } {
+    HidTransport.read_timeout(d.handle, d.descriptor.packet_size, timeout_ms)?
+}
+
+/// Read the firmware version string via feature report 0x01.
+pub fn Device.firmware_version(d: Device) -> str needs { HidTransport } fails { DeviceError } {
+    let raw = HidTransport.get_feature_report(d.handle, 0x01u8, 20u64)?
+    let end = raw.len()
+    while end > 0u64 && raw[end - 1u64] == 0u8 {
+        end -= 1u64
+    }
+    std.text.from_utf8_lossy(raw[0u64..end])
+}
+
+/// Start sequence for a fresh connection: `DIS`, `LIG`, `CLE 0xFF`, `STP`.
+pub fn Device.start(d: Device, brightness: u8) needs { HidTransport } fails { DeviceError } {
+    d.init()?
+    d.set_brightness(brightness)?
+    d.clear_all()?
+}
+
+pub fn Device.set_brightness(d: Device, percent: u8) needs { HidTransport } fails { DeviceError } {
+    d.send(cmd_set_brightness(percent))?
+}
+
+pub fn Device.init(d: Device) needs { HidTransport } fails { DeviceError } {
+    d.send(cmd_init())?
+}
+
+pub fn Device.commit(d: Device) needs { HidTransport } fails { DeviceError } {
+    d.send(cmd_commit())?
+}
+
+pub fn Device.clear_all(d: Device) needs { HidTransport } fails { DeviceError } {
+    d.send(cmd_clear_slot(0xFFu8))?
+    d.commit()?
+}
+
+pub fn Device.keep_alive(d: Device) needs { HidTransport } fails { DeviceError } {
+    d.send(cmd_keep_alive())?
+}
+
+/// Stop sequence: `CLE\0\0DC` then `HAN` (dark state, no keep-alive timer).
+pub fn Device.stop(d: Device) needs { HidTransport } fails { DeviceError } {
+    d.send(cmd_disconnected())?
+    d.send(cmd_sleep())?
+}

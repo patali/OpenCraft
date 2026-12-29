@@ -1,0 +1,170 @@
+namespace oc.core
+
+/// StreamDock wire protocol (protocol v3, 1024-byte output reports).
+/// Every command is `[0x00] + "CRT" + [0x00, 0x00] + <opcode> + <args>`, padded
+/// to 1025 bytes (1 report id + 1024 payload) when sent by `Device`.
+pub const REPORT_ID: u8 = 0x00u8
+pub const PACKET_SIZE: u64 = 1024u64
+
+priv fn cmd(op: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(6u64 + op.len())
+    b.push_byte(REPORT_ID)
+    b.push_byte(67u8) // 'C'
+    b.push_byte(82u8) // 'R'
+    b.push_byte(84u8) // 'T'
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_bytes(op)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn cmd_builder(op: [u8], extra: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(6u64 + op.len() + extra)
+    b.push_byte(REPORT_ID)
+    b.push_byte(67u8)
+    b.push_byte(82u8)
+    b.push_byte(84u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_bytes(op)
+    b
+}
+
+/// Start command (`DIS`). Clears logo and slot images, lights knobs, and starts
+/// the device keep-alive timer.
+pub fn cmd_init() -> Vec<u8> {
+    cmd(b"DIS")
+}
+
+/// Commit pending image writes (`STP`).
+pub fn cmd_commit() -> Vec<u8> {
+    cmd(b"STP")
+}
+
+/// Display brightness (`LIG`), clamped to 0..=100.
+pub fn cmd_set_brightness(percent: u8) -> Vec<u8> {
+    let p = if percent > 100u8 { 100u8 } else { percent }
+    let b = cmd_builder(b"LIG", 3u64)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(p)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Knob light brightness (`LBLIG`), clamped to 0..=100.
+pub fn cmd_set_led_brightness(percent: u8) -> Vec<u8> {
+    let p = if percent > 100u8 { 100u8 } else { percent }
+    let b = cmd_builder(b"LBLIG", 1u64)
+    b.push_byte(p)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Knob light colours (`SETLB`): one `[r, g, b]` per knob light, knob 1 first.
+pub fn cmd_set_led_colors(colors: [[u8; 3]]) -> Vec<u8> {
+    let b = cmd_builder(b"SETLB", colors.len() * 3u64)
+    for c in colors {
+        b.push_byte(c[0])
+        b.push_byte(c[1])
+        b.push_byte(c[2])
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Clear one slot, or all slots when `slot == 0xFF` (`CLE`).
+pub fn cmd_clear_slot(slot: u8) -> Vec<u8> {
+    let b = cmd_builder(b"CLE", 4u64)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(slot)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Put the device to sleep (`HAN`).
+pub fn cmd_sleep() -> Vec<u8> {
+    cmd(b"HAN")
+}
+
+/// Disconnected notification (`CLE\0\0DC`). Stops the device keep-alive timer.
+pub fn cmd_disconnected() -> Vec<u8> {
+    let b = cmd_builder(b"CLE", 4u64)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(68u8) // 'D'
+    b.push_byte(67u8) // 'C'
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Keep-alive heartbeat (`CONNECT`).
+pub fn cmd_keep_alive() -> Vec<u8> {
+    cmd(b"CONNECT")
+}
+
+/// Mode command (`MOD`), `mode` is 0..=9.
+pub fn cmd_set_mode(mode: u8) -> Vec<u8> {
+    let digit = ((48u16 + mode.to_u16()) & 0xFFu16).to_u8()
+    let b = cmd_builder(b"MOD", 3u64)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(digit)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Haptic feedback (`QUCMD`). Byte 3 is 0x11 (on) or 0xFF (off).
+pub fn cmd_set_vibration(enabled: bool) -> Vec<u8> {
+    let vib = if enabled { 0x11u8 } else { 0xFFu8 }
+    let b = cmd_builder(b"QUCMD", 6u64)
+    b.push_byte(0x1Fu8)
+    b.push_byte(0x11u8)
+    b.push_byte(0x00u8)
+    b.push_byte(vib)
+    b.push_byte(0x00u8)
+    b.push_byte(0x11u8)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Header for an image transfer to `slot` (`BAT`), followed by payload chunks.
+pub fn cmd_image_header(payload_len: u32, slot: u8) -> Vec<u8> {
+    let b = cmd_builder(b"BAT", 5u64)
+    b.push_u32_be(payload_len)
+    b.push_byte(slot)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Header for a temporary frame background transfer (`BGPIC`).
+pub fn cmd_background_header(
+    payload_len: u32,
+    x: u16,
+    y: u16,
+    width: u16,
+    height: u16,
+    layer: u8,
+) -> Vec<u8> {
+    let b = cmd_builder(b"BGPIC", 14u64)
+    b.push_u32_be(payload_len)
+    b.push_u16_be(x)
+    b.push_u16_be(y)
+    b.push_u16_be(width)
+    b.push_u16_be(height)
+    b.push_byte(0u8)
+    b.push_byte(layer)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Remove the temporary background image (`BGCLE`). Area: 0x01 keys, 0x02 bar, 0x03 both.
+pub fn cmd_clear_background(area: u8) -> Vec<u8> {
+    let b = cmd_builder(b"BGCLE", 1u64)
+    b.push_byte(area)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Pad a command report (which already starts with report ID) to `1 + packet_size` bytes.
+pub fn pad_report(payload: [u8], packet_size: u64) -> Vec<u8> {
+    let target = 1u64 + packet_size
+    let b = std.bytes.Bytes.with_capacity(target)
+    b.push_bytes(payload)
+    if payload.len() < target {
+        b.resize(target, 0u8)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}

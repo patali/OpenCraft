@@ -3,7 +3,3 @@ namespace oc.core
 pub fn version() -> str {
     "0.7.0"
 }
-
-test "bootstrap" {
-    assert version() == "0.7.0"
-}

@@ -1,0 +1,149 @@
+namespace oc.core
+
+/// First line of every OpenCraft input recording file.
+pub const RECORDING_FORMAT_LINE: str = "# opencraft-input-recording v1"
+
+/// One recorded input report.
+@derive(Eq, Show)
+pub struct RecordedReport {
+    pub ms: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// A parsed input recording file.
+@derive(Eq, Show)
+pub struct Recording {
+    pub note: str,
+    pub device: str,
+    pub firmware: str,
+    pub reports: Vec<RecordedReport>,
+}
+
+priv fn one_line(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for c in text.chars() {
+        if c < 32u32 || c == 127u32 {
+            out.push_byte(32u8)
+        } else {
+            out.push_str(text_of_char(c))
+        }
+    }
+    let s = out.to_str() ?? ""
+    s.trim()
+}
+
+priv fn text_of_char(c: u32) -> str {
+    let b = std.bytes.Bytes.with_capacity(4u64)
+    if c <= 0x7Fu32 {
+        b.push_byte(c.to_u8())
+    } else if c <= 0x7FFu32 {
+        b.push_byte((0xC0u32 | (c >> 6u32)).to_u8())
+        b.push_byte((0x80u32 | (c & 0x3Fu32)).to_u8())
+    } else if c <= 0xFFFFu32 {
+        b.push_byte((0xE0u32 | (c >> 12u32)).to_u8())
+        b.push_byte((0x80u32 | ((c >> 6u32) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | (c & 0x3Fu32)).to_u8())
+    } else {
+        b.push_byte((0xF0u32 | (c >> 18u32)).to_u8())
+        b.push_byte((0x80u32 | ((c >> 12u32) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | ((c >> 6u32) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | (c & 0x3Fu32)).to_u8())
+    }
+    b.to_str() ?? ""
+}
+
+priv fn hex_digit_lower(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+priv fn parse_hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { .Some(b - 48u8) }
+    else if b >= 65u8 && b <= 70u8 { .Some(b - 55u8) }
+    else if b >= 97u8 && b <= 102u8 { .Some(b - 87u8) }
+    else { .None }
+}
+
+/// Format lowercase hex with no separators.
+pub fn format_hex(bytes: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
+    for byte in bytes {
+        b.push_byte(hex_digit_lower(byte >> 4u8))
+        b.push_byte(hex_digit_lower(byte & 0x0Fu8))
+    }
+    b.to_str() ?? ""
+}
+
+/// Comment header lines for the start of a recording file.
+pub fn recording_header(note: str, device: str, firmware: str) -> str {
+    let n = one_line(note)
+    let d = one_line(device)
+    let f = one_line(firmware)
+    "${RECORDING_FORMAT_LINE}\n# note: ${n}\n# device: ${d}\n# firmware: ${f}\n# columns: time_ms report_hex\n"
+}
+
+/// One report formatted as `<ms> <hex>` (no trailing newline).
+pub fn format_report_line(ms: u64, bytes: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(16u64 + bytes.len() * 2u64)
+    b.push_u64(ms)
+    b.push_byte(32u8)
+    for byte in bytes {
+        b.push_byte(hex_digit_lower(byte >> 4u8))
+        b.push_byte(hex_digit_lower(byte & 0x0Fu8))
+    }
+    b.to_str() ?? ""
+}
+
+/// Parse one `<ms> <hex>` report line. Returns `None` if invalid.
+pub fn parse_report_line(line: str) -> Option<RecordedReport> {
+    let trimmed = line.trim()
+    let space = try { trimmed.find(" ")? } catch { std.NotFound => return .None }
+    let ms_str = trimmed[0..space]
+    let ms = try { std.num.parse_u64(ms_str)? } catch { std.Malformed { .. } | std.Overflow => return .None }
+    let hex_str = trimmed[space + 1u64..trimmed.len()].trim()
+    if hex_str.is_empty() || hex_str.len() % 2u64 != 0u64 {
+        return .None
+    }
+    let out: Vec<u8> = Vec.with_capacity(hex_str.len() / 2u64)
+    let i: u64 = 0u64
+    while i < hex_str.len() {
+        let .Some(hi) = parse_hex_nibble(hex_str.byte(i)) else { return .None }
+        let .Some(lo) = parse_hex_nibble(hex_str.byte(i + 1u64)) else { return .None }
+        out.push((hi << 4u8) | lo)
+        i += 2u64
+    }
+    .Some(RecordedReport { ms, bytes: move out })
+}
+
+/// Parse a whole recording file.
+pub fn parse_recording(text: str) -> Recording fails { DeviceError } {
+    let lines = text.lines()
+    if lines.is_empty() || lines[0].trim() != RECORDING_FORMAT_LINE {
+        fail .Transport { message: "the first line must be: ${RECORDING_FORMAT_LINE}" }
+    }
+    let rec = Recording { note: "", device: "", firmware: "", reports: [] }
+    for idx in 1u64..lines.len() {
+        let line = lines[idx].trim()
+        if line.is_empty() {
+            continue
+        }
+        if line.starts_with("#") {
+            let comment = line[1u64..line.len()].trim()
+            if comment.starts_with("note:") {
+                rec.note = comment[5u64..comment.len()].trim()
+            } else if comment.starts_with("device:") {
+                rec.device = comment[7u64..comment.len()].trim()
+            } else if comment.starts_with("firmware:") {
+                rec.firmware = comment[9u64..comment.len()].trim()
+            }
+            continue
+        }
+        match parse_report_line(line) {
+            .Some(r) => rec.reports.push(move r),
+            .None => {
+                let line_no = idx + 1u64
+                fail .Transport { message: "line ${line_no}: not a report" }
+            },
+        }
+    }
+    rec
+}

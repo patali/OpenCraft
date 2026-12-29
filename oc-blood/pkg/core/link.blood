@@ -1,0 +1,371 @@
+namespace oc.core
+
+/// Reconnect retry interval while disconnected (1 second).
+pub const RETRY_INTERVAL_NS: u64 = 1_000_000_000u64
+
+/// Keep-alive interval while connected (10 seconds; device times out at 15 s).
+pub const KEEP_ALIVE_INTERVAL_NS: u64 = 10_000_000_000u64
+
+/// Consecutive non-disconnect errors before dropping and reopening the device.
+pub const ERROR_LIMIT: u32 = 10u32
+
+/// Pause after a transient error to avoid a busy loop (100 ms).
+pub const ERROR_PAUSE_MS: u64 = 100u64
+
+/// Sleep delta above which `LinkEvent.Woke` is emitted (2 seconds).
+pub const WAKE_THRESHOLD_NS: u64 = 2_000_000_000u64
+
+/// Minimum sleep delta tracked to ignore nanosecond clock jitter (1 ms).
+pub const SLEEP_JITTER_NS: u64 = 1_000_000u64
+
+/// Monotonic + sleep-aware clock service.
+/// Live implementation lives in `oc.hid`; tests use `SleepClock.Fake`.
+pub service SleepClock {
+    fn now_ns() -> u64
+    fn sleep_ms(ms: u64) -> ()
+    fn asleep_ns() -> Option<u64>
+}
+
+/// Deterministic clock state for tests.
+pub struct FakeClockState {
+    pub now_ns: u64,
+    pub asleep_ns: Option<u64>,
+    pub slept_ms: Vec<u64>,
+}
+
+pub fn FakeClockState.new() -> FakeClockState {
+    FakeClockState {
+        now_ns: 0u64,
+        asleep_ns: .Some(0u64),
+        slept_ms: [],
+    }
+}
+
+pub layer SleepClock.Fake(state: view std.sync.Mutex<FakeClockState>): SleepClock {
+    fn now_ns() -> u64 {
+        state.with { s => s.now_ns }
+    }
+    fn sleep_ms(ms: u64) -> () {
+        state.with { s =>
+            s.slept_ms.push(ms)
+            s.now_ns += ms * 1_000_000u64
+        }
+    }
+    fn asleep_ns() -> Option<u64> {
+        state.with { s => s.asleep_ns }
+    }
+}
+
+/// Events yielded by `Link.next_event`.
+@derive(Eq, Show)
+pub enum LinkEvent {
+    Connected,
+    Disconnected,
+    Input(Vec<u8>),
+    Woke { slept_ns: u64 },
+    Timeout,
+}
+
+/// Linear device link managing reconnect, keep-alive, error backoff, and sleep wake detection.
+pub linear struct Link {
+    pub device: Option<Device>,
+    pub pending: Option<LinkEvent>,
+    pub next_try_ns: Option<u64>,
+    pub errors: u32,
+    pub keep_alive_interval_ns: Option<u64>,
+    pub next_keep_alive_ns: Option<u64>,
+    pub stopped: bool,
+    pub last_asleep_ns: Option<u64>,
+    pub woke_ns: Option<u64>,
+}
+
+pub fn Link.new() -> Link needs { SleepClock } {
+    Link {
+        device: .None,
+        pending: .None,
+        next_try_ns: .None,
+        errors: 0u32,
+        keep_alive_interval_ns: .Some(KEEP_ALIVE_INTERVAL_NS),
+        next_keep_alive_ns: .None,
+        stopped: false,
+        last_asleep_ns: SleepClock.asleep_ns(),
+        woke_ns: .None,
+    }
+}
+
+pub fn Link.from_device(move device: Device) -> Link needs { HidTransport, SleepClock } {
+    let link = Link.new()
+    link.set_device(move device)
+    link
+}
+
+/// Dispose the link cleanly, attempting dark-state stop (`DC` + `HAN`) if connected.
+/// Returns `true` if a stop sequence completed cleanly, `false` if no device or stop failed.
+pub fn Link.close(move link: Link) needs { HidTransport } {
+    let Link { device, .. } = move link
+    if move device is .Some(d) {
+        let stop_res = try { d.stop()? }
+        match move stop_res {
+            .Ok(()) => {},
+            .Err(_) => {},
+        }
+        d.close()
+    }
+}
+
+pub fn Link.is_connected(link: Link) -> bool {
+    link.device.is_some()
+}
+
+pub fn Link.is_stopped(link: Link) -> bool {
+    link.stopped
+}
+
+pub fn Link.set_keep_alive_interval_ns(mut link: Link, interval: Option<u64>) needs { SleepClock } {
+    link.keep_alive_interval_ns = match interval {
+        .Some(v) if v > 0u64 => .Some(v),
+        _ => .None,
+    }
+    if link.device.is_some() {
+        let now = SleepClock.now_ns()
+        link.next_keep_alive_ns = match link.keep_alive_interval_ns {
+            .Some(iv) => .Some(now + iv),
+            .None => .None,
+        }
+    }
+}
+
+priv fn Link.set_device(mut link: Link, move device: Device) needs { HidTransport, SleepClock } {
+    // Close any previous device (defensive).
+    let prev = std.mem.replace(mut link.device, .Some(move device))
+    if move prev is .Some(old) {
+        old.close()
+    }
+    link.errors = 0u32
+    link.pending = .Some(.Connected)
+    let now = SleepClock.now_ns()
+    link.next_keep_alive_ns = match link.keep_alive_interval_ns {
+        .Some(iv) => .Some(now + iv),
+        .None => .None,
+    }
+}
+
+priv fn Link.drop_device(mut link: Link) needs { HidTransport } {
+    let prev = std.mem.replace(mut link.device, .None)
+    if move prev is .Some(d) {
+        d.close()
+    }
+    link.errors = 0u32
+    link.next_try_ns = .None
+    link.next_keep_alive_ns = .None
+}
+
+priv fn Link.count_error(mut link: Link, err: DeviceError) -> bool {
+    match err {
+        .Disconnected => true,
+        _ => {
+            link.errors += 1u32
+            link.errors >= ERROR_LIMIT
+        },
+    }
+}
+
+/// Send stop sequence (`DC`, `HAN`) if connected, close the handle, and disable reconnect.
+pub fn Link.stop(mut link: Link) -> bool needs { HidTransport } fails { DeviceError } {
+    link.stopped = true
+    link.pending = .None
+    link.next_keep_alive_ns = .None
+    let prev = std.mem.replace(mut link.device, .None)
+    match move prev {
+        .None => false,
+        .Some(d) => {
+            defer d.close()
+            d.stop()?
+            true
+        },
+    }
+}
+
+/// Record the result of an operation run on the open device, updating disconnect/error state.
+pub fn Link.finish_device_op(mut link: Link, err: Option<DeviceError>) needs { HidTransport } {
+    match err {
+        .None => link.errors = 0u32,
+        .Some(e) => {
+            if link.count_error(e) {
+                link.drop_device()
+                link.pending = .Some(.Disconnected)
+            }
+        },
+    }
+}
+
+/// Borrow the open device for direct operations, or fail `Disconnected`.
+pub fn Link.device_view(link: Link) -> view Device from { link } fails { DeviceError } {
+    match link.device {
+        .Some(d) => d,
+        .None => fail .Disconnected,
+    }
+}
+
+priv fn Link.check_wake(mut link: Link) needs { SleepClock } {
+    let .Some(total) = SleepClock.asleep_ns() else { return }
+    let .Some(last) = link.last_asleep_ns else {
+        link.last_asleep_ns = .Some(total)
+        return
+    }
+    let slept = if total > last { total - last } else { 0u64 }
+    if slept < SLEEP_JITTER_NS {
+        return
+    }
+    link.last_asleep_ns = .Some(total)
+    let now = SleepClock.now_ns()
+    if link.next_keep_alive_ns is .Some(next) {
+        if next > now + slept {
+            link.next_keep_alive_ns = .Some(next - slept)
+        } else {
+            link.next_keep_alive_ns = .Some(now)
+        }
+    }
+    if slept > WAKE_THRESHOLD_NS {
+        if link.device.is_some() && link.next_keep_alive_ns.is_some() {
+            link.next_keep_alive_ns = .Some(now)
+        }
+        link.next_try_ns = .None
+        let prev = link.woke_ns ?? 0u64
+        link.woke_ns = .Some(prev + slept)
+    }
+}
+
+priv fn Link.send_keep_alive_if_due(mut link: Link) needs { HidTransport, SleepClock } fails { DeviceError } {
+    let now = SleepClock.now_ns()
+    let .Some(next) = link.next_keep_alive_ns else { return }
+    if now < next {
+        return
+    }
+    let res = match link.device {
+        .Some(d) => try { d.keep_alive()? },
+        .None => return,
+    }
+    match move res {
+        .Ok(()) => {
+            link.errors = 0u32
+            link.next_keep_alive_ns = match link.keep_alive_interval_ns {
+                .Some(iv) => .Some(now + iv),
+                .None => .None,
+            }
+        },
+        .Err(e) => {
+            if link.count_error(e) {
+                link.drop_device()
+                link.pending = .Some(.Disconnected)
+                return
+            }
+            SleepClock.sleep_ms(ERROR_PAUSE_MS)
+            fail e
+        },
+    }
+}
+
+/// Wait up to `timeout_ms` for the next link event.
+pub fn Link.next_event(mut link: Link, timeout_ms: u64) -> LinkEvent needs { HidTransport, SleepClock } fails { DeviceError } {
+    if link.stopped {
+        SleepClock.sleep_ms(timeout_ms)
+        return .Timeout
+    }
+    if link.pending is .Some(ev) {
+        let out = ev.clone()
+        link.pending = .None
+        return out
+    }
+    let deadline = SleepClock.now_ns() + timeout_ms * 1_000_000u64
+    loop {
+        link.check_wake()
+        if link.woke_ns is .Some(slept) {
+            link.woke_ns = .None
+            if link.device.is_some() {
+                // Keep-alive errors on wake are surfaced via `pending` (disconnect)
+                // or retried on the next poll cycle.
+                let ka = try { link.send_keep_alive_if_due()? }
+                match move ka {
+                    .Ok(()) => {},
+                    .Err(_) => {},
+                }
+            }
+            return .Woke { slept_ns: slept }
+        }
+        if link.device.is_some() {
+            link.send_keep_alive_if_due()?
+            if link.pending is .Some(ev) {
+                let out = ev.clone()
+                link.pending = .None
+                return out
+            }
+        }
+        if link.device is .Some(d) {
+            let now = SleepClock.now_ns()
+            let rem_ns = if deadline > now { deadline - now } else { 0u64 }
+            let wait_ns = match link.next_keep_alive_ns {
+                .Some(next) => {
+                    let lim = if next > now { next - now } else { 0u64 }
+                    std.num.min(lim, rem_ns)
+                },
+                .None => rem_ns,
+            }
+            let wait_ms = wait_ns / 1_000_000u64
+            let r = try { d.read(wait_ms)? }
+            match move r {
+                .Ok(.Some(report)) => {
+                    link.errors = 0u32
+                    return .Input(move report)
+                },
+                .Ok(.None) => {
+                    link.errors = 0u32
+                    if wait_ns < rem_ns {
+                        continue
+                    }
+                    return .Timeout
+                },
+                .Err(e) => {
+                    let drop_it = link.count_error(e)
+                    if drop_it {
+                        link.drop_device()
+                        return .Disconnected
+                    } else {
+                        SleepClock.sleep_ms(ERROR_PAUSE_MS)
+                        fail e
+                    }
+                },
+            }
+        }
+
+        let now = SleepClock.now_ns()
+        let due = match link.next_try_ns {
+            .None => true,
+            .Some(t) => now >= t,
+        }
+        if due {
+            link.next_try_ns = .Some(now + RETRY_INTERVAL_NS)
+            let found = HidTransport.list_devices()?
+            let sel = try { select_device(found)? }
+            match move sel {
+                .Ok(target) => {
+                    let dev = Device.open(target)?
+                    link.set_device(move dev)
+                    link.pending = .None
+                    return .Connected
+                },
+                .Err(.DeviceNotFound) | .Err(.NoVendorInterface) => {},
+                .Err(e) => fail e,
+            }
+        }
+
+        let after = SleepClock.now_ns()
+        if after >= deadline {
+            return .Timeout
+        }
+        let next_try = link.next_try_ns ?? after
+        let wake_at = std.num.min(next_try, deadline)
+        let sleep_ns = if wake_at > after { wake_at - after } else { 0u64 }
+        SleepClock.sleep_ms(sleep_ns / 1_000_000u64)
+    }
+}

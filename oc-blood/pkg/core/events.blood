@@ -1,0 +1,146 @@
+namespace oc.core
+
+priv const STATE_DOWN: u8 = 0x01u8
+priv const STATE_UP: u8 = 0x00u8
+priv const ACK_CODE: u8 = 0xFFu8
+
+/// One gesture performed by the user on a control.
+@derive(Copy, Eq, Hash, Show)
+pub enum Gesture {
+    Press,
+    Release,
+    TurnLeft,
+    TurnRight,
+    Push,
+    Tap { x: u16 },
+    TouchStart { x: u16 },
+    TouchPoint { x: u16, y: u16 },
+    SwipeLeft,
+    SwipeRight,
+    TouchEnd,
+}
+
+pub fn Gesture.name(g: Gesture) -> str {
+    match g {
+        .Press => "press",
+        .Release => "release",
+        .TurnLeft => "turn left",
+        .TurnRight => "turn right",
+        .Push => "push",
+        .Tap { .. } => "tap",
+        .TouchStart { .. } => "touch start",
+        .TouchPoint { .. } => "touch point",
+        .SwipeLeft => "swipe left",
+        .SwipeRight => "swipe right",
+        .TouchEnd => "touch end",
+    }
+}
+
+/// One decoded gesture on one control.
+@derive(Copy, Eq, Hash, Show)
+pub struct InputEvent {
+    pub control: ControlId,
+    pub gesture: Gesture,
+}
+
+/// Result of decoding one raw input report.
+@derive(Eq, Show)
+pub enum Decoded {
+    Input(InputEvent),
+    Ack,
+    Unknown(Vec<u8>),
+}
+
+priv fn u16_be(hi: u8, lo: u8) -> u16 {
+    (hi.to_u16() << 8u16) | lo.to_u16()
+}
+
+priv fn decode_gesture(codes: InputCodes, code: u8, state: u8, x: Option<u16>) -> Option<Gesture> {
+    match codes {
+        .Key { .. } => {
+            if state == STATE_DOWN { .Some(.Press) }
+            else if state == STATE_UP { .Some(.Release) }
+            else { .None }
+        },
+        .Knob { turn_left, turn_right, push } => {
+            if state == STATE_UP && code == turn_left { .Some(.TurnLeft) }
+            else if state == STATE_UP && code == turn_right { .Some(.TurnRight) }
+            else if state == STATE_DOWN && code == push { .Some(.Push) }
+            else { .None }
+        },
+        .BarPanel { .. } => {
+            if state == STATE_UP {
+                match x {
+                    .Some(xv) => .Some(.Tap { x: xv }),
+                    .None => .None,
+                }
+            } else {
+                .None
+            }
+        },
+        .TouchBar { touch_start, swipe_right, swipe_left, touch_end } => {
+            if state == STATE_DOWN && code == touch_start {
+                match x {
+                    .Some(xv) => .Some(.TouchStart { x: xv }),
+                    .None => .None,
+                }
+            } else if state == STATE_UP && code == swipe_right {
+                .Some(.SwipeRight)
+            } else if state == STATE_UP && code == swipe_left {
+                .Some(.SwipeLeft)
+            } else if state == STATE_UP && code == touch_end {
+                .Some(.TouchEnd)
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+/// Decode one raw input report for a device matching `descriptor`.
+pub fn decode(descriptor: Descriptor, report: [u8]) -> Decoded {
+    if report.len() < 11u64 || report[0] != 65u8 || report[1] != 67u8 || report[2] != 75u8 {
+        return .Unknown(report.to_vec())
+    }
+
+    // Touch report: "ACK" at 0..3, "ARX" at 4..7, x BE at 10..12, y BE at 12..14.
+    if report.len() >= 14u64 && report[4] == 65u8 && report[5] == 82u8 && report[6] == 88u8 {
+        for c in descriptor.controls {
+            if c.codes is .TouchBar { .. } {
+                return .Input(InputEvent {
+                    control: c.id(),
+                    gesture: .TouchPoint {
+                        x: u16_be(report[10], report[11]),
+                        y: u16_be(report[12], report[13]),
+                    },
+                })
+            }
+        }
+        return .Unknown(report.to_vec())
+    }
+
+    // Control report: "OK" at 5..7, code at 9, state at 10, optional x BE at 11..13.
+    if report[5] != 79u8 || report[6] != 75u8 {
+        return .Unknown(report.to_vec())
+    }
+    let code = report[9]
+    if code == ACK_CODE {
+        return .Ack
+    }
+    let state = report[10]
+    let x: Option<u16> = if report.len() >= 13u64 {
+        .Some(u16_be(report[11], report[12]))
+    } else {
+        .None
+    }
+
+    for c in descriptor.controls {
+        if c.codes.has(code) {
+            match decode_gesture(c.codes, code, state, x) {
+                .Some(g) => return .Input(InputEvent { control: c.id(), gesture: g }),
+                .None => return .Unknown(report.to_vec()),
+            }
+        }
+    }
+    .Unknown(report.to_vec())
+}

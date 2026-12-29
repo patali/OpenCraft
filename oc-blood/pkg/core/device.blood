@@ -1,0 +1,492 @@
+namespace oc.core
+
+/// The kind of a drawable surface on a controller.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum SurfaceKind {
+    KeyFace,
+    BarPanel,
+    Background,
+}
+
+pub fn SurfaceKind.name(k: SurfaceKind) -> str {
+    match k {
+        .KeyFace => "key face",
+        .BarPanel => "bar panel",
+        .Background => "background",
+    }
+}
+
+/// Identity of a surface: kind + 1-based number.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub struct SurfaceId {
+    pub kind: SurfaceKind,
+    pub number: u8,
+}
+
+pub fn SurfaceId.new(kind: SurfaceKind, number: u8) -> SurfaceId {
+    SurfaceId { kind, number }
+}
+
+pub fn SurfaceId.label(id: SurfaceId) -> str {
+    "${id.kind.name()} ${id.number}"
+}
+
+/// Image format sent to a surface.
+@derive(Copy, Eq, Hash, Show)
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+}
+
+pub fn ImageFormat.name(f: ImageFormat) -> str {
+    match f {
+        .Png => "PNG",
+        .Jpeg => "JPEG",
+    }
+}
+
+/// Rotation applied to an upright image before sending to the device.
+@derive(Copy, Eq, Hash, Show)
+pub enum Rotation {
+    Deg0,
+    Deg180,
+}
+
+pub fn Rotation.degrees(r: Rotation) -> u16 {
+    match r {
+        .Deg0 => 0u16,
+        .Deg180 => 180u16,
+    }
+}
+
+/// Static description of one drawable area on a device.
+@derive(Copy, Eq, Show)
+pub struct Surface {
+    pub id: SurfaceId,
+    pub slot: Option<u8>,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub format: ImageFormat,
+    pub rotation: Rotation,
+}
+
+pub fn Surface.kind(s: Surface) -> SurfaceKind {
+    s.id.kind
+}
+
+/// The kind of an input control on a controller.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum ControlKind {
+    Key,
+    Knob,
+    BarPanel,
+    TouchBar,
+}
+
+pub fn ControlKind.name(k: ControlKind) -> str {
+    match k {
+        .Key => "key",
+        .Knob => "knob",
+        .BarPanel => "bar panel",
+        .TouchBar => "touch bar",
+    }
+}
+
+/// Identity of a control: kind + 1-based number.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub struct ControlId {
+    pub kind: ControlKind,
+    pub number: u8,
+}
+
+pub fn ControlId.new(kind: ControlKind, number: u8) -> ControlId {
+    ControlId { kind, number }
+}
+
+pub fn ControlId.label(id: ControlId) -> str {
+    "${id.kind.name()} ${id.number}"
+}
+
+/// Protocol byte codes emitted by a control at byte 9 of a control report.
+@derive(Copy, Eq, Show)
+pub enum InputCodes {
+    Key { code: u8 },
+    Knob { turn_left: u8, turn_right: u8, push: u8 },
+    BarPanel { tap: u8 },
+    TouchBar {
+        touch_start: u8,
+        swipe_right: u8,
+        swipe_left: u8,
+        touch_end: u8,
+    },
+}
+
+pub fn InputCodes.kind(c: InputCodes) -> ControlKind {
+    match c {
+        .Key { .. } => .Key,
+        .Knob { .. } => .Knob,
+        .BarPanel { .. } => .BarPanel,
+        .TouchBar { .. } => .TouchBar,
+    }
+}
+
+pub fn InputCodes.has(c: InputCodes, code: u8) -> bool {
+    match c {
+        .Key { code: k } => k == code,
+        .Knob { turn_left, turn_right, push } =>
+            code == turn_left || code == turn_right || code == push,
+        .BarPanel { tap } => code == tap,
+        .TouchBar { touch_start, swipe_right, swipe_left, touch_end } =>
+            code == touch_start || code == swipe_right || code == swipe_left || code == touch_end,
+    }
+}
+
+pub fn InputCodes.all(c: InputCodes) -> Vec<u8> {
+    match c {
+        .Key { code } => [code],
+        .Knob { turn_left, turn_right, push } => [turn_left, turn_right, push],
+        .BarPanel { tap } => [tap],
+        .TouchBar { touch_start, swipe_right, swipe_left, touch_end } =>
+            [touch_start, swipe_right, swipe_left, touch_end],
+    }
+}
+
+/// 1-based grid position among controls of the same kind.
+@derive(Copy, Eq, Hash, Show)
+pub struct Position {
+    pub row: u8,
+    pub column: u8,
+}
+
+/// Static description of one input control on a device.
+@derive(Copy, Eq, Show)
+pub struct Control {
+    pub number: u8,
+    pub codes: InputCodes,
+    pub position: Position,
+    pub surface: Option<SurfaceId>,
+    pub feedback_surface: Option<SurfaceId>,
+}
+
+pub fn Control.kind(c: Control) -> ControlKind {
+    c.codes.kind()
+}
+
+pub fn Control.id(c: Control) -> ControlId {
+    ControlId.new(c.kind(), c.number)
+}
+
+pub fn Control.feedback(c: Control) -> Option<SurfaceId> {
+    match c.surface {
+        .Some(id) => .Some(id),
+        .None => c.feedback_surface,
+    }
+}
+
+/// Hardware settings supported by a device model.
+@derive(Copy, Eq, Hash, Show)
+pub struct SettingsSupport {
+    pub lowest_brightness: u8,
+    pub knob_lights: u8,
+    pub haptic: bool,
+}
+
+/// Static data describing one device model.
+/// All model-specific facts live exclusively in the descriptor table below
+/// (architecture rule 4).
+pub struct Descriptor {
+    pub name: str,
+    pub model: str,
+    pub vid: u16,
+    pub pid: u16,
+    pub packet_size: u64,
+    pub surfaces: Vec<Surface>,
+    pub controls: Vec<Control>,
+    pub settings: SettingsSupport,
+}
+
+pub fn Descriptor.surface(d: Descriptor, id: SurfaceId) -> Option<Surface> {
+    for s in d.surfaces {
+        if s.id == id {
+            return .Some(s)
+        }
+    }
+    .None
+}
+
+pub fn Descriptor.surface_at_slot(d: Descriptor, slot: u8) -> Option<Surface> {
+    for s in d.surfaces {
+        if s.slot is .Some(sl) && sl == slot {
+            return .Some(s)
+        }
+    }
+    .None
+}
+
+pub fn Descriptor.slot_surfaces(d: Descriptor) -> Vec<Surface> {
+    let out: Vec<Surface> = []
+    for s in d.surfaces {
+        if s.slot.is_some() {
+            out.push(s)
+        }
+    }
+    out
+}
+
+pub fn Descriptor.background(d: Descriptor) -> Option<Surface> {
+    for s in d.surfaces {
+        if s.kind() == .Background {
+            return .Some(s)
+        }
+    }
+    .None
+}
+
+pub fn Descriptor.display_size(d: Descriptor) -> (u16, u16) {
+    let max_w: u16 = 0u16
+    let max_h: u16 = 0u16
+    for s in d.surfaces {
+        let right = s.x + s.width
+        let bottom = s.y + s.height
+        if right > max_w { max_w = right }
+        if bottom > max_h { max_h = bottom }
+    }
+    (max_w, max_h)
+}
+
+pub fn Descriptor.control(d: Descriptor, id: ControlId) -> Option<Control> {
+    for c in d.controls {
+        if c.id() == id {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
+pub fn Descriptor.controls_of(d: Descriptor, kind: ControlKind) -> Vec<Control> {
+    let out: Vec<Control> = []
+    for c in d.controls {
+        if c.kind() == kind {
+            out.push(c)
+        }
+    }
+    out
+}
+
+pub fn Descriptor.knob_count(d: Descriptor) -> u64 {
+    let n: u64 = 0u64
+    for c in d.controls {
+        if c.kind() == .Knob { n += 1u64 }
+    }
+    n
+}
+
+// --- Descriptor Table (the ONLY model-specific code in oc.core) --------------
+
+priv fn key_face(number: u8, slot: u8, x: u16, y: u16) -> Surface {
+    Surface {
+        id: SurfaceId.new(.KeyFace, number),
+        slot: .Some(slot),
+        x,
+        y,
+        width: 112u16,
+        height: 112u16,
+        format: .Jpeg,
+        rotation: .Deg180,
+    }
+}
+
+priv fn bar_panel_surface(number: u8, x: u16) -> Surface {
+    Surface {
+        id: SurfaceId.new(.BarPanel, number),
+        slot: .Some(number),
+        x,
+        y: 358u16,
+        width: 176u16,
+        height: 112u16,
+        format: .Jpeg,
+        rotation: .Deg180,
+    }
+}
+
+priv fn n4pro_surfaces() -> Vec<Surface> {
+    [
+        bar_panel_surface(1u8, 0u16),
+        bar_panel_surface(2u8, 203u16),
+        bar_panel_surface(3u8, 406u16),
+        bar_panel_surface(4u8, 609u16),
+        key_face(1u8, 11u8, 6u16, 8u16),
+        key_face(2u8, 12u8, 176u16, 8u16),
+        key_face(3u8, 13u8, 346u16, 8u16),
+        key_face(4u8, 14u8, 514u16, 8u16),
+        key_face(5u8, 15u8, 682u16, 8u16),
+        key_face(6u8, 6u8, 6u16, 178u16),
+        key_face(7u8, 7u8, 176u16, 178u16),
+        key_face(8u8, 8u8, 346u16, 178u16),
+        key_face(9u8, 9u8, 514u16, 178u16),
+        key_face(10u8, 10u8, 682u16, 178u16),
+        Surface {
+            id: SurfaceId.new(.Background, 1u8),
+            slot: .None,
+            x: 0u16,
+            y: 0u16,
+            width: 800u16,
+            height: 480u16,
+            format: .Jpeg,
+            rotation: .Deg180,
+        },
+    ]
+}
+
+priv fn n4pro_key(number: u8, code: u8) -> Control {
+    Control {
+        number,
+        codes: .Key { code },
+        position: Position {
+            row: (number - 1u8) / 5u8 + 1u8,
+            column: (number - 1u8) % 5u8 + 1u8,
+        },
+        surface: .Some(SurfaceId.new(.KeyFace, number)),
+        feedback_surface: .None,
+    }
+}
+
+priv fn n4pro_knob(number: u8, turn_left: u8, turn_right: u8, push: u8) -> Control {
+    Control {
+        number,
+        codes: .Knob { turn_left, turn_right, push },
+        position: Position { row: 1u8, column: number },
+        surface: .None,
+        feedback_surface: .Some(SurfaceId.new(.BarPanel, number)),
+    }
+}
+
+priv fn n4pro_bar_panel(number: u8, tap: u8) -> Control {
+    Control {
+        number,
+        codes: .BarPanel { tap },
+        position: Position { row: 1u8, column: number },
+        surface: .Some(SurfaceId.new(.BarPanel, number)),
+        feedback_surface: .None,
+    }
+}
+
+priv fn n4pro_controls() -> Vec<Control> {
+    [
+        n4pro_key(1u8, 0x01u8),
+        n4pro_key(2u8, 0x02u8),
+        n4pro_key(3u8, 0x03u8),
+        n4pro_key(4u8, 0x04u8),
+        n4pro_key(5u8, 0x05u8),
+        n4pro_key(6u8, 0x06u8),
+        n4pro_key(7u8, 0x07u8),
+        n4pro_key(8u8, 0x08u8),
+        n4pro_key(9u8, 0x09u8),
+        n4pro_key(10u8, 0x0Au8),
+        n4pro_knob(1u8, 0xA0u8, 0xA1u8, 0x37u8),
+        n4pro_knob(2u8, 0x50u8, 0x51u8, 0x35u8),
+        n4pro_knob(3u8, 0x90u8, 0x91u8, 0x33u8),
+        n4pro_knob(4u8, 0x70u8, 0x71u8, 0x36u8),
+        n4pro_bar_panel(1u8, 0x40u8),
+        n4pro_bar_panel(2u8, 0x41u8),
+        n4pro_bar_panel(3u8, 0x42u8),
+        n4pro_bar_panel(4u8, 0x43u8),
+        Control {
+            number: 1u8,
+            codes: .TouchBar {
+                touch_start: 0x00u8,
+                swipe_right: 0x38u8,
+                swipe_left: 0x39u8,
+                touch_end: 0xB2u8,
+            },
+            position: Position { row: 1u8, column: 1u8 },
+            surface: .None,
+            feedback_surface: .None,
+        },
+    ]
+}
+
+priv const N4PRO_SETTINGS: SettingsSupport = SettingsSupport {
+    lowest_brightness: 15u8,
+    knob_lights: 4u8,
+    haptic: true,
+}
+
+/// Build the full descriptor table of supported models.
+pub fn descriptors() -> Vec<Descriptor> {
+    let surfaces = n4pro_surfaces()
+    let controls = n4pro_controls()
+    [
+        Descriptor {
+            name: "VSD StreamDock N4 Pro",
+            model: "n4-pro",
+            vid: 0x5548u16,
+            pid: 0x1023u16,
+            packet_size: PACKET_SIZE,
+            surfaces: surfaces.clone(),
+            controls: controls.clone(),
+            settings: N4PRO_SETTINGS,
+        },
+        Descriptor {
+            name: "StreamDock N4 Pro (0x1008)",
+            model: "n4-pro",
+            vid: 0x5548u16,
+            pid: 0x1008u16,
+            packet_size: PACKET_SIZE,
+            surfaces: surfaces.clone(),
+            controls: controls.clone(),
+            settings: N4PRO_SETTINGS,
+        },
+        Descriptor {
+            name: "StreamDock N4 Pro (0x1021)",
+            model: "n4-pro",
+            vid: 0x5548u16,
+            pid: 0x1021u16,
+            packet_size: PACKET_SIZE,
+            surfaces: move surfaces,
+            controls: move controls,
+            settings: N4PRO_SETTINGS,
+        },
+    ]
+}
+
+/// USB vendor IDs known to ship StreamDock-compatible hardware.
+pub fn known_vids() -> Vec<u16> {
+    [0x5548u16, 0x6602u16, 0x6603u16, 0x1500u16, 0x0300u16, 0xEEEFu16, 0x0B00u16, 0x0200u16]
+}
+
+/// Usage pages advertised by StreamDock vendor control interfaces.
+pub fn vendor_usage_pages() -> Vec<u16> {
+    [0xFFA0u16, 0xFF00u16, 0xFF60u16]
+}
+
+pub fn is_known_vid(vid: u16) -> bool {
+    for v in known_vids() {
+        if v == vid { return true }
+    }
+    false
+}
+
+pub fn is_vendor_usage_page(usage_page: u16) -> bool {
+    for p in vendor_usage_pages() {
+        if p == usage_page { return true }
+    }
+    false
+}
+
+/// Find a descriptor for `vid:pid` in a custom table.
+pub fn find_descriptor_in(table: [Descriptor], vid: u16, pid: u16) -> Option<Descriptor> {
+    for d in table {
+        if d.vid == vid && d.pid == pid {
+            return .Some(d.clone())
+        }
+    }
+    .None
+}
+
+/// Find a descriptor for `vid:pid` in the built-in descriptor table.
+pub fn find_descriptor(vid: u16, pid: u16) -> Option<Descriptor> {
+    find_descriptor_in(descriptors(), vid, pid)
+}

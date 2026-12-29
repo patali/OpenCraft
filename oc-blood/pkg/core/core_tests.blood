@@ -1,0 +1,423 @@
+namespace oc.core
+
+priv fn expected_cmd(rest: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(6u64 + rest.len())
+    b.push_byte(0x00u8)
+    b.push_byte(67u8)
+    b.push_byte(82u8)
+    b.push_byte(84u8)
+    b.push_byte(0x00u8)
+    b.push_byte(0x00u8)
+    b.push_bytes(rest)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn assert_report(report: [u8], start: [u8]) {
+    assert report.len() == 1025u64
+    assert report[0] == 0x00u8
+    assert report[1u64..1u64 + start.len()] == start
+    for i in (1u64 + start.len())..report.len() {
+        assert report[i] == 0u8
+    }
+}
+
+priv fn make_found(known: bool, usage_page: u16, iface: i32) -> Found {
+    Found {
+        vid: if known { 0x5548u16 } else { 0x1234u16 },
+        pid: if known { 0x1023u16 } else { 0x5678u16 },
+        product: "Test device",
+        serial: .None,
+        usage_page,
+        interface: iface,
+        path: "test-path-${iface}-${usage_page}",
+    }
+}
+
+priv fn make_control_report(code: u8, state: u8, x: Option<u16>) -> Vec<u8> {
+    let out: Vec<u8> = [65u8, 67u8, 75u8, 0u8, 0u8, 79u8, 75u8, 0u8, 0u8, code, state]
+    if x is .Some(xv) {
+        out.push(((xv >> 8u16) & 0xFFu16).to_u8())
+        out.push((xv & 0xFFu16).to_u8())
+    }
+    out
+}
+
+priv fn make_touch_report(x: u16, y: u16) -> Vec<u8> {
+    [
+        65u8, 67u8, 75u8, 0u8, 65u8, 82u8, 88u8, 0u8, 0u8, 0u8,
+        ((x >> 8u16) & 0xFFu16).to_u8(),
+        (x & 0xFFu16).to_u8(),
+        ((y >> 8u16) & 0xFFu16).to_u8(),
+        (y & 0xFFu16).to_u8(),
+    ]
+}
+
+// --- Protocol tests ----------------------------------------------------------
+
+test "protocol command byte parity" {
+    assert cmd_init() == expected_cmd(b"DIS")
+    assert cmd_commit() == expected_cmd(b"STP")
+    assert cmd_keep_alive() == expected_cmd(b"CONNECT")
+    assert cmd_sleep() == expected_cmd(b"HAN")
+    assert cmd_disconnected() == expected_cmd([67u8, 76u8, 69u8, 0u8, 0u8, 68u8, 67u8])
+    assert cmd_set_brightness(0u8) == expected_cmd([76u8, 73u8, 71u8, 0u8, 0u8, 0u8])
+    assert cmd_set_brightness(50u8) == expected_cmd([76u8, 73u8, 71u8, 0u8, 0u8, 50u8])
+    assert cmd_set_brightness(255u8) == expected_cmd([76u8, 73u8, 71u8, 0u8, 0u8, 100u8])
+    assert cmd_set_led_brightness(120u8) == expected_cmd([76u8, 66u8, 76u8, 73u8, 71u8, 100u8])
+    assert cmd_set_led_colors([[1u8, 2u8, 3u8], [4u8, 5u8, 6u8]]) ==
+        expected_cmd([83u8, 69u8, 84u8, 76u8, 66u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8])
+    assert cmd_clear_slot(6u8) == expected_cmd([67u8, 76u8, 69u8, 0u8, 0u8, 0u8, 6u8])
+    assert cmd_clear_slot(0xFFu8) == expected_cmd([67u8, 76u8, 69u8, 0u8, 0u8, 0u8, 0xFFu8])
+    assert cmd_set_mode(3u8) == expected_cmd([77u8, 79u8, 68u8, 0u8, 0u8, 51u8])
+    assert cmd_set_vibration(true) ==
+        expected_cmd([81u8, 85u8, 67u8, 77u8, 68u8, 0x1Fu8, 0x11u8, 0u8, 0x11u8, 0u8, 0x11u8])
+    assert cmd_set_vibration(false) ==
+        expected_cmd([81u8, 85u8, 67u8, 77u8, 68u8, 0x1Fu8, 0x11u8, 0u8, 0xFFu8, 0u8, 0x11u8])
+    assert cmd_image_header(0x0123u32, 6u8) ==
+        expected_cmd([66u8, 65u8, 84u8, 0x00u8, 0x00u8, 0x01u8, 0x23u8, 6u8])
+    assert cmd_image_header(70_000u32, 6u8) ==
+        expected_cmd([66u8, 65u8, 84u8, 0x00u8, 0x01u8, 0x11u8, 0x70u8, 6u8])
+    assert cmd_background_header(70_000u32, 0u16, 0u16, 800u16, 480u16, 0u8) ==
+        expected_cmd([
+            66u8, 71u8, 80u8, 73u8, 67u8,
+            0x00u8, 0x01u8, 0x11u8, 0x70u8,
+            0x00u8, 0x00u8, 0x00u8, 0x00u8,
+            0x03u8, 0x20u8, 0x01u8, 0xE0u8,
+            0x00u8, 0x00u8,
+        ])
+    assert cmd_clear_background(0x03u8) == expected_cmd([66u8, 71u8, 67u8, 76u8, 69u8, 0x03u8])
+}
+
+// --- Descriptor tests --------------------------------------------------------
+
+test "n4 pro descriptor layout and uniqueness" {
+    let all = descriptors()
+    assert all.len() == 3u64
+    let d = find_descriptor(0x5548u16, 0x1023u16)
+    assert d.is_some()
+    let .Some(desc) = d else { return }
+    assert desc.model == "n4-pro"
+    assert desc.packet_size == 1024u64
+    assert desc.surfaces.len() == 15u64
+    assert desc.slot_surfaces().len() == 14u64
+    assert desc.controls.len() == 19u64
+    assert desc.knob_count() == 4u64
+    assert desc.display_size() == (800u16, 480u16)
+    assert desc.background().is_some()
+    assert desc.surface_at_slot(5u8).is_none()
+    assert desc.surface_at_slot(11u8).is_some()
+    assert desc.surface_at_slot(6u8).is_some()
+    assert desc.settings.lowest_brightness == 15u8
+    assert desc.settings.knob_lights == 4u8
+    assert desc.settings.haptic == true
+    assert find_descriptor(0x1234u16, 0x5678u16).is_none()
+}
+
+test "input codes are unique across n4 pro controls" {
+    let .Some(desc) = find_descriptor(0x5548u16, 0x1023u16) else { assert false; return }
+    let seen: Set<u8> = Set.new()
+    for c in desc.controls {
+        for code in c.codes.all() {
+            assert !seen.contains(code)
+            let _ = seen.insert(code)
+        }
+    }
+}
+
+// --- Input decoder tests -----------------------------------------------------
+
+test "decodes keys knobs bar panels touch bar and ack" {
+    let .Some(desc) = find_descriptor(0x5548u16, 0x1023u16) else { assert false; return }
+    assert decode(desc, make_control_report(0x01u8, 0x01u8, .None)) ==
+        .Input(InputEvent { control: ControlId.new(.Key, 1u8), gesture: .Press })
+    assert decode(desc, make_control_report(0x0Au8, 0x00u8, .None)) ==
+        .Input(InputEvent { control: ControlId.new(.Key, 10u8), gesture: .Release })
+    assert decode(desc, make_control_report(0xA0u8, 0x00u8, .None)) ==
+        .Input(InputEvent { control: ControlId.new(.Knob, 1u8), gesture: .TurnLeft })
+    assert decode(desc, make_control_report(0xA1u8, 0x00u8, .None)) ==
+        .Input(InputEvent { control: ControlId.new(.Knob, 1u8), gesture: .TurnRight })
+    assert decode(desc, make_control_report(0x37u8, 0x01u8, .None)) ==
+        .Input(InputEvent { control: ControlId.new(.Knob, 1u8), gesture: .Push })
+    assert decode(desc, make_control_report(0x41u8, 0x00u8, .Some(312u16))) ==
+        .Input(InputEvent { control: ControlId.new(.BarPanel, 2u8), gesture: .Tap { x: 312u16 } })
+    assert decode(desc, make_control_report(0x38u8, 0x00u8, .None)) ==
+        .Input(InputEvent { control: ControlId.new(.TouchBar, 1u8), gesture: .SwipeRight })
+    assert decode(desc, make_control_report(0x39u8, 0x00u8, .None)) ==
+        .Input(InputEvent { control: ControlId.new(.TouchBar, 1u8), gesture: .SwipeLeft })
+    assert decode(desc, make_control_report(0x00u8, 0x01u8, .Some(50u16))) ==
+        .Input(InputEvent { control: ControlId.new(.TouchBar, 1u8), gesture: .TouchStart { x: 50u16 } })
+    assert decode(desc, make_control_report(0xB2u8, 0x00u8, .None)) ==
+        .Input(InputEvent { control: ControlId.new(.TouchBar, 1u8), gesture: .TouchEnd })
+    assert decode(desc, make_touch_report(400u16, 55u16)) ==
+        .Input(InputEvent { control: ControlId.new(.TouchBar, 1u8), gesture: .TouchPoint { x: 400u16, y: 55u16 } })
+    assert decode(desc, make_control_report(0xFFu8, 0x00u8, .None)) == .Ack
+    assert decode(desc, [1u8, 2u8, 3u8]) is .Unknown(_)
+    assert decode(desc, make_control_report(0x41u8, 0x00u8, .None)) is .Unknown(_)
+}
+
+// --- Recording tests ---------------------------------------------------------
+
+test "recording format and parse round trip" {
+    let hdr = recording_header("turn\n0 00", "Model\rX", "V1.2")
+    assert hdr.starts_with(RECORDING_FORMAT_LINE)
+    assert hdr.lines().len() == 5u64
+    let body = "${hdr}0 41434b\n1234 00FF0a\n"
+    let rec = parse_recording(body)?
+    assert rec.note == "turn 0 00"
+    assert rec.device == "Model X"
+    assert rec.firmware == "V1.2"
+    assert rec.reports.len() == 2u64
+    assert rec.reports[0] == RecordedReport { ms: 0u64, bytes: [0x41u8, 0x43u8, 0x4Bu8] }
+    assert rec.reports[1] == RecordedReport { ms: 1234u64, bytes: [0x00u8, 0xFFu8, 0x0Au8] }
+    assert format_report_line(0u64, [0x41u8, 0x43u8, 0x4Bu8]) == "0 41434b"
+    assert parse_report_line("12 zz").is_none()
+    assert parse_report_line("12 0").is_none()
+    assert parse_report_line("# 12 00").is_none()
+}
+
+// --- Image tests -------------------------------------------------------------
+
+test "image encode rotate and patterns" {
+    let .Some(desc) = find_descriptor(0x5548u16, 0x1023u16) else { assert false; return }
+    let .Some(key1) = desc.surface_at_slot(11u8) else { assert false; return }
+    let .Some(bg) = desc.background() else { assert false; return }
+
+    let solid = solid_image(4u32, 2u32, [255u8, 0u8, 0u8])
+    set_pixel(mut solid, 3u32, 1u32, [0u8, 255u8, 0u8])
+    let rotated = rotate_180(solid)
+    assert get_rgb(rotated, 0u32, 0u32) == [0u8, 255u8, 0u8]
+    assert get_rgb(rotated, 3u32, 1u32) == [255u8, 0u8, 0u8]
+
+    let png_data = encode_as(key1, solid, .Png, 90u8)?
+    assert png_data[0..4] == [0x89u8, 80u8, 78u8, 71u8]
+
+    let jpeg_data = render_test_surface(key1, 11u8, [40u8, 80u8, 120u8])?
+    assert jpeg_data[0..3] == [0xFFu8, 0xD8u8, 0xFFu8]
+    let decoded = try { image.decode(jpeg_data, image.Caps.default())? }
+    assert decoded.is_ok()
+
+    let bg_jpeg = render_background_test(bg, BACKGROUND_JPEG_QUALITY)?
+    assert bg_jpeg[0..3] == [0xFFu8, 0xD8u8, 0xFFu8]
+    let bg_file = render_background_file(png_data, bg, 80u8)?
+    assert bg_file[0..3] == [0xFFu8, 0xD8u8, 0xFFu8]
+
+    let bar = bar_edge_pattern(176u16, 112u16, 2u8)
+    assert bar.w == 176u32 && bar.h == 112u32
+    assert get_rgb(bar, 0u32, 0u32) == EDGE_COLOR
+
+    let wide = wide_pattern(352u16, 112u16, 176u16)
+    assert wide.w == 352u32 && wide.h == 112u32
+    assert get_rgb(wide, 176u32, 56u32) == [255u8, 255u8, 255u8]
+
+    let icon = icon_image(112u16, 112u16, 12u8, "PLAY", 0u8)
+    assert icon.w == 112u32 && icon.h == 112u32
+    assert get_rgb(icon, 0u32, 0u32) == [22u8, 22u8, 28u8]
+}
+
+// --- Transport selection tests -----------------------------------------------
+
+priv fn drop_hid_mutex(move m: std.sync.Mutex<FakeHidState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn drop_clk_mutex(move m: std.sync.Mutex<FakeClockState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+test "select enforces vendor interface only" {
+    let vendor = make_found(true, 0xFFA0u16, 0)
+    let kbd = make_found(true, 0x0001u16, 1)
+    let chosen = select_device([kbd.clone(), vendor.clone()])?
+    assert chosen.usage_page == 0xFFA0u16
+
+    let no_vendor = try { select_device([make_found(true, 0x0001u16, 1), make_found(true, 0x000Cu16, 1)])? }
+    assert no_vendor is .Err(.NoVendorInterface)
+
+    let unknown = try { select_device([make_found(false, 0xFFA0u16, 0)])? }
+    assert unknown is .Err(.DeviceNotFound)
+
+    let hid_state = std.sync.Mutex.new(FakeHidState.new())
+    defer drop_hid_mutex(move hid_state)
+    provide { HidTransport.Fake(hid_state) } {
+        let refused_kbd = try { Device.open(kbd)? }
+        match move refused_kbd {
+            .Ok(d) => { d.close(); assert false },
+            .Err(e) => assert e == .NoVendorInterface,
+        }
+        let refused_unknown = try { Device.open(make_found(false, 0xFFA0u16, 0))? }
+        match move refused_unknown {
+            .Ok(d) => { d.close(); assert false },
+            .Err(e) => assert e == .DeviceNotFound,
+        }
+        let opens = hid_state.with { s => s.open_count }
+        assert opens == 0u64
+    }
+}
+
+// --- Device command tests ----------------------------------------------------
+
+test "device start stop image chunking and firmware" {
+    let st = FakeHidState.new()
+    st.set_feature(0x01u8, [86u8, 49u8, 46u8, 50u8, 0u8, 0u8])
+    let hid_state = std.sync.Mutex.new(move st)
+    defer drop_hid_mutex(move hid_state)
+    provide { HidTransport.Fake(hid_state) } {
+        let dev = Device.open(make_found(true, 0xFFA0u16, 0))?
+        defer dev.close()
+        assert dev.firmware_version()? == "V1.2"
+
+        dev.start(80u8)?
+        let writes = hid_state.with { s => s.writes.clone() }
+        assert writes.len() == 4u64
+        assert_report(writes[0], b"CRT\x00\x00DIS")
+        assert_report(writes[1], [67u8, 82u8, 84u8, 0u8, 0u8, 76u8, 73u8, 71u8, 0u8, 0u8, 80u8])
+        assert_report(writes[2], [67u8, 82u8, 84u8, 0u8, 0u8, 67u8, 76u8, 69u8, 0u8, 0u8, 0u8, 0xFFu8])
+        assert_report(writes[3], b"CRT\x00\x00STP")
+
+        // Reject slot not in descriptor (slot 5 is unused on N4 Pro).
+        let bad = try { dev.send_image(5u8, [1u8, 2u8, 3u8])? }
+        assert bad is .Err(.NoSuchSlot { slot: 5u8 })
+
+        // Image > 65535 bytes splits into 69 chunks + header + commit.
+        let big: Vec<u8> = Vec.with_capacity(70_000u64)
+        for i in 0u64..70_000u64 {
+            big.push(((i % 251u64) + 1u64).to_u8())
+        }
+        hid_state.with { s => s.writes.clear() }
+        dev.send_image(6u8, big)?
+        dev.commit()?
+        let img_writes = hid_state.with { s => s.writes.clone() }
+        assert img_writes.len() == 71u64
+        assert_report(
+            img_writes[0],
+            [67u8, 82u8, 84u8, 0u8, 0u8, 66u8, 65u8, 84u8, 0x00u8, 0x01u8, 0x11u8, 0x70u8, 6u8],
+        )
+        assert_report(img_writes[70], b"CRT\x00\x00STP")
+
+        // Stop sequence: DC then HAN.
+        hid_state.with { s => s.writes.clear() }
+        dev.stop()?
+        let stop_writes = hid_state.with { s => s.writes.clone() }
+        assert stop_writes.len() == 2u64
+        assert_report(stop_writes[0], [67u8, 82u8, 84u8, 0u8, 0u8, 67u8, 76u8, 69u8, 0u8, 0u8, 68u8, 67u8])
+        assert_report(stop_writes[1], b"CRT\x00\x00HAN")
+    }
+    assert hid_state.with { s => s.open_count == 1u64 && s.close_count == 1u64 }
+}
+
+// --- Link state machine tests ------------------------------------------------
+
+test "link connects keeps alive detects wake and disconnects cleanly" {
+    let h = FakeHidState.new()
+    h.devices.push(make_found(true, 0xFFA0u16, 0))
+    h.push_input(make_control_report(0x01u8, 0x01u8, .None))
+    let hid_state = std.sync.Mutex.new(move h)
+    defer drop_hid_mutex(move hid_state)
+    let clk_state = std.sync.Mutex.new(FakeClockState.new())
+    defer drop_clk_mutex(move clk_state)
+
+    provide { HidTransport.Fake(hid_state), SleepClock.Fake(clk_state) } {
+        let link = Link.new()
+        defer link.close()
+        assert link.next_event(100u64)? == .Connected
+        assert link.is_connected()
+
+        // First event delivers queued press.
+        assert link.next_event(100u64)? ==
+            .Input(make_control_report(0x01u8, 0x01u8, .None))
+
+        // Advance past keep-alive interval -> CONNECT packet sent.
+        clk_state.with { c => c.now_ns += KEEP_ALIVE_INTERVAL_NS }
+        assert link.next_event(10u64)? == .Timeout
+        let writes = hid_state.with { s => s.writes.clone() }
+        assert writes.len() == 1u64
+        assert_report(writes[0], b"CRT\x00\x00CONNECT")
+
+        // Simulate 5-second sleep -> Woke emitted.
+        clk_state.with { c => c.asleep_ns = .Some(5_000_000_000u64) }
+        assert link.next_event(10u64)? == .Woke { slept_ns: 5_000_000_000u64 }
+
+        // Stop sends DC + HAN and disables reconnect.
+        let sent_stop = link.stop()?
+        assert sent_stop
+        assert link.is_stopped()
+        assert !link.is_connected()
+        assert link.next_event(5u64)? == .Timeout
+    }
+}
+
+test "link drops device after ERROR_LIMIT transient errors" {
+    let h = FakeHidState.new()
+    h.read_error = .Some("hiccup")
+    let hid_state = std.sync.Mutex.new(move h)
+    defer drop_hid_mutex(move hid_state)
+    let clk_state = std.sync.Mutex.new(FakeClockState.new())
+    defer drop_clk_mutex(move clk_state)
+
+    provide { HidTransport.Fake(hid_state), SleepClock.Fake(clk_state) } {
+        let dev = Device.open(make_found(true, 0xFFA0u16, 0))?
+        let link = Link.from_device(move dev)
+        defer link.close()
+        assert link.next_event(10u64)? == .Connected
+        for _ in 0u32..(ERROR_LIMIT - 1u32) {
+            let r = try { link.next_event(10u64)? }
+            assert r is .Err(.Transport { .. })
+        }
+        assert link.next_event(10u64)? == .Disconnected
+        assert !link.is_connected()
+    }
+}
+
+// --- Property tests with pkg/verify ------------------------------------------
+
+test "property: decode never traps on arbitrary bytes" {
+    let .Some(desc) = find_descriptor(0x5548u16, 0x1023u16) else { assert false; return }
+    verify.property(verify.TrialOptions { seed: 42u64, trials: 200u64, name: "decode-total" }) { mut t =>
+        let len = t.pick(64u64)
+        let bytes: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0u64..len {
+            bytes.push(t.pick(256u64).to_u8())
+        }
+        let d = decode(desc, bytes)
+        match d {
+            .Input(_) | .Ack | .Unknown(_) => true,
+        }
+    }
+}
+
+test "property: recording report line round trips" {
+    verify.property(verify.TrialOptions { seed: 101u64, trials: 200u64, name: "recording-rt" }) { mut t =>
+        let ms = t.pick(1_000_000u64)
+        let len = 1u64 + t.pick(32u64)
+        let bytes: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0u64..len {
+            bytes.push(t.pick(256u64).to_u8())
+        }
+        let line = format_report_line(ms, bytes)
+        match parse_report_line(line) {
+            .Some(r) => r.ms == ms && r.bytes == bytes,
+            .None => false,
+        }
+    }
+}
+
+test "property: pad_report always returns exact report size" {
+    verify.property(verify.TrialOptions { seed: 7u64, trials: 100u64, name: "pad-size" }) { mut t =>
+        let len = t.pick(512u64)
+        let data: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0u64..len {
+            data.push(t.pick(256u64).to_u8())
+        }
+        let padded = pad_report(data, PACKET_SIZE)
+        if padded.len() != PACKET_SIZE + 1u64 {
+            return false
+        }
+        for i in 0u64..len {
+            if padded[i] != data[i] { return false }
+        }
+        for i in len..(PACKET_SIZE + 1u64) {
+            if padded[i] != 0u8 { return false }
+        }
+        true
+    }
+}

@@ -1,0 +1,44 @@
+namespace oc.core
+
+/// Errors raised by the device layer.
+@derive(Eq, Show)
+pub enum DeviceError {
+    /// No known StreamDock controller was found on the bus.
+    DeviceNotFound,
+    /// A known controller is connected, but it exposes no vendor interface.
+    /// OpenCraft opens only the vendor interface (architecture rule 6).
+    NoVendorInterface,
+    /// The operating system refused exclusive access to the vendor interface.
+    PermissionDenied,
+    /// The open device is gone (for example, cable unplugged).
+    Disconnected,
+    /// A transport failure that may recover, or a test-injected failure.
+    Transport { message: str },
+    /// The device returned an unexpected report size.
+    ShortReport { size: u64 },
+    /// Image decoding or encoding failed.
+    Image { message: str },
+    /// Image payload exceeds the 4-byte protocol length header.
+    ImageTooLarge { size: u64 },
+    /// The device descriptor has no background surface.
+    NoBackground,
+    /// The device descriptor has no surface with the requested slot.
+    NoSuchSlot { slot: u8 },
+}
+
+pub fn DeviceError.describe(e: DeviceError) -> str {
+    match e {
+        .DeviceNotFound => "no matching device found",
+        .NoVendorInterface =>
+            "the device is connected, but it shows no vendor interface. OpenCraft opens only the vendor interface.",
+        .PermissionDenied =>
+            "the operating system refused access to the vendor interface of the device. Quit VSD Craft, reconnect the device, and try again.",
+        .Disconnected => "the device is disconnected",
+        .Transport { message } => "transport error: ${message}",
+        .ShortReport { size } => "device returned an unexpected report size: ${size}",
+        .Image { message } => "image encoding failed: ${message}",
+        .ImageTooLarge { size } => "the image has ${size} bytes, which is too large for the image header",
+        .NoBackground => "this device has no background image",
+        .NoSuchSlot { slot } => "slot ${slot} does not exist on this device",
+    }
+}

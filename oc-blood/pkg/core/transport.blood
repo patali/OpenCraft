@@ -1,0 +1,206 @@
+namespace oc.core
+
+/// A HID interface discovered on the bus.
+@derive(Eq, Show)
+pub struct Found {
+    pub vid: u16,
+    pub pid: u16,
+    pub product: str,
+    pub serial: Option<str>,
+    pub usage_page: u16,
+    pub interface: i32,
+    pub path: str,
+}
+
+/// True if this interface advertises a known StreamDock vendor usage page.
+pub fn Found.is_vendor_interface(f: Found) -> bool {
+    is_vendor_usage_page(f.usage_page)
+}
+
+/// Known descriptor for this device's VID/PID, if any.
+pub fn Found.descriptor(f: Found) -> Option<Descriptor> {
+    find_descriptor(f.vid, f.pid)
+}
+
+/// Verify this entry may be opened (known model + vendor usage page ONLY).
+/// Architecture rule 6: never open the keyboard interface.
+pub fn Found.openable(f: Found) -> Descriptor fails { DeviceError } {
+    let .Some(desc) = f.descriptor() else {
+        fail .DeviceNotFound
+    }
+    if f.is_vendor_interface() {
+        desc
+    } else {
+        fail .NoVendorInterface
+    }
+}
+
+/// Display label for a discovered device.
+pub fn Found.label(f: Found) -> str {
+    match f.descriptor() {
+        .Some(d) => d.name,
+        .None => f.product.clone(),
+    }
+}
+
+/// Select the first openable vendor interface of a known controller.
+/// Opens nothing.
+pub fn select_device(found: [Found]) -> Found fails { DeviceError } {
+    let saw_known = false
+    for f in found {
+        if f.descriptor().is_some() {
+            saw_known = true
+            if f.is_vendor_interface() {
+                return f.clone()
+            }
+        }
+    }
+    if saw_known {
+        fail .NoVendorInterface
+    } else {
+        fail .DeviceNotFound
+    }
+}
+
+/// Linear handle to an open HID transport session.
+pub linear struct HidHandle {
+    pub id: u64,
+    pub path: str,
+}
+
+/// Consume a `HidHandle` inside a `HidTransport.close` implementation.
+pub fn HidHandle.release(move h: HidHandle) {
+    let HidHandle { .. } = move h
+}
+
+/// Raw blocking HID transport service.
+/// Live implementation lives in `oc.hid`; tests provide `HidTransport.Fake`.
+pub service HidTransport {
+    fn list_devices() -> Vec<Found> fails { DeviceError }
+    fn open(found: Found) -> HidHandle fails { DeviceError }
+    fn write(handle: HidHandle, report: [u8]) -> () fails { DeviceError }
+    fn read_timeout(handle: HidHandle, max_len: u64, timeout_ms: u64) -> Option<Vec<u8>> fails { DeviceError }
+    fn get_feature_report(handle: HidHandle, report_id: u8, max_len: u64) -> Vec<u8> fails { DeviceError }
+    fn close(move handle: HidHandle) -> ()
+}
+
+/// Scripted in-memory state for `HidTransport.Fake`.
+pub struct FakeHidState {
+    pub devices: Vec<Found>,
+    pub writes: Vec<Vec<u8>>,
+    pub inputs: Vec<Vec<u8>>,
+    pub input_head: u64,
+    pub features: Map<u8, Vec<u8>>,
+    pub read_error: Option<str>,
+    pub write_error: Option<str>,
+    pub next_read_error: Option<str>,
+    pub disconnected: bool,
+    pub open_count: u64,
+    pub close_count: u64,
+    pub fail_write_at: Option<u64>,
+    pub write_attempts: u64,
+}
+
+pub fn FakeHidState.new() -> FakeHidState {
+    FakeHidState {
+        devices: [],
+        writes: [],
+        inputs: [],
+        input_head: 0u64,
+        features: Map.new(),
+        read_error: .None,
+        write_error: .None,
+        next_read_error: .None,
+        disconnected: false,
+        open_count: 0u64,
+        close_count: 0u64,
+        fail_write_at: .None,
+        write_attempts: 0u64,
+    }
+}
+
+pub fn FakeHidState.push_input(mut s: FakeHidState, move report: Vec<u8>) {
+    s.inputs.push(move report)
+}
+
+pub fn FakeHidState.set_feature(mut s: FakeHidState, report_id: u8, move data: Vec<u8>) {
+    s.features.insert(report_id, move data)
+}
+
+pub fn FakeHidState.clear_errors(mut s: FakeHidState) {
+    s.read_error = .None
+    s.write_error = .None
+    s.next_read_error = .None
+    s.fail_write_at = .None
+}
+
+/// In-memory `HidTransport` layer backed by a `std.sync.Mutex<FakeHidState>`.
+pub layer HidTransport.Fake(state: view std.sync.Mutex<FakeHidState>): HidTransport {
+    fn list_devices() -> Vec<Found> fails { DeviceError } {
+        state.with { s => s.devices.clone() }
+    }
+    fn open(found: Found) -> HidHandle fails { DeviceError } {
+        let _ = found.openable()?
+        let id = state.with { s =>
+            s.open_count += 1u64
+            s.open_count
+        }
+        HidHandle { id, path: found.path.clone() }
+    }
+    fn write(_handle: HidHandle, report: [u8]) -> () fails { DeviceError } {
+        state.with { s =>
+            let attempt = s.write_attempts
+            s.write_attempts += 1u64
+            if s.disconnected {
+                fail DeviceError.Disconnected
+            }
+            if s.fail_write_at is .Some(at) && attempt == at {
+                fail DeviceError.Transport { message: "write failed" }
+            }
+            if s.write_error is .Some(msg) {
+                fail DeviceError.Transport { message: msg.clone() }
+            }
+            s.writes.push(report.to_vec())
+        }
+    }
+    fn read_timeout(_handle: HidHandle, max_len: u64, _timeout_ms: u64) -> Option<Vec<u8>> fails { DeviceError } {
+        state.with { s =>
+            if s.disconnected {
+                fail DeviceError.Disconnected
+            }
+            if s.next_read_error is .Some(msg) {
+                let copy = msg.clone()
+                s.next_read_error = .None
+                fail DeviceError.Transport { message: copy }
+            }
+            if s.read_error is .Some(msg) {
+                fail DeviceError.Transport { message: msg.clone() }
+            }
+            if s.input_head >= s.inputs.len() {
+                return .None
+            }
+            let raw = s.inputs[s.input_head]
+            s.input_head += 1u64
+            let n = std.num.min(raw.len(), max_len)
+            .Some(raw[0u64..n].to_vec())
+        }
+    }
+    fn get_feature_report(_handle: HidHandle, report_id: u8, max_len: u64) -> Vec<u8> fails { DeviceError } {
+        state.with { s =>
+            if s.disconnected {
+                fail DeviceError.Disconnected
+            }
+            match s.features.get_view(report_id) {
+                .Some(data) => {
+                    let n = std.num.min(data.len(), max_len)
+                    data[0u64..n].to_vec()
+                },
+                .None => fail DeviceError.Transport { message: "no feature report ${report_id}" },
+            }
+        }
+    }
+    fn close(move handle: HidHandle) -> () {
+        handle.release()
+        state.with { s => s.close_count += 1u64 }
+    }
+}
