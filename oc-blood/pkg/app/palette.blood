@@ -1,10 +1,19 @@
-/// Command palette (`⌘K`): fuzzy jump to profiles, pages, folders, controls, action kinds, and commands.
+/// Spotlight-style Liquid Glass command palette (`⌘K`).
 namespace oc.app
 
 pub struct PaletteItem {
     group: str,
     title: str,
     msg: Msg,
+}
+
+priv fn palette_symbol(group: str) -> str {
+    if group == "Commands" { "command" }
+    else if group == "Profiles" { "square.stack.3d.up" }
+    else if group == "Pages" { "rectangle.stack" }
+    else if group == "Folders" { "folder.fill" }
+    else if group == "Controls" { "square.grid.2x2" }
+    else { "sparkles" }
 }
 
 /// Build the filtered command palette item list from current `ViewState`.
@@ -75,32 +84,37 @@ pub fn build_palette_items(s: ViewState) -> Vec<PaletteItem> {
     out
 }
 
-pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
     let dim_st = v.style(ui.Style {
         bg: .Some(p.modal_dim.to_ui()),
         overlay: true,
         blocks_input: true,
+        frost: FROST_PANEL,
     })
     let card_st = v.style(ui.Style {
-        bg: .Some(p.bg_card.to_ui()),
-        border: .Some(p.border_overlay.to_ui()),
+        bg: .Some(p.glass_modal.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
         border_w: WIDTH_BORDER,
-        radius: RADIUS_SHEET,
-        pad: ui.Insets.all(SPACE_12),
-        shadow_blur: SPACE_24,
-        shadow_dy: SPACE_8,
-        shadow_alpha: 0.4,
+        radius: RADIUS_MODAL,
+        corners: .Squircle,
+        glass: .Surface,
+        glass_rim: .Some(glass_rim_panel(mode)),
+        frost: FROST_MODAL,
+        fade_enter: true,
+        pad: ui.Insets.all(SPACE_14),
+        shadow_blur: SPACE_32,
+        shadow_dy: SPACE_12,
+        shadow_alpha: panel_shadow_alpha(mode) * 1.15,
     })
-    let cap_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_caption(),
-    })
-
+    let cap_st = text_style(mut v, p.text_tertiary.to_ui(), font_caption())
     let items = build_palette_items(s)
 
-    v.stack("palette_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, pad: ui.Insets.xy(SPACE_16, SPACE_32), style: dim_st }) { mut v =>
-        v.col("palette", ui.Box { w: .Fixed { pt: WIDTH_PALETTE }, h: .Fixed { pt: HEIGHT_PALETTE }, gap: SPACE_8, style: card_st }) { mut v =>
-            oc_field(mut v, p, "q", "Type a command, page, profile, or action…", s.palette_query, |move t| Msg.SetPaletteQuery { text: move t })
+    v.col("palette_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, pad: ui.Insets.xy(SPACE_16, SPACE_32 + SPACE_32 + SPACE_32), style: dim_st }) { mut v =>
+        v.col("palette", ui.Box { w: .Fixed { pt: WIDTH_PALETTE }, h: .Fixed { pt: HEIGHT_PALETTE }, gap: SPACE_10, style: card_st }) { mut v =>
+            v.row("search_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                oc_symbol(mut v, "mag", "magnifyingglass", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.text_tertiary.to_ui())
+                oc_field(mut v, p, "q", "Search commands, pages, profiles, or actions…", s.palette_query, |move t| Msg.SetPaletteQuery { text: move t })
+            }
             oc_divider_h(mut v, p, "div")
             v.scroll("results", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2 }) { mut v =>
                 if items.is_empty() {
@@ -114,25 +128,32 @@ pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
                             bg: .Some(if is_sel { p.accent.to_ui() } else { p.transparent.to_ui() }),
                             hover_bg: .Some(if is_sel { p.accent.to_ui() } else { p.hover_row.to_ui() }),
                             radius: RADIUS_CARD,
-                            color: .Some(if is_sel { p.text_on_accent.to_ui() } else { p.text_primary.to_ui() }),
-                            font: font_body(),
+                            corners: .Squircle,
                             pad: ui.Insets.xy(SPACE_10, SPACE_6),
                         })
-                        let gst = v.style(ui.Style {
-                            color: .Some(if is_sel { p.text_on_accent.to_ui() } else { p.text_tertiary.to_ui() }),
-                            font: font_caption(),
-                        })
-                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PALETTE_ROW }, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
+                        let ink = if is_sel { p.text_on_accent.to_ui() } else { p.text_primary.to_ui() }
+                        let sub_ink = if is_sel { p.text_on_accent.to_ui() } else { p.text_tertiary.to_ui() }
+                        let t_st = text_style(mut v, ink, font_body())
+                        let g_st = text_style(mut v, sub_ink, font_caption())
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PALETTE_ROW }, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
                             v.on_click(it.msg.clone())
-                            v.text("t", it.title, rst)
-                            v.text("g", it.group, gst)
+                            v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                                oc_symbol(mut v, "ic", palette_symbol(it.group), SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, sub_ink)
+                                v.text("t", it.title, t_st)
+                            }
+                            v.text("g", it.group, g_st)
                         }
                     }
                 }
             }
             oc_divider_h(mut v, p, "foot_div")
             v.row("footer", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("hint", "Enter to run, Escape to close", cap_st)
+                v.row("hints", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                    oc_badge(mut v, p, "hk1", "↩")
+                    v.text("h1", "Run", cap_st)
+                    oc_badge(mut v, p, "hk2", "esc")
+                    v.text("h2", "Close", cap_st)
+                }
                 oc_button(mut v, p, "close", "Close", .Ghost, true, .CloseModal)
             }
         }

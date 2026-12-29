@@ -625,11 +625,14 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
     move cmds
 }
 
-/// Root UI draw function for OpenCraft.
+/// Root UI draw function for OpenCraft (macOS Tahoe Liquid Glass layout).
 pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
     let p = s.palette()
     let mode = s.theme_mode
-    let root_st = v.style(ui.Style { bg: .Some(p.bg_canvas.to_ui()) })
+    let root_st = v.style(ui.Style {
+        bg: .Some(p.stage_bottom.to_ui()),
+        gradient: .Some(stage_gradient(p)),
+    })
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         // Global keyboard shortcuts
@@ -645,40 +648,40 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         v.key(.Down, ui.Mods { opt: true }, .MoveSelectedKey { drow: 1, dcol: 0 })
         v.key(.Escape, ui.Mods {}, .CloseModal)
 
-        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            draw_toolbar(mut v, s, p)
-            v.row("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: FLOAT_GAP, pad: ui.Insets.all(FLOAT_MARGIN) }) { mut v =>
+            draw_toolbar(mut v, s, p, mode)
+            v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: FLOAT_GAP }) { mut v =>
                 if s.shell.panes.sidebar_visible {
-                    draw_sidebar(mut v, s, p)
+                    draw_sidebar(mut v, s, p, mode)
                 }
-                draw_canvas(mut v, s, p)
+                draw_canvas(mut v, s, p, mode)
                 if s.shell.panes.inspector_visible {
                     draw_right_panel(mut v, s, p, mode)
                 }
             }
-            draw_problems(mut v, s, p)
-            draw_status_bar(mut v, s, p)
+            draw_problems(mut v, s, p, mode)
+            draw_status_bar(mut v, s, p, mode)
         }
 
         // Overlay modals / pickers
         match s.modal {
             .None => {},
-            .Palette => draw_palette(mut v, s, p),
+            .Palette => draw_palette(mut v, s, p, mode),
             .Settings => draw_settings(mut v, s, p, mode),
-            .ProfileSheet => draw_profile_sheet(mut v, s, p),
-            .IconPicker => draw_icon_picker(mut v, s, p),
-            .FontPicker => draw_font_picker(mut v, s, p),
-            .ApplicationPicker => draw_app_picker(mut v, s, p),
-            .FillColorPicker => draw_fill_picker(mut v, p),
-            .TitleColorPicker => draw_title_color_picker(mut v, p),
-            .KnobColorPicker => draw_knob_color_picker(mut v, p, s.modal_target_index),
-            .AddPage => draw_name_modal(mut v, s, p, "Add page", "Page name", "Add page"),
-            .RenamePage => draw_name_modal(mut v, s, p, "Rename page", "Page name", "Rename"),
-            .AddFolder => draw_name_modal(mut v, s, p, "Add folder", "Folder name", "Add folder"),
-            .RenameFolder => draw_name_modal(mut v, s, p, "Rename folder", "Folder name", "Rename"),
-            .AddProfile => draw_name_modal(mut v, s, p, "Add profile", "Profile name", "Add profile"),
-            .RenameProfile => draw_name_modal(mut v, s, p, "Rename profile", "Profile name", "Rename"),
-            .FirstStart => draw_first_start(mut v, s, p),
+            .ProfileSheet => draw_profile_sheet(mut v, s, p, mode),
+            .IconPicker => draw_icon_picker(mut v, s, p, mode),
+            .FontPicker => draw_font_picker(mut v, s, p, mode),
+            .ApplicationPicker => draw_app_picker(mut v, s, p, mode),
+            .FillColorPicker => draw_fill_picker(mut v, p, mode),
+            .TitleColorPicker => draw_title_color_picker(mut v, p, mode),
+            .KnobColorPicker => draw_knob_color_picker(mut v, p, mode, s.modal_target_index),
+            .AddPage => draw_name_modal(mut v, s, p, mode, "Add page", "Page name", "Add page"),
+            .RenamePage => draw_name_modal(mut v, s, p, mode, "Rename page", "Page name", "Rename"),
+            .AddFolder => draw_name_modal(mut v, s, p, mode, "Add folder", "Folder name", "Add folder"),
+            .RenameFolder => draw_name_modal(mut v, s, p, mode, "Rename folder", "Folder name", "Rename"),
+            .AddProfile => draw_name_modal(mut v, s, p, mode, "Add profile", "Profile name", "Add profile"),
+            .RenameProfile => draw_name_modal(mut v, s, p, mode, "Rename profile", "Profile name", "Rename"),
+            .FirstStart => draw_first_start(mut v, s, p, mode),
         }
     }
 }

@@ -28,6 +28,47 @@ test "CLI argument classification avoids starting the app on help, version, or t
     assert help_text().contains("opencraft mcp")
 }
 
+test "OPENCRAFT_NO_DEVICE env parsing and HidTransport.Disabled block hardware access" {
+    assert !is_no_device_env(.None)
+    assert !is_no_device_env(.Some(""))
+    assert !is_no_device_env(.Some("0"))
+    assert !is_no_device_env(.Some("false"))
+    assert !is_no_device_env(.Some("FALSE"))
+    assert !is_no_device_env(.Some("no"))
+    assert !is_no_device_env(.Some("off"))
+    assert is_no_device_env(.Some("1"))
+    assert is_no_device_env(.Some("true"))
+    assert is_no_device_env(.Some("yes"))
+    assert is_no_device_env(.Some(" 1 "))
+
+    assert has_flag(["--no-device"], "--no-device")
+    assert !has_flag(["--login"], "--no-device")
+
+    provide { HidTransport.Disabled } {
+        let found = try { oc.core.HidTransport.list_devices()? }
+        assert found is .Ok(list) && list.is_empty()
+        let dummy = oc.core.Found {
+            vid: 0x5548u16,
+            pid: 0x1023u16,
+            product: "Mock",
+            serial: .None,
+            usage_page: 0xffa0u16,
+            interface: 0,
+            path: "/dev/null",
+        }
+        let opened = try { oc.core.HidTransport.open(dummy)? }
+        let blocked = match move opened {
+            .Ok(h) => {
+                oc.core.HidTransport.close(move h)
+                false
+            },
+            .Err(.Disconnected) => true,
+            .Err(_) => false,
+        }
+        assert blocked
+    }
+}
+
 test "bundled assets load all 4 starter profiles and 6 ready profiles" {
     provide { std.sys.Host } {
         let dir = find_assets_dir()

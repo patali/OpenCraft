@@ -1,23 +1,23 @@
-/// Settings modal (`General`, `Shortcuts`, `About`) matching `docs/DESIGN.md` Section 17.
+/// Frosted Liquid Glass Settings modal (`General`, `Shortcuts`, `About`).
 namespace oc.app
 
 priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let lbl_st = v.style(ui.Style { color: .Some(p.text_primary.to_ui()), font: font_label() })
-    let help_st = v.style(ui.Style { color: .Some(p.text_tertiary.to_ui()), font: font_help() })
-    let group_st = v.style(ui.Style {
-        bg: .Some(p.bg_panel.to_ui()),
-        border: .Some(p.border_field.to_ui()),
+    let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let help_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
+    let group_st = oc_card_style(mut v, p, false)
+    let track_st = v.style(ui.Style {
+        bg: .Some(p.bg_field.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
         border_w: WIDTH_BORDER,
-        radius: RADIUS_GROUP,
-        pad: ui.Insets.all(SPACE_14),
+        corners: .Capsule,
+        pad: ui.Insets.all(SPACE_2),
     })
 
     v.col("general", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12 }) { mut v =>
-        // Appearance
-        v.col("grp_app", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
+        v.col("grp_app", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: group_st }) { mut v =>
             v.row("row_app", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.text("lbl", "Appearance", lbl_st)
-                v.row("seg", ui.Box { w: .Fixed { pt: WIDTH_TOOLBAR_SEARCH }, h: .Hug, gap: SPACE_4 }) { mut v =>
+                v.row("seg", ui.Box { w: .Fixed { pt: WIDTH_TOOLBAR_SEARCH }, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
                     oc_segment_btn(mut v, p, "sys", "System", s.shell.appearance == .System, .SetShellAppearance { appearance: .System })
                     oc_segment_btn(mut v, p, "lt", "Light", s.shell.appearance == .Light, .SetShellAppearance { appearance: .Light })
                     oc_segment_btn(mut v, p, "dk", "Dark", s.shell.appearance == .Dark, .SetShellAppearance { appearance: .Dark })
@@ -38,28 +38,20 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
             }
         }
 
-        // Control socket (decision 0040)
         v.col("grp_ctl", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
             oc_switch_row(mut v, p, mode, "allow_ctl", "Allow control by other programs", s.shell.allow_control, .ToggleAllowControl)
             if s.shell.allow_control {
                 v.text("sock", "Socket: ${s.control_socket_path}", help_st)
             } else {
-                v.text("note", "Off by default. Turn this on to use `opencraft ctl` or `opencraft mcp`.", help_st)
+                v.text("note", "Off by default. Turn this on to use opencraft ctl or opencraft mcp.", help_st)
             }
         }
     }
 }
 
 priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, p: Palette) {
-    let group_st = v.style(ui.Style {
-        bg: .Some(p.bg_panel.to_ui()),
-        border: .Some(p.border_field.to_ui()),
-        border_w: WIDTH_BORDER,
-        radius: RADIUS_GROUP,
-        pad: ui.Insets.all(SPACE_14),
-    })
-    let lbl_st = v.style(ui.Style { color: .Some(p.text_primary.to_ui()), font: font_label() })
-    let key_st = v.style(ui.Style { color: .Some(p.text_secondary.to_ui()), font: font_caption() })
+    let group_st = oc_card_style(mut v, p, false)
+    let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
 
     let rows: [(str, str); 7] = [
         ("Command palette", "⌘K"),
@@ -80,18 +72,49 @@ priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, p: Palette) {
             if i < 6u64 { oc_divider_h(mut v, p, "div_${i}") }
         }
     }
-    let _ = key_st
 }
 
 priv fn draw_settings_about(mut v: ui.View<Msg>, p: Palette) {
-    let title_st = v.style(ui.Style { color: .Some(p.text_primary.to_ui()), font: font_sheet_title() })
-    let sub_st = v.style(ui.Style { color: .Some(p.text_secondary.to_ui()), font: font_body() })
-    let cap_st = v.style(ui.Style { color: .Some(p.text_tertiary.to_ui()), font: font_help() })
+    let title_st = text_style(mut v, p.text_primary.to_ui(), font_sheet_title())
+    let sub_st = text_style(mut v, p.text_secondary.to_ui(), font_body())
+    let cap_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
+    let badge_st = v.style(ui.Style {
+        bg: .Some(p.accent.to_ui()),
+        radius: RADIUS_PICTURE,
+        corners: .Squircle,
+    })
 
-    v.col("about", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, pad: ui.Insets.all(SPACE_24) }) { mut v =>
+    v.col("about", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center, pad: ui.Insets.all(SPACE_24) }) { mut v =>
+        v.row("icon", ui.Box { w: .Fixed { pt: KEY_PREVIEW_SIZE }, h: .Fixed { pt: KEY_PREVIEW_SIZE }, align: .Center, justify: .Center, style: badge_st }) { mut v =>
+            oc_symbol(mut v, "sym", "square.grid.3x2.fill", SYMBOL_BOX_XL, SYMBOL_SIZE_XL, 1u8, p.text_on_accent.to_ui())
+        }
         v.text("name", "OpenCraft", title_st)
-        v.text("ver", "Version 0.8.0-blood", sub_st)
+        v.text("ver", "Version ${APP_VERSION}", sub_st)
         v.text("desc", "Native StreamDock-class controller studio written in Blood.", cap_st)
+    }
+}
+
+priv fn settings_tab_btn(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    symbol: str,
+    label: str,
+    selected: bool,
+    move msg: Msg,
+) {
+    let ink = if selected { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() }
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.hover_row.to_ui() }),
+        corners: .Capsule,
+        pad: ui.Insets.xy(SPACE_10, SPACE_2),
+    })
+    let lbl_st = text_style(mut v, ink, font_label())
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_SEGMENT }, gap: SPACE_6, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        oc_symbol(mut v, "ic", symbol, SYMBOL_BOX_SM, SYMBOL_SIZE_SM, if selected { 2u8 } else { 1u8 }, ink)
+        v.text("lbl", label, lbl_st)
     }
 }
 
@@ -100,31 +123,43 @@ pub fn draw_settings(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeM
         bg: .Some(p.modal_dim.to_ui()),
         overlay: true,
         blocks_input: true,
+        frost: FROST_PANEL,
     })
     let card_st = v.style(ui.Style {
-        bg: .Some(p.bg_card.to_ui()),
-        border: .Some(p.border_overlay.to_ui()),
+        bg: .Some(p.glass_modal.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
         border_w: WIDTH_BORDER,
-        radius: RADIUS_SHEET,
+        radius: RADIUS_MODAL,
+        corners: .Squircle,
+        glass: .Surface,
+        glass_rim: .Some(glass_rim_panel(mode)),
+        frost: FROST_MODAL,
+        fade_enter: true,
         pad: ui.Insets.all(SPACE_20),
-        shadow_blur: SPACE_24,
-        shadow_dy: SPACE_8,
-        shadow_alpha: 0.4,
+        shadow_blur: SPACE_32,
+        shadow_dy: SPACE_12,
+        shadow_alpha: panel_shadow_alpha(mode) * 1.15,
     })
-    let title_st = v.style(ui.Style { color: .Some(p.text_primary.to_ui()), font: font_sheet_title() })
+    let track_st = v.style(ui.Style {
+        bg: .Some(p.bg_field.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
+        border_w: WIDTH_BORDER,
+        corners: .Capsule,
+        pad: ui.Insets.all(SPACE_2),
+    })
+    let title_st = text_style(mut v, p.text_primary.to_ui(), font_sheet_title())
 
-    v.stack("settings_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>
+    v.col("settings_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>
         v.col("settings", ui.Box { w: .Fixed { pt: WIDTH_SETTINGS }, h: .Hug, gap: SPACE_14, style: card_st }) { mut v =>
             v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.text("t", "Settings", title_st)
                 oc_button(mut v, p, "done", "Done", .Primary, true, .CloseModal)
             }
-            v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
-                oc_segment_btn(mut v, p, "gen", "General", s.shell.settings_pane == .General, .SetSettingsPane { pane: .General })
-                oc_segment_btn(mut v, p, "sc", "Shortcuts", s.shell.settings_pane == .Shortcuts, .SetSettingsPane { pane: .Shortcuts })
-                oc_segment_btn(mut v, p, "abt", "About", s.shell.settings_pane == .About, .SetSettingsPane { pane: .About })
+            v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
+                settings_tab_btn(mut v, p, "gen", "gearshape", "General", s.shell.settings_pane == .General, .SetSettingsPane { pane: .General })
+                settings_tab_btn(mut v, p, "sc", "command", "Shortcuts", s.shell.settings_pane == .Shortcuts, .SetSettingsPane { pane: .Shortcuts })
+                settings_tab_btn(mut v, p, "abt", "info.circle", "About", s.shell.settings_pane == .About, .SetSettingsPane { pane: .About })
             }
-            oc_divider_h(mut v, p, "tabs_div")
             match s.shell.settings_pane {
                 .General => draw_settings_general(mut v, s, p, mode),
                 .Shortcuts => draw_settings_shortcuts(mut v, p),

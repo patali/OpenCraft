@@ -1,4 +1,4 @@
-/// Right panel inspector: Control, Page, and Device scopes (`docs/DESIGN.md` Section 10).
+/// Detached floating Liquid Glass right panel: Configure (Control, Page, Device) and Actions Library.
 /// All action forms are generated strictly from `KindDescription` (Architecture Rule 8).
 namespace oc.app
 
@@ -52,14 +52,8 @@ priv fn draw_action_form(
     g: oc.engine.GestureKind,
     action: view oc.engine.Action,
 ) {
-    let lbl_st = v.style(ui.Style {
-        color: .Some(p.text_secondary.to_ui()),
-        font: font_label(),
-    })
-    let help_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_help(),
-    })
+    let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
+    let help_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
 
     match s.kind_description(action.kind) {
         .None => {
@@ -89,13 +83,20 @@ priv fn draw_action_form(
                             v.text("lbl", spec.label, lbl_st)
                             v.row("app_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
                                 let val_text = if cur.is_empty() { "Choose application…" } else { cur.clone() }
-                                oc_button(mut v, p, "pick", val_text, .Standard, true, .OpenAppPicker { gesture: g, setting_key: skey.clone() })
+                                oc_symbol_label_button(mut v, p, "pick", "app.badge", val_text, .Standard, true, .OpenAppPicker { gesture: g, setting_key: skey.clone() })
                             }
                         },
                         .Choice { options } => {
                             let cur = find_setting_str(action, spec.key, "")
                             v.text("lbl", spec.label, lbl_st)
-                            v.row("choices", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
+                            let track_st = v.style(ui.Style {
+                                bg: .Some(p.bg_field.to_ui()),
+                                border: .Some(p.glass_rim_ink.to_ui()),
+                                border_w: WIDTH_BORDER,
+                                corners: .Capsule,
+                                pad: ui.Insets.all(SPACE_2),
+                            })
+                            v.row("choices", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
                                 for oi in 0u64..options.len() {
                                     let opt = options[oi]
                                     let active = cur == opt.value
@@ -139,9 +140,10 @@ priv fn draw_action_form(
                                     let skind = step_list[ti]
                                     let row_st = v.style(ui.Style {
                                         bg: .Some(p.bg_field.to_ui()),
-                                        border: .Some(p.border_field.to_ui()),
+                                        border: .Some(p.glass_rim_ink.to_ui()),
                                         border_w: WIDTH_BORDER,
-                                        radius: RADIUS_CONTROL,
+                                        radius: RADIUS_CARD,
+                                        corners: .Squircle,
                                         pad: ui.Insets.xy(SPACE_8, SPACE_4),
                                     })
                                     let sname = match s.kind_description(skind) {
@@ -151,15 +153,15 @@ priv fn draw_action_form(
                                     v.row_ix(ti, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_STEP_ROW }, align: .Center, justify: .SpaceBetween, style: row_st }) { mut v =>
                                         v.text("sn", "${ti + 1u64}. ${sname}", lbl_st)
                                         v.row("sbtns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2 }) { mut v =>
-                                            oc_icon_button(mut v, p, "up", "↑", false, ti > 0u64, .MoveStep { control: cid, gesture: g, key: skey.clone(), from: ti, to: if ti > 0u64 { ti - 1u64 } else { 0u64 } })
-                                            oc_icon_button(mut v, p, "dn", "↓", false, ti + 1u64 < slen, .MoveStep { control: cid, gesture: g, key: skey.clone(), from: ti, to: ti + 1u64 })
-                                            oc_icon_button(mut v, p, "rm", "×", false, true, .RemoveStep { control: cid, gesture: g, key: skey.clone(), index: ti })
+                                            oc_symbol_button(mut v, p, "up", "chevron.up", if ti > 0u64 { 2u8 } else { 0u8 }, .MoveStep { control: cid, gesture: g, key: skey.clone(), from: ti, to: if ti > 0u64 { ti - 1u64 } else { 0u64 } })
+                                            oc_symbol_button(mut v, p, "dn", "chevron.down", if ti + 1u64 < slen { 2u8 } else { 0u8 }, .MoveStep { control: cid, gesture: g, key: skey.clone(), from: ti, to: ti + 1u64 })
+                                            oc_symbol_button(mut v, p, "rm", "xmark", 2u8, .RemoveStep { control: cid, gesture: g, key: skey.clone(), index: ti })
                                         }
                                     }
                                 }
                             }
                             let default_step_kind = if s.kinds.len() > 0u64 { s.kinds[0u64].kind.clone() } else { "delay" }
-                            oc_button(mut v, p, "add_step", "Add step", .Standard, true, .AddStep { control: cid, gesture: g, key: skey.clone(), kind: default_step_kind })
+                            oc_symbol_label_button(mut v, p, "add_step", "plus", "Add step", .Standard, true, .AddStep { control: cid, gesture: g, key: skey.clone(), kind: default_step_kind })
                         },
                         _ => {
                             let cur = find_setting_str(action, spec.key, "")
@@ -185,10 +187,8 @@ priv fn draw_action_form(
 }
 
 priv fn draw_face_section(mut v: ui.View<Msg>, s: ViewState, p: Palette, sid: oc.core.SurfaceId) {
-    let lbl_st = v.style(ui.Style {
-        color: .Some(p.text_secondary.to_ui()),
-        font: font_label(),
-    })
+    let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
+    let card_st = oc_card_style(mut v, p, false)
     let cur_title = ""
     let cur_icon = ""
     let cur_bold = false
@@ -208,112 +208,159 @@ priv fn draw_face_section(mut v: ui.View<Msg>, s: ViewState, p: Palette, sid: oc
         }
     }
 
-    v.col("face_sec", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, pad: ui.Insets.all(SPACE_14) }) { mut v =>
+    v.col("face_sec", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
         oc_section_header(mut v, p, "hdr_face", "APPEARANCE", .None)
         v.row("title_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-            v.text("lbl", "Title", lbl_st)
+            v.row("tl_wrap", ui.Box { w: .Fixed { pt: SPACE_32 + SPACE_12 }, h: .Hug }) { mut v =>
+                v.text("lbl", "Title", lbl_st)
+            }
             oc_field(mut v, p, "face_title", "Title", cur_title, |move t| Msg.SetFaceTitle { text: move t })
         }
-        v.row("style_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-            v.text("lbl", "Style", lbl_st)
-            oc_icon_button(mut v, p, "bold", "B", cur_bold, true, .ToggleFaceBold)
-            oc_icon_button(mut v, p, "italic", "I", cur_italic, true, .ToggleFaceItalic)
-            oc_icon_button(mut v, p, "underline", "U", cur_underline, true, .ToggleFaceUnderline)
-            oc_button(mut v, p, "font", "Font…", .Standard, true, .OpenFontPicker)
-            oc_button(mut v, p, "tcolor", "Title colour…", .Standard, true, .OpenTitleColorPicker)
+        v.row("style_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
+            let biu_track = v.style(ui.Style {
+                bg: .Some(p.bg_field.to_ui()),
+                border: .Some(p.glass_rim_ink.to_ui()),
+                border_w: WIDTH_BORDER,
+                corners: .Capsule,
+                pad: ui.Insets.all(SPACE_2),
+            })
+            v.row("biu", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2, align: .Center, style: biu_track }) { mut v =>
+                oc_icon_button(mut v, p, "bold", "B", cur_bold, true, .ToggleFaceBold)
+                oc_icon_button(mut v, p, "italic", "I", cur_italic, true, .ToggleFaceItalic)
+                oc_icon_button(mut v, p, "underline", "U", cur_underline, true, .ToggleFaceUnderline)
+            }
+            v.row("typo_btns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+                oc_button(mut v, p, "font", "Font", .Standard, true, .OpenFontPicker)
+                oc_button(mut v, p, "tcolor", "Text colour", .Standard, true, .OpenTitleColorPicker)
+            }
         }
-        v.row("fill_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-            v.text("lbl", "Fill", lbl_st)
-            oc_button(mut v, p, "fill_pick", "Choose fill…", .Standard, true, .OpenFillPicker)
-            oc_button(mut v, p, "fill_clr", "Clear", .Ghost, true, .ClearFaceFill)
+        oc_divider_h(mut v, p, "d_fill")
+        v.col("fill_sec", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+            v.row("fill_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("lbl", "Tile fill", lbl_st)
+                oc_button(mut v, p, "fill_clr", "Clear", .Ghost, true, .ClearFaceFill)
+            }
+            oc_swatch_matrix(mut v, p, "fill_sw", FILL_COLOURS, SWATCH_COLUMNS, SWATCH_TILE_SIZE, |hex| Msg.SetFaceFill { hex })
         }
-        v.row("icon_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-            v.text("lbl", "Icon", lbl_st)
-            let ic_btn = if cur_icon.is_empty() { "Choose icon…" } else { cur_icon }
-            oc_button(mut v, p, "icon_pick", ic_btn, .Standard, true, .OpenIconPicker)
+        oc_divider_h(mut v, p, "d_media")
+        v.row("icon_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("il", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                v.text("lbl", "Icon", lbl_st)
+                let ic_btn = if cur_icon.is_empty() { "Choose…" } else { cur_icon.clone() }
+                oc_symbol_label_button(mut v, p, "icon_pick", "sparkles", ic_btn, .Standard, true, .OpenIconPicker)
+            }
             if !cur_icon.is_empty() {
                 oc_button(mut v, p, "icon_clr", "Clear", .Ghost, true, .ClearFaceIcon)
             }
         }
-        v.row("img_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-            v.text("lbl", "Image", lbl_st)
-            oc_button(mut v, p, "img_pick", "Image file…", .Standard, true, .PickSurfaceImage)
+        v.row("img_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("ml", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                v.text("lbl", "Image", lbl_st)
+                oc_symbol_label_button(mut v, p, "img_pick", "photo", "Choose…", .Standard, true, .PickSurfaceImage)
+            }
             oc_button(mut v, p, "img_clr", "Clear", .Ghost, true, .ClearSurfaceImage)
         }
     }
-    oc_divider_h(mut v, p, "div_face")
 }
 
 priv fn draw_control_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, cid: oc.core.ControlId) {
-    let head_st = v.style(ui.Style {
-        color: .Some(p.text_primary.to_ui()),
-        font: font_heading(),
-    })
-    let sub_st = v.style(ui.Style {
-        color: .Some(p.text_secondary.to_ui()),
-        font: font_label(),
-    })
-    let cap_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_caption(),
+    let head_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
+    let sub_st = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let cap_st = text_style(mut v, p.text_tertiary.to_ui(), font_caption())
+    let hero_st = oc_card_style(mut v, p, false)
+    let prev_st = v.style(ui.Style {
+        bg: .Some(p.device_display.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: KEY_PREVIEW_RADIUS,
+        corners: .Squircle,
+        clip_children: true,
     })
 
-    v.col("ctl_ins", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        // Header
-        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.all(SPACE_14) }) { mut v =>
-            v.text("name", cid.label(), head_st)
-            v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6 }) { mut v =>
-                oc_button(mut v, p, "copy", "Copy", .Ghost, true, .CopyControl)
-                oc_button(mut v, p, "paste", "Paste", .Ghost, s.clipboard_kind is .Some(_), .PasteControl)
-                oc_button(mut v, p, "clear", "Clear", .Destructive, true, .ClearControl)
+    let pos_text = match s.control_layout(cid) {
+        .Some(cl) => "Row ${cl.row} · Col ${cl.column}",
+        .None => cid.kind.name(),
+    }
+
+    let preview_tex: Option<u32> = match s.selected_surface {
+        .Some(sid) => match s.surface_entry_idx(sid) {
+            .Some(idx) => match s.surfaces[idx].texture {
+                .Some(slot) => .Some(slot.id),
+                .None => .None,
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+
+    v.scroll("ins_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_10) }) { mut v =>
+        // Hero preview card
+        v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, align: .Center, justify: .SpaceBetween, style: hero_st }) { mut v =>
+            v.row("h_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
+                v.stack("preview", ui.Box { w: .Fixed { pt: KEY_PREVIEW_SIZE }, h: .Fixed { pt: KEY_PREVIEW_SIZE }, align: .Center, justify: .Center, style: prev_st }) { mut v =>
+                    match preview_tex {
+                        .Some(tid) => v.image("pimg", ui.Size { w: KEY_PREVIEW_SIZE, h: KEY_PREVIEW_SIZE }, ui.ImageId { raw: tid }),
+                        .None => oc_symbol(mut v, "psym", if cid.kind == .Knob { "dial.medium.fill" } else { "square.grid.2x2" }, SYMBOL_BOX_LG, SYMBOL_SIZE_LG, 1u8, p.device_key_empty_icon.to_ui()),
+                    }
+                }
+                v.col("h_meta", ui.Box { w: .Hug, h: .Hug, gap: SPACE_4 }) { mut v =>
+                    v.text("name", cid.label(), head_st)
+                    oc_badge(mut v, p, "pos", pos_text)
+                }
+            }
+            v.row("h_btns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2 }) { mut v =>
+                oc_symbol_button(mut v, p, "copy", "doc.on.doc", 2u8, .CopyControl)
+                oc_symbol_button(mut v, p, "paste", "doc.on.clipboard", if s.clipboard_kind is .Some(_) { 2u8 } else { 0u8 }, .PasteControl)
+                oc_symbol_button(mut v, p, "clear", "trash", 2u8, .ClearControl)
             }
         }
-        oc_divider_h(mut v, p, "hdr_div")
 
-        v.scroll("ins_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.selected_surface is .Some(sid) {
-                draw_face_section(mut v, s, p, sid)
-            }
+        if s.selected_surface is .Some(sid) {
+            draw_face_section(mut v, s, p, sid)
+        }
 
-            v.col("gestures_sec", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, pad: ui.Insets.all(SPACE_14) }) { mut v =>
-                oc_section_header(mut v, p, "hdr_g", "ACTIONS", .None)
-                let gs = gestures_for_control(s, cid)
-                for gi in 0u64..gs.len() {
-                    let g = gs[gi]
-                    let bid = s.active_binding_id(cid, g)
-                    let is_open = s.selected_gesture == .Some(g)
-                    let card_st = oc_card_style(mut v, p, is_open)
-                    let b_opt = s.binding_for(bid)
-                    let action_title = match b_opt {
-                        .Some(bs) => match bs.action {
-                            .Some(a) => match s.kind_description(a.kind) {
-                                .Some(kd) => kd.name.clone(),
-                                .None => a.kind.clone(),
-                            },
-                            .None => "No action",
+        v.col("gestures_sec", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
+            oc_section_header(mut v, p, "hdr_g", "GESTURES & ACTIONS", .None)
+            let gs = gestures_for_control(s, cid)
+            for gi in 0u64..gs.len() {
+                let g = gs[gi]
+                let bid = s.active_binding_id(cid, g)
+                let is_open = s.selected_gesture == .Some(g)
+                let card_st = oc_card_style(mut v, p, is_open)
+                let b_opt = s.binding_for(bid)
+                let action_title = match b_opt {
+                    .Some(bs) => match bs.action {
+                        .Some(a) => match s.kind_description(a.kind) {
+                            .Some(kd) => kd.name.clone(),
+                            .None => a.kind.clone(),
                         },
-                        .None => "No action",
-                    }
-                    v.col_ix(gi, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: card_st }) { mut v =>
-                        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                            v.on_click(.ToggleGesture { gesture: g })
+                        .None => "Unassigned",
+                    },
+                    .None => "Unassigned",
+                }
+                v.col_ix(gi, ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.on_click(.ToggleGesture { gesture: g })
+                        v.row("gl", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+                            oc_symbol(mut v, "chev", if is_open { "chevron.down" } else { "chevron.right" }, SYMBOL_BOX_SM, TEXT_BADGE, 2u8, p.text_tertiary.to_ui())
                             v.text("gname", gesture_display_name(g), sub_st)
-                            v.text("aname", action_title, cap_st)
                         }
-                        if is_open {
-                            if b_opt is .Some(bs) {
-                                if bs.action is .Some(a) {
-                                    draw_action_form(mut v, s, p, mode, cid, g, a)
-                                    v.row("card_btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, justify: .SpaceBetween }) { mut v =>
-                                        oc_button(mut v, p, "test", "Test action", .Standard, true, .TestAction { control: cid, gesture: g })
-                                        oc_button(mut v, p, "rm", "Remove action", .Destructive, true, .ClearAction { control: cid, gesture: g })
-                                    }
-                                } else {
-                                    oc_button(mut v, p, "add_lib", "Choose action in Library", .Standard, true, .SetRightTab { tab: .Library })
+                        v.text("aname", action_title, cap_st)
+                    }
+                    if is_open {
+                        if b_opt is .Some(bs) {
+                            if bs.action is .Some(a) {
+                                oc_divider_h(mut v, p, "gd")
+                                draw_action_form(mut v, s, p, mode, cid, g, a)
+                                v.row("card_btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, justify: .SpaceBetween }) { mut v =>
+                                    oc_symbol_label_button(mut v, p, "test", "play.fill", "Test", .Standard, true, .TestAction { control: cid, gesture: g })
+                                    oc_symbol_label_button(mut v, p, "rm", "trash", "Remove", .Destructive, true, .ClearAction { control: cid, gesture: g })
                                 }
                             } else {
-                                oc_button(mut v, p, "add_lib", "Choose action in Library", .Standard, true, .SetRightTab { tab: .Library })
+                                oc_symbol_label_button(mut v, p, "add_lib", "plus", "Choose action…", .Primary, true, .SetRightTab { tab: .Library })
                             }
+                        } else {
+                            oc_symbol_label_button(mut v, p, "add_lib", "plus", "Choose action…", .Primary, true, .SetRightTab { tab: .Library })
                         }
                     }
                 }
@@ -323,125 +370,150 @@ priv fn draw_control_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette, mo
 }
 
 priv fn draw_page_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
-    let head_st = v.style(ui.Style {
-        color: .Some(p.text_primary.to_ui()),
-        font: font_heading(),
-    })
-    let lbl_st = v.style(ui.Style {
-        color: .Some(p.text_secondary.to_ui()),
-        font: font_label(),
-    })
+    let head_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
+    let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
+    let card_st = oc_card_style(mut v, p, false)
     let idx = s.location.page
-    v.scroll("page_ins", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12, pad: ui.Insets.all(SPACE_16) }) { mut v =>
-        v.text("title", s.active_page_name(), head_st)
-        oc_divider_h(mut v, p, "d1")
-        v.row("fp_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.text("lbl", "First page of profile", lbl_st)
-            if idx == s.first_page {
-                oc_badge(mut v, p, "is_fp", "First")
-            } else {
+
+    v.scroll("page_ins", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12, pad: ui.Insets.all(SPACE_12) }) { mut v =>
+        v.col("page_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
+            v.row("phdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("pl", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                    oc_symbol(mut v, "ic", "rectangle.stack.fill", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.accent_text.to_ui())
+                    v.text("title", s.active_page_name(), head_st)
+                }
+                if idx == s.first_page {
+                    oc_badge(mut v, p, "is_fp", "First")
+                }
+            }
+            if idx != s.first_page {
                 oc_button(mut v, p, "set_fp", "Make first page", .Standard, true, .SetFirstPage { index: idx })
             }
-        }
-        v.row("page_btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
-            oc_button(mut v, p, "ren", "Rename…", .Standard, true, .OpenRenamePage { index: idx, current: s.active_page_name() })
-            oc_button(mut v, p, "mv_up", "Move up", .Standard, idx > 0u64, .MovePage { from: idx, to: if idx > 0u64 { idx - 1u64 } else { 0u64 } })
-            oc_button(mut v, p, "mv_dn", "Move down", .Standard, idx + 1u64 < s.pages.len(), .MovePage { from: idx, to: idx + 1u64 })
-        }
-        oc_divider_h(mut v, p, "d2")
-        oc_section_header(mut v, p, "bg_hdr", "PAGE BACKGROUND", .None)
-        v.row("swatches", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
-            for i in 0u64..6u64 {
-                let hex = FILL_COLOURS[i]
-                let sst = v.style(ui.Style { bg: .Some(sample_color(hex)), radius: RADIUS_SEGMENT })
-                v.rect("sw_${i}", ui.Box { w: .Fixed { pt: WIDTH_SAMPLE }, h: .Fixed { pt: WIDTH_SAMPLE }, style: sst })
-                v.on_click(.SetBackgroundFill { hex })
+            v.row("page_btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+                oc_symbol_label_button(mut v, p, "ren", "pencil", "Rename", .Standard, true, .OpenRenamePage { index: idx, current: s.active_page_name() })
+                oc_symbol_button(mut v, p, "mv_up", "chevron.up", if idx > 0u64 { 2u8 } else { 0u8 }, .MovePage { from: idx, to: if idx > 0u64 { idx - 1u64 } else { 0u64 } })
+                oc_symbol_button(mut v, p, "mv_dn", "chevron.down", if idx + 1u64 < s.pages.len() { 2u8 } else { 0u8 }, .MovePage { from: idx, to: idx + 1u64 })
             }
-            oc_button(mut v, p, "clr_bg", "Clear", .Ghost, true, .ClearBackground)
         }
-        v.row("bg_img_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-            oc_button(mut v, p, "bg_pick", "Image file…", .Standard, true, .PickBackgroundImage)
-            let cur_fit: oc.engine.BackgroundFit = match s.background {
-                .Some(bs) => match bs.background {
-                    .Some(.Image { image: _, fit }) => fit,
-                    _ => .Fill,
-                },
-                .None => .Fill,
+
+        v.col("bg_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
+            v.row("bgh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                oc_section_header(mut v, p, "bg_hdr", "PAGE BACKGROUND", .None)
+                oc_button(mut v, p, "clr_bg", "Clear", .Ghost, true, .ClearBackground)
             }
-            oc_segment_btn(mut v, p, "fit_fill", "Fill", cur_fit == .Fill, .SetBackgroundFit { fit: .Fill })
-            oc_segment_btn(mut v, p, "fit_fit", "Fit", cur_fit == .Fit, .SetBackgroundFit { fit: .Fit })
+            oc_swatch_matrix(mut v, p, "bg_sw", FILL_COLOURS, SWATCH_COLUMNS, SWATCH_TILE_SIZE, |hex| Msg.SetBackgroundFill { hex })
+            oc_divider_h(mut v, p, "bgd")
+            v.row("bg_img_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+                oc_symbol_label_button(mut v, p, "bg_pick", "photo", "Image…", .Standard, true, .PickBackgroundImage)
+                let cur_fit: oc.engine.BackgroundFit = match s.background {
+                    .Some(bs) => match bs.background {
+                        .Some(.Image { image: _, fit }) => fit,
+                        _ => .Fill,
+                    },
+                    .None => .Fill,
+                }
+                let track_st = v.style(ui.Style {
+                    bg: .Some(p.bg_field.to_ui()),
+                    border: .Some(p.glass_rim_ink.to_ui()),
+                    border_w: WIDTH_BORDER,
+                    corners: .Capsule,
+                    pad: ui.Insets.all(SPACE_2),
+                })
+                v.row("fit_seg", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
+                    oc_segment_btn(mut v, p, "fit_fill", "Fill", cur_fit == .Fill, .SetBackgroundFit { fit: .Fill })
+                    oc_segment_btn(mut v, p, "fit_fit", "Fit", cur_fit == .Fit, .SetBackgroundFit { fit: .Fit })
+                }
+            }
         }
+
         if s.pages.len() > 1u64 {
-            oc_divider_h(mut v, p, "d3")
-            oc_button(mut v, p, "rm_page", "Delete page", .Destructive, true, .RemovePage { index: idx })
+            oc_symbol_label_button(mut v, p, "rm_page", "trash", "Delete page", .Destructive, true, .RemovePage { index: idx })
         }
+        let _ = lbl_st
     }
 }
 
 priv fn draw_device_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let head_st = v.style(ui.Style {
-        color: .Some(p.text_primary.to_ui()),
-        font: font_heading(),
-    })
-    let lbl_st = v.style(ui.Style {
-        color: .Some(p.text_secondary.to_ui()),
-        font: font_label(),
-    })
+    let head_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
+    let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
+    let card_st = oc_card_style(mut v, p, false)
     let dev_name = match s.layout {
         .Some(l) => l.name.clone(),
         .None => "Device",
     }
-    v.scroll("dev_ins", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12, pad: ui.Insets.all(SPACE_16) }) { mut v =>
-        v.text("title", dev_name, head_st)
-        oc_divider_h(mut v, p, "d1")
+
+    v.scroll("dev_ins", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12, pad: ui.Insets.all(SPACE_12) }) { mut v =>
+        v.row("dev_hdr", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center, style: card_st }) { mut v =>
+            oc_symbol(mut v, "ic", "square.grid.3x2.fill", SYMBOL_BOX_LG, SYMBOL_SIZE_LG, 1u8, p.accent_text.to_ui())
+            v.col("m", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                v.text("title", dev_name, head_st)
+                if s.firmware is .Some(fw) {
+                    v.text("fw", "Firmware ${fw}", lbl_st)
+                }
+            }
+        }
+
         match s.device_settings {
             .None => {
                 oc_empty_state(mut v, p, "no_ds", "No device settings loaded.")
             },
             .Some(ds) => {
-                // Brightness steps
-                v.col("bright", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
-                    v.text("lbl", "Display brightness: ${ds.brightness}%", lbl_st)
-                    v.row("steps", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
-                        let vals: [u8; 5] = [10u8, 25u8, 50u8, 75u8, 100u8]
-                        for i in 0u64..5u64 {
-                            oc_segment_btn(mut v, p, "b_${i}", "${vals[i]}%", ds.brightness == vals[i], .SetBrightness { value: vals[i] })
+                let track_st = v.style(ui.Style {
+                    bg: .Some(p.bg_field.to_ui()),
+                    border: .Some(p.glass_rim_ink.to_ui()),
+                    border_w: WIDTH_BORDER,
+                    corners: .Capsule,
+                    pad: ui.Insets.all(SPACE_2),
+                })
+
+                v.col("disp_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, style: card_st }) { mut v =>
+                    oc_section_header(mut v, p, "dh", "DISPLAY & FEEDBACK", .None)
+                    v.col("bright", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+                        v.row("bh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                            v.text("lbl", "Brightness", lbl_st)
+                            oc_badge(mut v, p, "bval", "${ds.brightness}%")
+                        }
+                        v.row("steps", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
+                            let vals: [u8; 5] = [10u8, 25u8, 50u8, 75u8, 100u8]
+                            for i in 0u64..5u64 {
+                                oc_segment_btn(mut v, p, "b_${i}", "${vals[i]}%", ds.brightness == vals[i], .SetBrightness { value: vals[i] })
+                            }
                         }
                     }
-                }
-                // Sleep timeout
-                v.col("sleep", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
-                    v.text("lbl", "Turn off display after", lbl_st)
-                    v.row("opts", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
-                        oc_segment_btn(mut v, p, "off", "Never", ds.screen_off_minutes == 0u16, .SetScreenOff { minutes: 0u16 })
-                        oc_segment_btn(mut v, p, "m5", "5 min", ds.screen_off_minutes == 5u16, .SetScreenOff { minutes: 5u16 })
-                        oc_segment_btn(mut v, p, "m15", "15 min", ds.screen_off_minutes == 15u16, .SetScreenOff { minutes: 15u16 })
-                        oc_segment_btn(mut v, p, "m60", "1 hr", ds.screen_off_minutes == 60u16, .SetScreenOff { minutes: 60u16 })
+                    v.col("sleep", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+                        v.text("lbl", "Sleep display after", lbl_st)
+                        v.row("opts", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
+                            oc_segment_btn(mut v, p, "off", "Never", ds.screen_off_minutes == 0u16, .SetScreenOff { minutes: 0u16 })
+                            oc_segment_btn(mut v, p, "m5", "5m", ds.screen_off_minutes == 5u16, .SetScreenOff { minutes: 5u16 })
+                            oc_segment_btn(mut v, p, "m15", "15m", ds.screen_off_minutes == 15u16, .SetScreenOff { minutes: 15u16 })
+                            oc_segment_btn(mut v, p, "m60", "1h", ds.screen_off_minutes == 60u16, .SetScreenOff { minutes: 60u16 })
+                        }
                     }
+                    oc_divider_h(mut v, p, "hd")
+                    oc_switch_row(mut v, p, mode, "haptic", "Haptic feedback", ds.haptic, .ToggleHaptic)
                 }
-                // Haptic feedback
-                oc_switch_row(mut v, p, mode, "haptic", "Haptic feedback", ds.haptic, .ToggleHaptic)
 
-                // Knob lights
                 if !ds.knob_lights.colors.is_empty() {
-                    oc_divider_h(mut v, p, "d2")
-                    oc_section_header(mut v, p, "khdr", "KNOB LIGHTS", .None)
-                    v.row("kmode", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
-                        oc_segment_btn(mut v, p, "eff", "Effect", ds.knob_lights.mode == .Effect, .SetKnobLightMode { mode: .Effect })
-                        oc_segment_btn(mut v, p, "col", "Colours", ds.knob_lights.mode == .Colors, .SetKnobLightMode { mode: .Colors })
-                        oc_segment_btn(mut v, p, "koff", "Off", ds.knob_lights.mode == .Off, .SetKnobLightMode { mode: .Off })
-                    }
-                    if ds.knob_lights.mode == .Colors {
-                        v.row("kcolors", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
-                            for ki in 0u64..ds.knob_lights.colors.len() {
-                                let col_st = v.style(ui.Style {
-                                    bg: .Some(engine_color(ds.knob_lights.colors[ki])),
-                                    border: .Some(p.border_control.to_ui()),
-                                    border_w: WIDTH_BORDER,
-                                    radius: RADIUS_PILL,
-                                })
-                                v.rect("kc_${ki}", ui.Box { w: .Fixed { pt: WIDTH_SAMPLE }, h: .Fixed { pt: WIDTH_SAMPLE }, style: col_st })
-                                v.on_click(.OpenKnobColorPicker { index: ki })
+                    v.col("knob_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
+                        oc_section_header(mut v, p, "khdr", "KNOB RING LIGHTS", .None)
+                        v.row("kmode", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
+                            oc_segment_btn(mut v, p, "eff", "Effect", ds.knob_lights.mode == .Effect, .SetKnobLightMode { mode: .Effect })
+                            oc_segment_btn(mut v, p, "col", "Colours", ds.knob_lights.mode == .Colors, .SetKnobLightMode { mode: .Colors })
+                            oc_segment_btn(mut v, p, "koff", "Off", ds.knob_lights.mode == .Off, .SetKnobLightMode { mode: .Off })
+                        }
+                        if ds.knob_lights.mode == .Colors {
+                            v.row("kcolors", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center, justify: .Center }) { mut v =>
+                                for ki in 0u64..ds.knob_lights.colors.len() {
+                                    let col_st = v.style(ui.Style {
+                                        bg: .Some(engine_color(ds.knob_lights.colors[ki])),
+                                        border: .Some(p.glass_rim_strong.to_ui()),
+                                        border_w: WIDTH_OUTLINE,
+                                        corners: .Circle,
+                                    })
+                                    v.row("kc_${ki}", ui.Box { w: .Fixed { pt: SPACE_28 }, h: .Fixed { pt: SPACE_28 }, style: col_st }) { mut v =>
+                                        v.on_click(.OpenKnobColorPicker { index: ki })
+                                    }
+                                }
                             }
                         }
                     }
@@ -451,23 +523,22 @@ priv fn draw_device_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
     }
 }
 
-/// Right panel with Inspector / Library segmented switch.
+/// Detached floating Liquid Glass right panel with Configure / Actions capsule switcher.
 pub fn draw_right_panel(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    oc_divider_v(mut v, p, "rp_line")
-    let panel_st = v.style(ui.Style { bg: .Some(p.bg_panel.to_ui()) })
+    let panel_st = oc_floating_panel_style(mut v, p, mode)
     let track_st = v.style(ui.Style {
         bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.border_field.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
         border_w: WIDTH_BORDER,
-        radius: RADIUS_TRACK,
+        corners: .Capsule,
         pad: ui.Insets.all(SPACE_2),
     })
 
     v.col("right_panel", ui.Box { w: .Fixed { pt: s.shell.panes.inspector_width }, h: .Fill, style: panel_st }) { mut v =>
-        v.row("tabs_wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SPACE_12, SPACE_8) }) { mut v =>
+        v.row("tabs_wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SPACE_12, SPACE_10) }) { mut v =>
             v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
-                oc_segment_btn(mut v, p, "tab_ins", "Inspector", s.shell.panes.right_panel_tab == .Inspector, .SetRightTab { tab: .Inspector })
-                oc_segment_btn(mut v, p, "tab_lib", "Library", s.shell.panes.right_panel_tab == .Library, .SetRightTab { tab: .Library })
+                oc_segment_btn(mut v, p, "tab_ins", "Configure", s.shell.panes.right_panel_tab == .Inspector, .SetRightTab { tab: .Inspector })
+                oc_segment_btn(mut v, p, "tab_lib", "Actions", s.shell.panes.right_panel_tab == .Library, .SetRightTab { tab: .Library })
             }
         }
         oc_divider_h(mut v, p, "tabs_div")

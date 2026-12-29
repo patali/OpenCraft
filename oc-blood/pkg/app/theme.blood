@@ -127,6 +127,19 @@ pub struct Palette {
     shadow_drag: TokenColor,
     shadow_popover: TokenColor,
     shadow_sheet: TokenColor,
+    // macOS Tahoe Liquid Glass tokens
+    glass_surface: TokenColor,
+    glass_card: TokenColor,
+    glass_pill: TokenColor,
+    glass_modal: TokenColor,
+    glass_rim_ink: TokenColor,
+    glass_rim_strong: TokenColor,
+    stage_top: TokenColor,
+    stage_bottom: TokenColor,
+    device_body_top: TokenColor,
+    device_body_bottom: TokenColor,
+    device_bezel_rim: TokenColor,
+    glass_knob_tint_rgb: u32,
 }
 
 pub fn dark_palette() -> Palette {
@@ -216,6 +229,19 @@ pub fn dark_palette() -> Palette {
         shadow_drag: ca(0x000000u32, 0.50),
         shadow_popover: ca(0x000000u32, 0.50),
         shadow_sheet: ca(0x000000u32, 0.55),
+        // Deep obsidian studio with luminous translucent Liquid Glass surfaces.
+        glass_surface: ca(0x1f222au32, 0.78),
+        glass_card: ca(0xffffffu32, 0.055),
+        glass_pill: ca(0x282c36u32, 0.80),
+        glass_modal: ca(0x1e2128u32, 0.90),
+        glass_rim_ink: ca(0xffffffu32, 0.14),
+        glass_rim_strong: ca(0xffffffu32, 0.24),
+        stage_top: c(0x161922u32),
+        stage_bottom: c(0x0b0d12u32),
+        device_body_top: c(0x1c1e24u32),
+        device_body_bottom: c(0x08090cu32),
+        device_bezel_rim: ca(0xffffffu32, 0.18),
+        glass_knob_tint_rgb: 0x10131au32,
     }
 }
 
@@ -306,6 +332,19 @@ pub fn light_palette() -> Palette {
         shadow_drag: ca(0x000000u32, 0.18),
         shadow_popover: ca(0x000000u32, 0.18),
         shadow_sheet: ca(0x000000u32, 0.22),
+        // Crisp alabaster studio with airy translucent Liquid Glass surfaces.
+        glass_surface: ca(0xffffffu32, 0.78),
+        glass_card: ca(0xffffffu32, 0.65),
+        glass_pill: ca(0xffffffu32, 0.84),
+        glass_modal: ca(0xfafbfdu32, 0.92),
+        glass_rim_ink: ca(0x000000u32, 0.10),
+        glass_rim_strong: ca(0xffffffu32, 0.90),
+        stage_top: c(0xedf0f6u32),
+        stage_bottom: c(0xdbe0eau32),
+        device_body_top: c(0x23262du32),
+        device_body_bottom: c(0x0b0c10u32),
+        device_bezel_rim: ca(0xffffffu32, 0.22),
+        glass_knob_tint_rgb: 0xeef1f7u32,
     }
 }
 
@@ -320,6 +359,65 @@ pub fn ui_theme_of(mode: ThemeMode) -> ui.tokens.Theme {
     match mode {
         .Dark => .Dark,
         .Light => .Light,
+    }
+}
+
+/// Behind-window native macOS Liquid Glass backdrop configuration.
+pub fn glass_knobs_for(mode: ThemeMode) -> ui.GlassKnobs {
+    let p = palette_for(mode)
+    let app = match mode {
+        .Dark => ui.GlassAppearance.Dark,
+        .Light => ui.GlassAppearance.Light,
+    }
+    ui.GlassKnobs {
+        glass_opacity: 0.92,
+        frost_opacity: 0.45,
+        tint_alpha: if mode == .Dark { 0.35 } else { 0.25 },
+        corner_radius: RADIUS_MODAL,
+        tint_rgb: p.glass_knob_tint_rgb,
+        style: ui.GlassStyle.Regular,
+        appearance: app,
+    }
+}
+
+/// Optical rim for floating Liquid Glass panels (sidebar, inspector, modal sheets).
+pub fn glass_rim_panel(mode: ThemeMode) -> ui.GlassRim {
+    match mode {
+        .Dark => ui.GlassRim { width: 0.75, glow_spread: 6.0, glow: 0.04, prism: 0.0, sheen: 0.68, corner: 0.65, wash: 0.025 },
+        .Light => ui.GlassRim { width: 0.75, glow_spread: 5.0, glow: 0.02, prism: 0.0, sheen: 0.85, corner: 0.55, wash: 0.03 },
+    }
+}
+
+/// Optical rim for floating Liquid Glass capsule clusters and pills.
+pub fn glass_rim_pill(mode: ThemeMode) -> ui.GlassRim {
+    match mode {
+        .Dark => ui.GlassRim { width: 0.75, glow_spread: 4.5, glow: 0.045, prism: 0.0, sheen: 0.78, corner: 0.70, wash: 0.03 },
+        .Light => ui.GlassRim { width: 0.75, glow_spread: 4.0, glow: 0.025, prism: 0.0, sheen: 0.90, corner: 0.60, wash: 0.035 },
+    }
+}
+
+/// Specular rim for the anodized hardware controller bezel.
+pub fn glass_rim_hardware() -> ui.GlassRim {
+    ui.GlassRim { width: 1.0, glow_spread: 8.0, glow: 0.035, prism: 0.0, sheen: 0.55, corner: 0.75, wash: 0.02 }
+}
+
+/// Atmospheric studio backdrop gradient behind the hardware and floating glass panes.
+pub fn stage_gradient(p: Palette) -> ui.Gradient {
+    ui.Gradient {
+        from: p.stage_top.to_ui(),
+        to: p.stage_bottom.to_ui(),
+        vertical: true,
+        rim_alpha: 0.0,
+    }
+}
+
+/// Anodized aluminum / obsidian vertical gradient for the StreamDock body.
+pub fn device_body_gradient(p: Palette) -> ui.Gradient {
+    ui.Gradient {
+        from: p.device_body_top.to_ui(),
+        to: p.device_body_bottom.to_ui(),
+        vertical: true,
+        rim_alpha: 0.16,
     }
 }
 
@@ -408,7 +506,43 @@ pub const RADIUS_POPOVER: f32 = 12.0
 pub const RADIUS_SHEET: f32 = 14.0
 pub const RADIUS_CHIP: f32 = 12.0
 pub const RADIUS_PICTURE: f32 = 16.0
+pub const RADIUS_GLASS_CARD: f32 = 14.0
+pub const RADIUS_FLOATING_PANEL: f32 = 18.0
+pub const RADIUS_MODAL: f32 = 22.0
 pub const RADIUS_PILL: f32 = 999.0
+
+// --- Floating Liquid Glass layout constants ----------------------------------
+
+pub const FLOAT_MARGIN: f32 = 12.0
+pub const FLOAT_GAP: f32 = 10.0
+pub const PILL_BAR_HEIGHT: f32 = 42.0
+pub const PILL_CLUSTER_HEIGHT: f32 = 36.0
+pub const DOCK_HEIGHT: f32 = 40.0
+pub const TELEMETRY_PILL_HEIGHT: f32 = 28.0
+pub const KEY_PREVIEW_SIZE: f32 = 56.0
+pub const KEY_PREVIEW_RADIUS: f32 = 12.0
+pub const SWATCH_COLUMNS: u64 = 6u64
+pub const SWATCH_TILE_SIZE: f32 = 26.0
+pub const SWATCH_MODAL_TILE: f32 = 36.0
+pub const SYMBOL_SIZE_SM: f32 = 13.0
+pub const SYMBOL_SIZE_MD: f32 = 15.0
+pub const SYMBOL_SIZE_LG: f32 = 18.0
+pub const SYMBOL_SIZE_XL: f32 = 28.0
+pub const SYMBOL_BOX_SM: f32 = 16.0
+pub const SYMBOL_BOX_MD: f32 = 20.0
+pub const SYMBOL_BOX_LG: f32 = 24.0
+pub const SYMBOL_BOX_XL: f32 = 36.0
+pub const SHADOW_BLUR_PANEL: f32 = 24.0
+pub const SHADOW_DY_PANEL: f32 = 8.0
+pub const SHADOW_ALPHA_DARK: f32 = 0.42
+pub const SHADOW_ALPHA_LIGHT: f32 = 0.14
+pub const SHADOW_BLUR_DEVICE: f32 = 44.0
+pub const SHADOW_DY_DEVICE: f32 = 20.0
+pub const SHADOW_ALPHA_DEVICE_DARK: f32 = 0.60
+pub const SHADOW_ALPHA_DEVICE_LIGHT: f32 = 0.28
+pub const FROST_MODAL: f32 = 0.85
+pub const FROST_PANEL: f32 = 0.72
+pub const WIDTH_TOOLBAR_SEARCH: f32 = 250.0
 
 // --- Control heights and pane sizes ------------------------------------------
 
@@ -434,7 +568,6 @@ pub const WIDTH_SQUARE_BUTTON: f32 = 28.0
 pub const WIDTH_FORM_LABEL: f32 = 72.0
 pub const WIDTH_FORM_LABEL_WIDE: f32 = 84.0
 pub const WIDTH_GESTURE_NAME: f32 = 84.0
-pub const WIDTH_TOOLBAR_SEARCH: f32 = 220.0
 pub const WIDTH_SAMPLE: f32 = 22.0
 pub const WIDTH_COLOUR_CIRCLE: f32 = 20.0
 pub const WIDTH_DOT: f32 = 6.0
@@ -460,10 +593,10 @@ pub const ICON_PICKER_HEIGHT: f32 = 500.0
 
 pub const TOOLBAR_HEIGHT: f32 = 52.0
 pub const STATUS_BAR_HEIGHT: f32 = 28.0
-pub const SIDEBAR_WIDTH: f32 = 240.0
+pub const SIDEBAR_WIDTH: f32 = 248.0
 pub const SIDEBAR_MIN: f32 = 200.0
 pub const SIDEBAR_MAX: f32 = 320.0
-pub const INSPECTOR_WIDTH: f32 = 360.0
+pub const INSPECTOR_WIDTH: f32 = 356.0
 pub const INSPECTOR_MIN: f32 = 320.0
 pub const INSPECTOR_MAX: f32 = 480.0
 pub const CANVAS_MIN: f32 = 480.0

@@ -166,6 +166,7 @@ pub struct ViewState {
     shell_dirty: bool = false,
     theme_mode: ThemeMode = .Dark,
     system_is_dark: bool = true,
+    no_device_mode: bool = false,
     control_socket_path: str = "",
 
     // UI overlay / search / picker states.

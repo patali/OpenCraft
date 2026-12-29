@@ -1,4 +1,4 @@
-/// Top toolbar and bottom status bar (`docs/DESIGN.md` Sections 4, 5, 6).
+/// Floating macOS Tahoe Liquid Glass toolbar capsules and quiet telemetry pills.
 namespace oc.app
 
 priv fn cause_badge_text(s: ViewState) -> Option<str> {
@@ -9,144 +9,180 @@ priv fn cause_badge_text(s: ViewState) -> Option<str> {
     }
 }
 
-/// Top toolbar with pane toggles, active profile/page breadcrumb, undo/redo, search, settings, and live pill.
-pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
-    let bar_st = v.style(ui.Style {
-        bg: .Some(p.bg_bar.to_ui()),
-        pad: ui.Insets.xy(SPACE_12, SPACE_8),
-    })
-    let title_st = v.style(ui.Style {
-        color: .Some(p.text_primary.to_ui()),
-        font: font_body(),
-    })
-    let sep_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_caption(),
-    })
+/// Top floating capsule bar with three detached Liquid Glass islands:
+/// Left (sidebar toggle + profile/page breadcrumb), Center (Spotlight command bar),
+/// Right (Undo/Redo + connection/simulated pill + Settings + inspector toggle).
+pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let cluster_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_8, SPACE_4))
     let search_st = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
+        bg: .Some(p.glass_pill.to_ui()),
         hover_bg: .Some(p.hover_control.to_ui()),
-        border: .Some(p.border_field.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
         border_w: WIDTH_BORDER,
-        radius: RADIUS_TRACK,
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_control(),
-        pad: ui.Insets.xy(SPACE_10, SPACE_4),
+        corners: .Capsule,
+        glass: .Pill,
+        glass_rim: .Some(glass_rim_pill(mode)),
+        shadow_blur: SPACE_16,
+        shadow_dy: SPACE_4,
+        shadow_alpha: panel_shadow_alpha(mode) * 0.85,
+        pad: ui.Insets.xy(SPACE_12, SPACE_4),
     })
-    let hint_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_caption(),
-    })
+    let title_st = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let page_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
+    let ph_st = text_style(mut v, p.text_tertiary.to_ui(), font_control())
 
-    v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: TOOLBAR_HEIGHT }, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: bar_st }) { mut v =>
-        // Left: sidebar toggle + profile/page/folder breadcrumbs
-        v.row("tb_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-            oc_icon_button(mut v, p, "toggle_sb", "◧", s.shell.panes.sidebar_visible, true, .ToggleSidebar)
+    v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: PILL_BAR_HEIGHT }, gap: SPACE_12, align: .Center, justify: .SpaceBetween }) { mut v =>
+        // Left island: sidebar toggle + active profile & page breadcrumb
+        v.row("tb_left", ui.Box { w: .Hug, h: .Fixed { pt: PILL_CLUSTER_HEIGHT }, gap: SPACE_8, align: .Center, style: cluster_st }) { mut v =>
+            let sb_state: u8 = if s.shell.panes.sidebar_visible { 3u8 } else { 2u8 }
+            oc_symbol_button(mut v, p, "toggle_sb", "sidebar.left", sb_state, .ToggleSidebar)
+            oc_pill_sep(mut v, p, "sep_sb")
+            let dot_c = match s.active_profile {
+                .Some(ap) => {
+                    let found = p.accent.to_ui()
+                    for pe in s.profiles {
+                        if pe.id == ap {
+                            if pe.color is .Some(ec) {
+                                found = engine_color(ec)
+                            }
+                            break
+                        }
+                    }
+                    found
+                },
+                .None => p.accent.to_ui(),
+            }
+            let dot_st = v.style(ui.Style { bg: .Some(dot_c), corners: .Circle })
+            v.rect("pdot", ui.Box { w: .Fixed { pt: SPACE_8 }, h: .Fixed { pt: SPACE_8 }, style: dot_st })
             v.text("prof", s.active_profile_name(), title_st)
             if cause_badge_text(s) is .Some(ct) {
                 oc_badge(mut v, p, "cause", ct)
             }
-            v.text("sep1", "/", sep_st)
-            v.text("pg", s.active_page_name(), title_st)
+            oc_symbol(mut v, "chev1", "chevron.right", SYMBOL_BOX_SM, TEXT_BADGE, 2u8, p.text_tertiary.to_ui())
+            v.text("pg", s.active_page_name(), page_st)
             if s.location.last_folder() is .Some(fid) {
-                v.text("sep2", "/", sep_st)
+                oc_symbol(mut v, "chev2", "chevron.right", SYMBOL_BOX_SM, TEXT_BADGE, 2u8, p.text_tertiary.to_ui())
                 let fname = for fe in s.folders {
                     if fe.id == fid { break fe.name.clone() }
                 } else {
                     "Folder"
                 }
                 v.text("fld", fname, title_st)
-                oc_button(mut v, p, "back_folder", "Up", .Ghost, true, .CloseFolder)
+                oc_symbol_button(mut v, p, "back_folder", "arrow.uturn.up", 2u8, .CloseFolder)
             }
         }
 
-        // Center: command palette trigger
-        v.row("tb_search", ui.Box { w: .Fixed { pt: WIDTH_TOOLBAR_SEARCH }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween, style: search_st }) { mut v =>
+        // Center island: Spotlight command palette pill
+        v.row("tb_search", ui.Box { w: .Fixed { pt: WIDTH_TOOLBAR_SEARCH }, h: .Fixed { pt: PILL_CLUSTER_HEIGHT }, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: search_st }) { mut v =>
             v.on_click(.OpenPalette)
-            v.text("ph", "Search commands…", search_st)
-            v.text("hk", "⌘K", hint_st)
+            v.row("s_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+                oc_symbol(mut v, "mag", "magnifyingglass", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_tertiary.to_ui())
+                v.text("ph", "Search commands…", ph_st)
+            }
+            oc_badge(mut v, p, "hk", "⌘K")
         }
 
-        // Right: undo/redo, connection pill, settings, inspector toggle
-        v.row("tb_right", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-            oc_icon_button(mut v, p, "undo", "↶", false, s.undo_label is .Some(_), .Undo)
-            oc_icon_button(mut v, p, "redo", "↷", false, s.redo_label is .Some(_), .Redo)
-            let pill_label = if s.connected { "Connected" } else { "Not connected" }
-            oc_pill(mut v, p, "conn", pill_label, s.connected)
-            oc_icon_button(mut v, p, "settings", "⚙", s.modal == .Settings, true, .OpenSettings { pane: s.shell.settings_pane })
-            oc_icon_button(mut v, p, "toggle_ins", "◨", s.shell.panes.inspector_visible, true, .ToggleInspector)
+        // Right island: undo/redo, status pill, settings, inspector toggle
+        v.row("tb_right", ui.Box { w: .Hug, h: .Fixed { pt: PILL_CLUSTER_HEIGHT }, gap: SPACE_4, align: .Center, style: cluster_st }) { mut v =>
+            let undo_state: u8 = if s.undo_label is .Some(_) { 2u8 } else { 0u8 }
+            let redo_state: u8 = if s.redo_label is .Some(_) { 2u8 } else { 0u8 }
+            oc_symbol_button(mut v, p, "undo", "arrow.uturn.backward", undo_state, .Undo)
+            oc_symbol_button(mut v, p, "redo", "arrow.uturn.forward", redo_state, .Redo)
+            oc_pill_sep(mut v, p, "sep_hist")
+            if s.no_device_mode {
+                oc_simulated_pill(mut v, p, "conn", "Simulated")
+            } else {
+                let pill_label = if s.connected { "Connected" } else { "Offline" }
+                oc_pill(mut v, p, "conn", pill_label, s.connected)
+            }
+            oc_pill_sep(mut v, p, "sep_set")
+            let set_state: u8 = if s.modal == .Settings { 3u8 } else { 2u8 }
+            let ins_state: u8 = if s.shell.panes.inspector_visible { 3u8 } else { 2u8 }
+            oc_symbol_button(mut v, p, "settings", "gearshape", set_state, .OpenSettings { pane: s.shell.settings_pane })
+            oc_symbol_button(mut v, p, "toggle_ins", "sidebar.right", ins_state, .ToggleInspector)
         }
     }
-    oc_divider_h(mut v, p, "toolbar_line")
 }
 
-/// Dismissible problem banner rows shown above the status bar.
-pub fn draw_problems(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+/// Frosted dismissible problem and status notice pills floating above the footer.
+pub fn draw_problems(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
     if s.problems.is_empty() && s.status_notice is .None { return }
     let prob_st = v.style(ui.Style {
         bg: .Some(p.destructive_tint.to_ui()),
         border: .Some(p.destructive_line.to_ui()),
         border_w: WIDTH_BORDER,
-        color: .Some(p.destructive_text.to_ui()),
-        font: font_help(),
+        radius: RADIUS_GLASS_CARD,
+        corners: .Squircle,
+        glass: .Surface,
+        glass_rim: .Some(glass_rim_pill(mode)),
         pad: ui.Insets.xy(SPACE_12, SPACE_6),
     })
     let notice_st = v.style(ui.Style {
         bg: .Some(p.accent_tint.to_ui()),
         border: .Some(p.accent_line.to_ui()),
         border_w: WIDTH_BORDER,
-        color: .Some(p.text_primary.to_ui()),
-        font: font_help(),
+        radius: RADIUS_GLASS_CARD,
+        corners: .Squircle,
+        glass: .Surface,
+        glass_rim: .Some(glass_rim_pill(mode)),
         pad: ui.Insets.xy(SPACE_12, SPACE_6),
     })
-    v.col("messages", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    let prob_txt = text_style(mut v, p.destructive_text.to_ui(), font_help())
+    let note_txt = text_style(mut v, p.text_primary.to_ui(), font_help())
+
+    v.col("messages", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
         if s.status_notice is .Some(note) {
-            v.row("notice", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, style: notice_st }) { mut v =>
-                v.text("t", note, notice_st)
+            v.row("notice", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: notice_st }) { mut v =>
+                v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                    oc_symbol(mut v, "ic", "info.circle.fill", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.accent_text.to_ui())
+                    v.text("t", note, note_txt)
+                }
                 oc_button(mut v, p, "dismiss_n", "Dismiss", .Ghost, true, .ClearNotice)
             }
         }
         for i in 0u64..s.problems.len() {
-            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, style: prob_st }) { mut v =>
-                v.text("t", s.problems[i], prob_st)
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: prob_st }) { mut v =>
+                v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                    oc_symbol(mut v, "ic", "exclamationmark.triangle.fill", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.destructive_text.to_ui())
+                    v.text("t", s.problems[i], prob_txt)
+                }
                 oc_button(mut v, p, "dismiss", "Dismiss", .Ghost, true, .DismissProblem { index: i })
             }
         }
     }
 }
 
-/// Bottom status bar showing device firmware, last input repeat summary, and active undo hint.
-pub fn draw_status_bar(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
-    oc_divider_h(mut v, p, "status_line")
-    let bar_st = v.style(ui.Style {
-        bg: .Some(p.bg_bar.to_ui()),
-        pad: ui.Insets.xy(SPACE_12, SPACE_4),
-    })
-    let txt_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_help(),
-    })
-    let acc_st = v.style(ui.Style {
-        color: .Some(p.accent_text.to_ui()),
-        font: font_help(),
-    })
-    v.row("status_bar", ui.Box { w: .Fill, h: .Fixed { pt: STATUS_BAR_HEIGHT }, gap: SPACE_12, align: .Center, justify: .SpaceBetween, style: bar_st }) { mut v =>
-        v.row("sb_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+/// Quiet floating corner telemetry pills replacing the heavy edge-to-edge status bar.
+pub fn draw_status_bar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let pill_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_10, SPACE_2))
+    let txt_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
+    let acc_st = text_style(mut v, p.accent_text.to_ui(), font_help())
+
+    v.row("status_bar", ui.Box { w: .Fill, h: .Fixed { pt: TELEMETRY_PILL_HEIGHT }, gap: SPACE_12, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("sb_left", ui.Box { w: .Hug, h: .Fixed { pt: TELEMETRY_PILL_HEIGHT }, gap: SPACE_6, align: .Center, style: pill_st }) { mut v =>
             match s.last_input {
                 .Some(li) => {
                     let rep = if li.count > 1u32 { " ×${li.count}" } else { "" }
-                    v.text("li", "Last input: ${li.control.label()} ${li.gesture_name}${rep}", acc_st)
+                    oc_symbol(mut v, "wave", "waveform.path", SYMBOL_BOX_SM, TEXT_CAPTION, 2u8, p.accent_text.to_ui())
+                    v.text("li", "${li.control.label()} · ${li.gesture_name}${rep}", acc_st)
                 },
-                .None => v.text("li", "Ready", txt_st),
+                .None => {
+                    oc_symbol(mut v, "dot", "circle.fill", SPACE_10, SPACE_6, 1u8, p.text_tertiary.to_ui())
+                    v.text("li", "Ready", txt_st)
+                },
             }
         }
-        v.row("sb_right", ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
+        v.row("sb_right", ui.Box { w: .Hug, h: .Fixed { pt: TELEMETRY_PILL_HEIGHT }, gap: SPACE_10, align: .Center, style: pill_st }) { mut v =>
             if s.undo_label is .Some(ul) {
                 v.text("ul", "Undo: ${ul}", txt_st)
+                oc_pill_sep(mut v, p, "u_sep")
             }
             match s.firmware {
                 .Some(fw) => v.text("fw", "Firmware ${fw}", txt_st),
-                .None => v.text("fw", if s.connected { "Connected" } else { "No device" }, txt_st),
+                .None => {
+                    let st_txt = if s.no_device_mode { "Simulated device" } else if s.connected { "Connected" } else { "No device" }
+                    v.text("fw", st_txt, txt_st)
+                },
             }
         }
     }

@@ -1,5 +1,6 @@
-/// Shared themed controls for `oc.app` matching `docs/DESIGN.md` Sections 2 and 3.
-/// Every visual attribute comes from `theme.blood`.
+/// Shared macOS Tahoe Liquid Glass controls for `oc.app`.
+/// Every text node receives a dedicated text-only `StyleId` (never a container's bg/border/pad style)
+/// so buttons, pills, tabs, and rows never draw nested double boxes.
 namespace oc.app
 
 @derive(Copy, Eq)
@@ -10,7 +11,79 @@ pub enum ButtonTone {
     Destructive,
 }
 
-/// Secondary / primary / ghost / destructive button using design tokens.
+/// Pure text style helper (colour + font only; zero fill, border, radius, or padding).
+pub fn text_style(mut v: ui.View<Msg>, color: ui.Color, font: ui.Font) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(color),
+        font,
+    })
+}
+
+/// Draw crisp text with a dedicated text-only `StyleId`.
+pub fn oc_text(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, font: ui.Font) {
+    let st = text_style(mut v, color, font)
+    v.text(key, text, st)
+}
+
+/// Draw a native macOS SF Symbol tinted to `color`.
+pub fn oc_symbol(mut v: ui.View<Msg>, key: str, symbol: str, box_pt: f32, pt_size: f32, weight: u8, color: ui.Color) {
+    v.system_symbol(key, symbol, box_pt, pt_size, weight, .Color { color })
+}
+
+/// Panel shadow alpha matched to active appearance.
+pub fn panel_shadow_alpha(mode: ThemeMode) -> f32 {
+    match mode {
+        .Dark => SHADOW_ALPHA_DARK,
+        .Light => SHADOW_ALPHA_LIGHT,
+    }
+}
+
+/// Floating Liquid Glass panel style (detached sidebar, inspector, sheets).
+pub fn oc_floating_panel_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.glass_surface.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_FLOATING_PANEL,
+        corners: .Squircle,
+        glass: .Surface,
+        glass_rim: .Some(glass_rim_panel(mode)),
+        shadow_blur: SHADOW_BLUR_PANEL,
+        shadow_dy: SHADOW_DY_PANEL,
+        shadow_alpha: panel_shadow_alpha(mode),
+        clip_children: true,
+    })
+}
+
+/// Floating Liquid Glass capsule cluster style (toolbar islands, dock, telemetry pills).
+pub fn oc_glass_pill_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, pad: ui.Insets) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.glass_pill.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
+        border_w: WIDTH_BORDER,
+        corners: .Capsule,
+        glass: .Pill,
+        glass_rim: .Some(glass_rim_pill(mode)),
+        shadow_blur: SPACE_16,
+        shadow_dy: SPACE_4,
+        shadow_alpha: panel_shadow_alpha(mode) * 0.85,
+        pad,
+    })
+}
+
+/// Soft grouped Liquid Glass card inside panels (`Appearance`, `Actions`, `Settings` groups).
+pub fn oc_card_style(mut v: ui.View<Msg>, p: Palette, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if selected { p.accent_tint.to_ui() } else { p.glass_card.to_ui() }),
+        border: .Some(if selected { p.accent_line.to_ui() } else { p.glass_rim_ink.to_ui() }),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_GLASS_CARD,
+        corners: .Squircle,
+        pad: ui.Insets.all(SPACE_12),
+    })
+}
+
+/// Capsule/squircle button using design tokens and a clean text-only label style.
 pub fn oc_button(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -23,8 +96,8 @@ pub fn oc_button(
     let (bg, hbg, pbg, fg, bw, bc): (ui.Color, ui.Color, ui.Color, ui.Color, f32, ui.Color) = match tone {
         .Primary => (
             p.accent.to_ui(),
-            ui.Color.over_srgb(p.accent.to_ui(), p.text_on_accent.to_ui(), 0.12),
-            ui.Color.over_srgb(p.accent.to_ui(), p.text_on_accent.to_ui(), 0.22),
+            ui.Color.over_srgb(p.accent.to_ui(), p.text_on_accent.to_ui(), 0.14),
+            ui.Color.over_srgb(p.accent.to_ui(), p.text_on_accent.to_ui(), 0.24),
             p.text_on_accent.to_ui(),
             0.0,
             p.transparent.to_ui(),
@@ -46,32 +119,126 @@ pub fn oc_button(
             p.destructive_line.to_ui(),
         ),
         .Standard => (
-            p.bg_control.to_ui(),
+            p.glass_card.to_ui(),
             p.hover_control.to_ui(),
             p.pressed.to_ui(),
             p.text_primary.to_ui(),
             WIDTH_BORDER,
-            p.border_control.to_ui(),
+            p.glass_rim_ink.to_ui(),
         ),
     }
-    let st = v.style(ui.Style {
+    let ink = if enabled { fg } else { p.text_disabled.to_ui() }
+    let btn_st = v.style(ui.Style {
         bg: .Some(if enabled { bg } else { p.transparent.to_ui() }),
         hover_bg: .Some(if enabled { hbg } else { p.transparent.to_ui() }),
         pressed_bg: .Some(if enabled { pbg } else { p.transparent.to_ui() }),
         border: .Some(if enabled { bc } else { p.line_section.to_ui() }),
         border_w: bw,
-        radius: RADIUS_CONTROL,
-        color: .Some(if enabled { fg } else { p.text_disabled.to_ui() }),
-        font: font_label(),
-        pad: ui.Insets.xy(SPACE_10, SPACE_4),
+        corners: .Capsule,
+        pad: ui.Insets.xy(SPACE_12, SPACE_4),
     })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
+    let lbl_st = text_style(mut v, ink, font_label())
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: btn_st }) { mut v =>
         if enabled { v.on_click(move msg) }
-        v.text("lbl", label, st)
+        v.text("lbl", label, lbl_st)
     }
 }
 
-/// Compact square icon/glyph button used in toolbar and section headers.
+/// Compact capsule button pairing a native SF Symbol with a text label.
+pub fn oc_symbol_label_button(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    symbol: str,
+    label: str,
+    tone: ButtonTone,
+    enabled: bool,
+    move msg: Msg,
+) {
+    let (bg, hbg, pbg, fg, bw, bc): (ui.Color, ui.Color, ui.Color, ui.Color, f32, ui.Color) = match tone {
+        .Primary => (
+            p.accent.to_ui(),
+            ui.Color.over_srgb(p.accent.to_ui(), p.text_on_accent.to_ui(), 0.14),
+            ui.Color.over_srgb(p.accent.to_ui(), p.text_on_accent.to_ui(), 0.24),
+            p.text_on_accent.to_ui(),
+            0.0,
+            p.transparent.to_ui(),
+        ),
+        .Ghost => (
+            p.transparent.to_ui(),
+            p.hover_icon.to_ui(),
+            p.pressed.to_ui(),
+            p.text_secondary.to_ui(),
+            0.0,
+            p.transparent.to_ui(),
+        ),
+        .Destructive => (
+            p.destructive_tint.to_ui(),
+            p.destructive_tint.to_ui(),
+            p.destructive_tint.to_ui(),
+            p.destructive_text.to_ui(),
+            WIDTH_BORDER,
+            p.destructive_line.to_ui(),
+        ),
+        .Standard => (
+            p.glass_card.to_ui(),
+            p.hover_control.to_ui(),
+            p.pressed.to_ui(),
+            p.text_primary.to_ui(),
+            WIDTH_BORDER,
+            p.glass_rim_ink.to_ui(),
+        ),
+    }
+    let ink = if enabled { fg } else { p.text_disabled.to_ui() }
+    let btn_st = v.style(ui.Style {
+        bg: .Some(if enabled { bg } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if enabled { hbg } else { p.transparent.to_ui() }),
+        pressed_bg: .Some(if enabled { pbg } else { p.transparent.to_ui() }),
+        border: .Some(if enabled { bc } else { p.line_section.to_ui() }),
+        border_w: bw,
+        corners: .Capsule,
+        pad: ui.Insets.xy(SPACE_10, SPACE_4),
+    })
+    let lbl_st = text_style(mut v, ink, font_label())
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, justify: .Center, style: btn_st }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        oc_symbol(mut v, "ic", symbol, SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, ink)
+        v.text("lbl", label, lbl_st)
+    }
+}
+
+/// Compact circular SF Symbol button used in floating toolbar capsules and section headers.
+pub fn oc_symbol_button(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    symbol: str,
+    state: u8,
+    move msg: Msg,
+) {
+    // state bit flags: 1 = active, 2 = enabled (pass 2 for normal, 3 for active, 0 for disabled)
+    let active = (state & 1u8) != 0u8
+    let enabled = (state & 2u8) != 0u8
+    let ink = if !enabled {
+        p.text_disabled.to_ui()
+    } else if active {
+        p.text_on_segment.to_ui()
+    } else {
+        p.text_secondary.to_ui()
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if enabled { p.hover_icon.to_ui() } else { p.transparent.to_ui() }),
+        pressed_bg: .Some(if enabled { p.pressed.to_ui() } else { p.transparent.to_ui() }),
+        corners: .Capsule,
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: WIDTH_ICON_BUTTON }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        oc_symbol(mut v, "sym", symbol, SYMBOL_BOX_MD, SYMBOL_SIZE_SM, if active { 2u8 } else { 1u8 }, ink)
+    }
+}
+
+/// Compact text glyph button (used for typographic toggles like B / I / U).
 pub fn oc_icon_button(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -81,55 +248,82 @@ pub fn oc_icon_button(
     enabled: bool,
     move msg: Msg,
 ) {
+    let ink = if !enabled {
+        p.text_disabled.to_ui()
+    } else if active {
+        p.text_on_segment.to_ui()
+    } else {
+        p.text_secondary.to_ui()
+    }
     let st = v.style(ui.Style {
         bg: .Some(if active { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
         hover_bg: .Some(if enabled { p.hover_icon.to_ui() } else { p.transparent.to_ui() }),
         pressed_bg: .Some(if enabled { p.pressed.to_ui() } else { p.transparent.to_ui() }),
-        radius: RADIUS_CONTROL,
-        color: .Some(if !enabled { p.text_disabled.to_ui() } else if active { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() }),
-        font: font_control(),
-        pad: ui.Insets.zero(),
+        corners: .Capsule,
     })
-    v.row(key, ui.Box { w: .Fixed { pt: WIDTH_ICON_BUTTON }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
+    let txt_st = text_style(mut v, ink, font_control())
+    v.row(key, ui.Box { w: .Fixed { pt: WIDTH_SQUARE_BUTTON }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
         if enabled { v.on_click(move msg) }
-        v.text("g", glyph, st)
+        v.text("g", glyph, txt_st)
     }
 }
 
-/// Status pill (for connection state, profile cause, or first-page marker).
+/// Status capsule pill (connection state or simulated offline indicator).
 pub fn oc_pill(mut v: ui.View<Msg>, p: Palette, key: str, text: str, connected: bool) {
     let dot_st = v.style(ui.Style {
         bg: .Some(if connected { p.success.to_ui() } else { p.text_tertiary.to_ui() }),
-        radius: RADIUS_PILL,
+        corners: .Circle,
     })
     let pill_st = v.style(ui.Style {
         bg: .Some(if connected { p.success_tint.to_ui() } else { p.neutral_tint.to_ui() }),
-        radius: RADIUS_PILL,
-        pad: ui.Insets.xy(SPACE_8, SPACE_2),
-        color: .Some(if connected { p.success_text.to_ui() } else { p.text_secondary.to_ui() }),
-        font: font_help(),
+        corners: .Capsule,
+        pad: ui.Insets.xy(SPACE_10, SPACE_2),
     })
+    let lbl_st = text_style(
+        mut v,
+        if connected { p.success_text.to_ui() } else { p.text_secondary.to_ui() },
+        font_help(),
+    )
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_PILL }, gap: SPACE_6, align: .Center, style: pill_st }) { mut v =>
         v.rect("dot", ui.Box { w: .Fixed { pt: WIDTH_DOT }, h: .Fixed { pt: WIDTH_DOT }, style: dot_st })
-        v.text("t", text, pill_st)
+        v.text("t", text, lbl_st)
     }
 }
 
-/// Small tag badge (for "FIRST", "DEFAULT", counts).
+/// Amber simulated/offline status pill shown when `OPENCRAFT_NO_DEVICE=1` is active.
+pub fn oc_simulated_pill(mut v: ui.View<Msg>, p: Palette, key: str, text: str) {
+    let dot_st = v.style(ui.Style {
+        bg: .Some(p.warning.to_ui()),
+        corners: .Circle,
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(p.neutral_tint.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
+        border_w: WIDTH_BORDER,
+        corners: .Capsule,
+        pad: ui.Insets.xy(SPACE_10, SPACE_2),
+    })
+    let lbl_st = text_style(mut v, p.warning.to_ui(), font_help())
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_PILL }, gap: SPACE_6, align: .Center, style: pill_st }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed { pt: WIDTH_DOT }, h: .Fixed { pt: WIDTH_DOT }, style: dot_st })
+        v.text("t", text, lbl_st)
+    }
+}
+
+/// Small crisp tag badge ("First", "Default", keyboard shortcut keycap).
 pub fn oc_badge(mut v: ui.View<Msg>, p: Palette, key: str, text: str) {
     let st = v.style(ui.Style {
-        bg: .Some(p.bg_context_chip.to_ui()),
-        radius: RADIUS_BADGE,
+        bg: .Some(p.neutral_tint.to_ui()),
+        corners: .Capsule,
         pad: ui.Insets.xy(SPACE_6, SPACE_1),
-        color: .Some(p.text_secondary.to_ui()),
-        font: font_badge(),
     })
-    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
-        v.text("t", text, st)
+    let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_badge())
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.text("t", text, lbl_st)
     }
 }
 
-/// Section header with optional trailing "+" button.
+/// Subtle uppercase section header with optional trailing SF Symbol "+" action.
 pub fn oc_section_header(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -137,14 +331,11 @@ pub fn oc_section_header(
     title: str,
     move add_msg: Option<Msg>,
 ) {
-    let lbl_st = v.style(ui.Style {
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_section(),
-    })
-    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(SPACE_8, SPACE_4) }) { mut v =>
+    let lbl_st = text_style(mut v, p.text_tertiary.to_ui(), font_section())
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(SPACE_6, SPACE_2) }) { mut v =>
         v.text("title", title, lbl_st)
         match move add_msg {
-            .Some(m) => oc_icon_button(mut v, p, "add", "+", false, true, move m),
+            .Some(m) => oc_symbol_button(mut v, p, "add", "plus", 2u8, move m),
             .None => {},
         }
     }
@@ -156,33 +347,59 @@ pub fn oc_divider_h(mut v: ui.View<Msg>, p: Palette, key: str) {
     v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: WIDTH_BORDER }, style: st })
 }
 
+/// Short vertical separator inside floating pill clusters.
+pub fn oc_pill_sep(mut v: ui.View<Msg>, p: Palette, key: str) {
+    let st = v.style(ui.Style { bg: .Some(p.line_section.to_ui()) })
+    v.rect(key, ui.Box { w: .Fixed { pt: WIDTH_BORDER }, h: .Fixed { pt: SPACE_16 }, style: st })
+}
+
 /// Thin vertical pane divider.
 pub fn oc_divider_v(mut v: ui.View<Msg>, p: Palette, key: str) {
     let st = v.style(ui.Style { bg: .Some(p.line_pane.to_ui()) })
     v.rect(key, ui.Box { w: .Fixed { pt: WIDTH_BORDER }, h: .Fill, style: st })
 }
 
-/// Toggle switch row using OpenCraft's palette.
+/// Cohesive macOS-style pill toggle switch using design tokens (accent fill, white knob).
 pub fn oc_switch_row(
     mut v: ui.View<Msg>,
     p: Palette,
-    mode: ThemeMode,
+    _mode: ThemeMode,
     key: str,
     label: str,
     checked: bool,
     move msg: Msg,
 ) {
-    let lbl_st = v.style(ui.Style {
-        color: .Some(p.text_primary.to_ui()),
-        font: font_label(),
+    let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let track_st = v.style(ui.Style {
+        bg: .Some(if checked { p.accent.to_ui() } else { p.neutral_tint.to_ui() }),
+        border: .Some(if checked { p.transparent.to_ui() } else { p.glass_rim_ink.to_ui() }),
+        border_w: if checked { 0.0 } else { WIDTH_BORDER },
+        corners: .Capsule,
+        pad: ui.Insets.all(SPACE_2),
+    })
+    let knob_st = v.style(ui.Style {
+        bg: .Some(p.switch_knob_colour.to_ui()),
+        corners: .Circle,
+        shadow_blur: SPACE_4,
+        shadow_dy: SPACE_1,
+        shadow_alpha: 0.28,
     })
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.on_click(move msg)
         v.text("lbl", label, lbl_st)
-        ui.kit.switch(mut v, "sw", label, checked, move msg, ui_theme_of(mode))
+        v.row("sw", ui.Box {
+            w: .Fixed { pt: SPACE_32 + SPACE_6 },
+            h: .Fixed { pt: SPACE_22 },
+            align: .Center,
+            justify: if checked { .End } else { .Start },
+            style: track_st,
+        }) { mut v =>
+            v.rect("knob", ui.Box { w: .Fixed { pt: SPACE_18 }, h: .Fixed { pt: SPACE_18 }, style: knob_st })
+        }
     }
 }
 
-/// Styled single-line text input field.
+/// Styled single-line squircle text input field.
 pub fn oc_field(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -193,17 +410,18 @@ pub fn oc_field(
 ) {
     let st = v.style(ui.Style {
         bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.border_field.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
         border_w: WIDTH_BORDER,
-        radius: RADIUS_CONTROL,
+        radius: RADIUS_CARD,
+        corners: .Squircle,
         color: .Some(p.text_primary.to_ui()),
         font: font_body(),
-        pad: ui.Insets.xy(SPACE_8, SPACE_4),
+        pad: ui.Insets.xy(SPACE_10, SPACE_4),
     })
     v.field(key, label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, style: st }, send)
 }
 
-/// Segmented tab button pair item.
+/// Capsule segmented control item with clean text-only inner label.
 pub fn oc_segment_btn(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -215,34 +433,58 @@ pub fn oc_segment_btn(
     let st = v.style(ui.Style {
         bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
         hover_bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.hover_row.to_ui() }),
-        radius: RADIUS_SEGMENT,
-        color: .Some(if selected { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() }),
-        font: font_label(),
+        corners: .Capsule,
         pad: ui.Insets.xy(SPACE_10, SPACE_2),
     })
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_SEGMENT_INSPECTOR }, align: .Center, justify: .Center, style: st }) { mut v =>
+    let lbl_st = text_style(
+        mut v,
+        if selected { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() },
+        font_label(),
+    )
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_SEGMENT }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
-        v.text("lbl", label, st)
+        v.text("lbl", label, lbl_st)
     }
 }
 
-/// Card container style helper.
-pub fn oc_card_style(mut v: ui.View<Msg>, p: Palette, selected: bool) -> ui.StyleId {
-    v.style(ui.Style {
-        bg: .Some(if selected { p.accent_tint.to_ui() } else { p.bg_card.to_ui() }),
-        border: .Some(if selected { p.accent_line.to_ui() } else { p.border_field.to_ui() }),
-        border_w: WIDTH_BORDER,
-        radius: RADIUS_CARD,
-        pad: ui.Insets.all(SPACE_10),
-    })
+/// Wrapped swatch colour grid (`cols` items per row) so palettes never overflow narrow cards/modals.
+pub fn oc_swatch_matrix(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    swatches: [u32],
+    cols: u64,
+    tile_pt: f32,
+    on_pick: |u32| -> Msg,
+) {
+    let rows = (swatches.len() + cols - 1u64) / cols
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
+        for r in 0u64..rows {
+            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                let start = r * cols
+                let end = std.num.min(start + cols, swatches.len())
+                for i in start..end {
+                    let hex = swatches[i]
+                    let sst = v.style(ui.Style {
+                        bg: .Some(sample_color(hex)),
+                        border: .Some(p.glass_rim_ink.to_ui()),
+                        hover_border: .Some(p.accent_line.to_ui()),
+                        border_w: WIDTH_BORDER,
+                        radius: RADIUS_CARD,
+                        corners: .Squircle,
+                    })
+                    v.row("sw_${i}", ui.Box { w: .Fill, h: .Fixed { pt: tile_pt }, style: sst }) { mut v =>
+                        v.on_click(on_pick(hex))
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Quiet empty-state message.
 pub fn oc_empty_state(mut v: ui.View<Msg>, p: Palette, key: str, message: str) {
-    let st = v.style(ui.Style {
-        color: .Some(p.text_tertiary.to_ui()),
-        font: font_help(),
-    })
+    let st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
     v.col(key, ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.all(SPACE_16) }) { mut v =>
         v.text("msg", message, st)
     }

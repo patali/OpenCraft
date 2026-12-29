@@ -44,12 +44,50 @@ pub fn start_of(args: [str]) -> StartKind {
     }
 }
 
-/// True when CLI arguments contain `--login`.
-pub fn login_start(args: [str]) -> bool {
+/// True when the `OPENCRAFT_NO_DEVICE` env var disables hardware access.
+pub fn is_no_device_env(val: Option<str>) -> bool {
+    match val {
+        .Some(v) => {
+            let trimmed = v.trim().lower()
+            !trimmed.is_empty() && trimmed != "0" && trimmed != "false" && trimmed != "no" && trimmed != "off"
+        },
+        .None => false,
+    }
+}
+
+/// True when CLI arguments contain a specific flag.
+pub fn has_flag(args: [str], flag: str) -> bool {
     for a in args {
-        if a == "--login" { return true }
+        if a == flag { return true }
     }
     false
+}
+
+/// True when CLI arguments contain `--login`.
+pub fn login_start(args: [str]) -> bool {
+    has_flag(args, "--login")
+}
+
+/// Capability-layer `HidTransport` that never discovers, opens, or touches real hardware.
+pub layer HidTransport.Disabled: oc.core.HidTransport {
+    fn list_devices() -> Vec<oc.core.Found> fails { oc.core.DeviceError } {
+        []
+    }
+    fn open(_found: oc.core.Found) -> oc.core.HidHandle fails { oc.core.DeviceError } {
+        fail .Disconnected
+    }
+    fn write(_handle: oc.core.HidHandle, _report: [u8]) -> () fails { oc.core.DeviceError } {
+        fail .Disconnected
+    }
+    fn read_timeout(_handle: oc.core.HidHandle, _max_len: u64, _timeout_ms: u64) -> Option<Vec<u8>> fails { oc.core.DeviceError } {
+        fail .Disconnected
+    }
+    fn get_feature_report(_handle: oc.core.HidHandle, _report_id: u8, _max_len: u64) -> Vec<u8> fails { oc.core.DeviceError } {
+        fail .Disconnected
+    }
+    fn close(move handle: oc.core.HidHandle) -> () {
+        handle.release()
+    }
 }
 
 /// True when the application should open a window on launch.
@@ -322,6 +360,7 @@ priv fn run_gui_app(
     home: str,
     assets_dir: str,
     login: bool,
+    no_device: bool,
 ) -> u8 needs {
     std.sys.Fs,
     std.sys.Env,
@@ -356,7 +395,6 @@ priv fn run_gui_app(
 
     let (shell_cfg, cfg_prob) = load_shell_settings(config_dir)
     let show_win = opens_window(login, shell_cfg)
-    let no_device = std.sys.Env.var("OPENCRAFT_NO_DEVICE") is .Some(_)
     let sock_path = "${config_dir}/${oc.control.SOCKET_FILE_NAME}"
 
     let icons = load_icon_set(assets_dir)
@@ -400,6 +438,7 @@ priv fn run_gui_app(
     state.shell = move shell_cfg
     state.system_is_dark = sys_dark
     state.theme_mode = state.shell.appearance.resolve(sys_dark)
+    state.no_device_mode = no_device
     state.control_socket_path = sock_path.clone()
     state.icon_names = move icon_names
     state.starters = move starters
@@ -441,6 +480,7 @@ priv fn run_gui_app(
     defer sh.close()
     defer close_listener(move listener, sock_path)
     let _min = sh.set_min_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+    let _gl = sh.set_glass(glass_knobs_for(state.theme_mode))
     let _f1 = sh.font(1u8, "", 5u8)
     let _f2 = sh.font(2u8, "", 6u8)
     if !show_win {
@@ -613,6 +653,7 @@ priv fn run_gui_app(
         if state.theme_mode != last_mode {
             last_mode = state.theme_mode
             let _th = sh.set_theme(ui_theme_of(last_mode))
+            let _gl = sh.set_glass(glass_knobs_for(last_mode))
             dirty = true
         }
         if state.expire_highlights(now_ns) {
@@ -659,6 +700,166 @@ pub fn main() -> u8 {
     }
 }
 
+/// Parse optional value after a CLI flag (`--flag value`).
+priv fn flag_value(args: [str], flag: str) -> Option<str> {
+    for i in 0u64..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+/// Render one Retina 2x offscreen Metal frame to a PNG file using `HidTransport.Disabled`.
+priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    oc.core.HidTransport,
+    oc.core.SleepClock,
+    oc.engine.TextRenderer,
+    ui.WindowHost,
+} {
+    let theme_arg = flag_value(args, "--theme") ?? "dark"
+    let mode: ThemeMode = if theme_arg.lower() == "light" { .Light } else { .Dark }
+    let modal_arg = flag_value(args, "--modal") ?? "none"
+
+    let icons = load_icon_set(assets_dir)
+    let icon_names: Vec<str> = []
+    for ic in icons.icons { icon_names.push(ic.name.clone()) }
+    let starters = load_starters(assets_dir)
+
+    // Use an isolated temporary profiles directory so user profiles are never touched.
+    let tmp_profiles = "/tmp/oc-blood-headless-profiles"
+    let _mk: Option<()> = try { std.sys.Fs.make_dir_all(tmp_profiles)? }
+    let pdir = oc.engine.ProfilesDir.new(tmp_profiles)
+    let had_profiles = pdir.has_profiles()
+
+    let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
+    defer std.sync.Channel.release(move req_ch)
+    let port = oc.engine.HandlerPort.new(oc.actions.ActionDispatcher.kinds(), req_ch.sink())
+
+    let link = oc.core.Link.new()
+    let _stopped = try { link.stop()? }
+    let default_model = oc.core.descriptors()[0u64]
+    let eng = oc.engine.Engine.new(move link, move pdir, default_model, icons.clone(), [move port])
+    let mirror = oc.control.Mirror.new()
+
+    let state = ViewState.new()
+    state.theme_mode = mode
+    state.system_is_dark = mode == .Dark
+    state.no_device_mode = true
+    state.icon_names = move icon_names
+    state.starters = move starters
+    state.first_start_selected = 1u64
+    state.installed_apps = [
+        InstalledApp { name: "Finder", bundle_id: "com.apple.finder", path: "/System/Library/CoreServices/Finder.app" },
+        InstalledApp { name: "Safari", bundle_id: "com.apple.Safari", path: "/Applications/Safari.app" },
+        InstalledApp { name: "Xcode", bundle_id: "com.apple.dt.Xcode", path: "/Applications/Xcode.app" },
+        InstalledApp { name: "Music", bundle_id: "com.apple.Music", path: "/System/Applications/Music.app" },
+    ]
+    state.shell.recent_icons = ["globe", "play", "volume-2", "mic", "camera", "terminal", "mail"]
+
+    let now0 = oc.core.SleepClock.now_ns()
+    let _e0 = drain_engine_events(mut eng, mut mirror, mut state, now0)
+
+    // Load Everyday Mac starter profile once so real key artwork renders via CoreText + Lucide.
+    if !had_profiles {
+        for st in state.starters {
+            if st.id == "everyday-mac" {
+                let parsed = try { oc.engine.profile_from_text(st.toml_text)? }
+                if parsed is .Ok(prof) {
+                    let _k = eng.command(.AddStarterProfile { profile: move prof })
+                    let _e1 = drain_engine_events(mut eng, mut mirror, mut state, now0)
+                }
+                break
+            }
+        }
+    } else if state.profiles.len() >= 2u64 {
+        let _k = eng.command(.SelectProfile { profile: state.profiles[1u64].id.clone() })
+        let _e1 = drain_engine_events(mut eng, mut mirror, mut state, now0)
+    }
+
+    // Ensure rich sample action kinds, firmware, and input state exist for realistic rendering.
+    if state.kinds.is_empty() {
+        state.apply_event(
+            .Kinds([
+                oc.engine.KindDescription.empty("open_app", "Open application", "System"),
+                oc.engine.KindDescription.empty("hotkey", "Keyboard shortcut", "System"),
+                oc.engine.KindDescription.empty("open_url", "Open link", "System"),
+                oc.engine.KindDescription.empty("play_pause", "Play or pause", "Media"),
+                oc.engine.KindDescription.empty("volume_up", "Volume up", "Media"),
+                oc.engine.KindDescription.empty("volume_down", "Volume down", "Media"),
+                oc.engine.KindDescription.empty("mute", "Mute sound", "Media"),
+                oc.engine.KindDescription.empty("next_page", "Next page", "Navigation"),
+                oc.engine.KindDescription.empty("open_folder", "Open folder", "Navigation"),
+                oc.engine.KindDescription.empty("multi", "Multi-action", "Logic"),
+            ]),
+            now0,
+        )
+    }
+    state.firmware = .Some("2.4.1")
+    state.undo_label = .Some("Edit key 3")
+    state.last_input = .Some(LastInput {
+        control: oc.core.ControlId.new(.Key, 3u8),
+        gesture_name: "Press",
+        count: 2u32,
+        at_ns: now0,
+    })
+
+    // Add a couple of folders so the sidebar shows all grouped sections.
+    if state.folders.is_empty() {
+        state.folders.push(oc.engine.FolderEntry { id: 1u64, name: "Calls" })
+        state.folders.push(oc.engine.FolderEntry { id: 2u64, name: "Audio" })
+    }
+
+    if modal_arg == "palette" {
+        state.modal = .Palette
+    } else if modal_arg == "icons" {
+        state.modal = .IconPicker
+    } else if modal_arg == "settings" {
+        state.modal = .Settings
+    } else if modal_arg == "first-start" {
+        state.modal = .FirstStart
+    } else if modal_arg == "library" {
+        state.shell.panes.right_panel_tab = .Library
+    } else if modal_arg == "device" {
+        state.select_device()
+    } else if modal_arg == "page" {
+        state.select_page()
+    }
+
+    let sh = ui.Window.open(WINDOW_WIDTH, WINDOW_HEIGHT, "OpenCraft", ui_theme_of(mode), ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x, min_w_pt: 0.0, min_h_pt: 0.0 })
+    if !sh.is_open() {
+        err_line("OpenCraft headless render cannot initialize Metal surface.")
+        eng.finish()
+        return 2u8
+    }
+    defer sh.close()
+    let _gl = sh.set_glass(glass_knobs_for(mode))
+    let _f1 = sh.font(1u8, "", 5u8)
+    let _f2 = sh.font(2u8, "", 6u8)
+
+    let scene = ui.Scene.new<Msg>(WINDOW_WIDTH, WINDOW_HEIGHT)
+    upload_dirty_textures(mut state, mut sh)
+    let _it = upload_visible_icon_thumbs(mut state, icons, mut sh)
+
+    let k1 = scene.step_host_with(state, mut sh, draw)
+    let _p1 = sh.present_offscreen(mut scene, k1, scene.wants_frame())
+    scene.invalidate()
+    let k2 = scene.step_host_with(state, mut sh, draw)
+    let _p2 = sh.present_offscreen(mut scene, k2, scene.wants_frame())
+
+    let ok = sh.screenshot(out_path)
+    eng.finish()
+    if !ok {
+        err_line("OpenCraft headless render failed to write ${out_path}")
+        return 1u8
+    }
+    out_line("wrote ${out_path}")
+    0u8
+}
+
 priv fn run_cli_or_app() -> u8 needs {
     std.sys.Fs,
     std.sys.Env,
@@ -680,6 +881,13 @@ priv fn run_cli_or_app() -> u8 needs {
     let config_dir = shell_config_dir(profiles_dir)
     let sock_path = "${config_dir}/${oc.control.SOCKET_FILE_NAME}"
     let assets_dir = find_assets_dir()
+
+    // Dispatch `--headless-render` BEFORE taking any lock or touching hardware.
+    if flag_value(args, "--headless-render") is .Some(out_path) {
+        return provide { HidTransport.Disabled } {
+            run_headless_render(args, out_path, assets_dir)
+        }
+    }
 
     // Dispatch `ctl` and `mcp` BEFORE taking any lock, opening any device, or creating a window.
     if args.len() >= 1u64 && args[0u64] == "ctl" {
@@ -713,7 +921,14 @@ priv fn run_cli_or_app() -> u8 needs {
         },
         .Application => {
             let login = login_start(args)
-            run_gui_app(profiles_dir, config_dir, home, assets_dir, login)
+            let no_device = is_no_device_env(std.sys.Env.var("OPENCRAFT_NO_DEVICE")) || has_flag(args, "--no-device")
+            if no_device {
+                provide { HidTransport.Disabled } {
+                    run_gui_app(profiles_dir, config_dir, home, assets_dir, login, true)
+                }
+            } else {
+                run_gui_app(profiles_dir, config_dir, home, assets_dir, login, false)
+            }
         },
     }
 }
