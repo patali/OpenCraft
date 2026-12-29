@@ -1,0 +1,164 @@
+namespace oc.actions
+
+pub const GROUP_SYSTEM: str = "System"
+pub const GROUP_MEDIA: str = "Media"
+pub const GROUP_NAVIGATION: str = "Navigation"
+pub const GROUP_LOGIC: str = "Logic"
+pub const GROUP_DEVICE: str = "Device"
+
+pub const NO_PERMISSION_TEXT: str =
+    "OpenCraft needs Accessibility permission to send keys or mouse events. Allow it in System Settings, under Privacy & Security, then Accessibility."
+
+pub fn setting_problem(kind: str, field_key: str) -> str {
+    "Action ${kind}: check the value of field \"${field_key}\"."
+}
+
+pub fn make_field(move key: str, move label: str, move input: oc.engine.InputType) -> oc.engine.Field {
+    oc.engine.Field {
+        key: move key,
+        label: move label,
+        input: move input,
+        default: .None,
+    }
+}
+
+pub fn make_field_default(
+    move key: str,
+    move label: str,
+    move input: oc.engine.InputType,
+    move default_val: oc.engine.Value,
+) -> oc.engine.Field {
+    oc.engine.Field {
+        key: move key,
+        label: move label,
+        input: move input,
+        default: .Some(move default_val),
+    }
+}
+
+pub fn make_choice(pairs: [(str, str)]) -> oc.engine.InputType {
+    let options: Vec<oc.engine.ChoiceOption> = []
+    for p in pairs {
+        options.push(oc.engine.ChoiceOption { value: p.0.clone(), label: p.1.clone() })
+    }
+    .Choice { options: move options }
+}
+
+pub fn setting_get(settings: [(str, oc.engine.Value)], key: str) -> Option<view oc.engine.Value> from { settings } {
+    for i in 0u64..settings.len() {
+        if settings[i].0 == key {
+            return .Some(settings[i].1)
+        }
+    }
+    .None
+}
+
+pub fn read_nonblank(kind: str, settings: [(str, oc.engine.Value)], key: str) -> Result<str, str> {
+    match setting_get(settings, key) {
+        .Some(.Text(s)) if !s.trim().is_empty() => .Ok(s.clone()),
+        _ => .Err(setting_problem(kind, key)),
+    }
+}
+
+pub fn read_optional_text(kind: str, settings: [(str, oc.engine.Value)], key: str) -> Result<Option<str>, str> {
+    match setting_get(settings, key) {
+        .None => .Ok(.None),
+        .Some(.Text(s)) => {
+            let trimmed = s.trim()
+            if trimmed.is_empty() { .Ok(.None) } else { .Ok(.Some(move trimmed)) }
+        },
+        _ => .Err(setting_problem(kind, key)),
+    }
+}
+
+pub fn read_toggle(kind: str, settings: [(str, oc.engine.Value)], key: str) -> Result<bool, str> {
+    match setting_get(settings, key) {
+        .None => .Ok(false),
+        .Some(.Boolean(b)) => .Ok(b),
+        _ => .Err(setting_problem(kind, key)),
+    }
+}
+
+pub fn read_int_range(
+    kind: str,
+    settings: [(str, oc.engine.Value)],
+    key: str,
+    default_val: i64,
+    min_val: i64,
+    max_val: i64,
+) -> Result<i64, str> {
+    match setting_get(settings, key) {
+        .None => .Ok(default_val),
+        .Some(.Integer(n)) if n >= min_val && n <= max_val => .Ok(n),
+        _ => .Err(setting_problem(kind, key)),
+    }
+}
+
+pub fn read_str_list(kind: str, settings: [(str, oc.engine.Value)], key: str) -> Result<Vec<str>, str> {
+    match setting_get(settings, key) {
+        .None => .Ok([]),
+        .Some(.List(items)) => {
+            let out: Vec<str> = []
+            for item in items {
+                match item {
+                    .Text(s) => out.push(s.clone()),
+                    _ => return .Err(setting_problem(kind, key)),
+                }
+            }
+            .Ok(move out)
+        },
+        _ => .Err(setting_problem(kind, key)),
+    }
+}
+
+pub fn expand_home_setting(path: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(home) => oc.engine.expand_home_path(path, home),
+        .None => path.clone(),
+    }
+}
+
+/// Complete ordered list of all 27 built-in action kind descriptions.
+pub fn all_kind_descriptions() -> Vec<oc.engine.KindDescription> {
+    [
+        // Open group (4)
+        desc_open_application(),
+        desc_quit_application(),
+        desc_open_url(),
+        desc_shell_command(),
+        // Key group (6)
+        desc_hotkey(),
+        desc_hold_hotkey(),
+        desc_type_text(),
+        desc_media_key(),
+        desc_mouse(),
+        desc_mac_function(),
+        // Audio / Sound group (5)
+        desc_volume(),
+        desc_microphone_mute(),
+        desc_sound_output(),
+        desc_play_sound(),
+        desc_stop_sound(),
+        // Flow / Navigation / Logic / Device group (10)
+        desc_page(),
+        desc_profile(),
+        desc_open_folder(),
+        desc_close_folder(),
+        desc_toggle(),
+        desc_sequence(),
+        desc_cycle(),
+        desc_knob_functions(),
+        desc_screen_off(),
+        desc_device_brightness(),
+        // Time group (2)
+        desc_timer(),
+        desc_clock(),
+    ]
+}
+
+pub fn is_known_kind(kind: str) -> bool {
+    for d in all_kind_descriptions() {
+        if d.kind == kind { return true }
+    }
+    false
+}

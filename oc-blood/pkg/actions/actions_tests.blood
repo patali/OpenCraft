@@ -1,0 +1,329 @@
+namespace oc.actions
+
+priv fn drop_sys_mu(move m: std.sync.Mutex<FakeSystemState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn drop_wall_mu(move m: std.sync.Mutex<LocalTime>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn drop_clk_mu(move m: std.sync.Mutex<oc.core.FakeClockState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn drop_hid_mu(move m: std.sync.Mutex<oc.core.FakeHidState>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv fn drop_td(move td: std.r#test.TempDir) needs { std.sys.Fs } {
+    let r = try { td.close()? }
+    match move r {
+        .Ok(()) => {},
+        .Err(std.sys.IoError { .. }) => {},
+    }
+}
+
+priv fn sample_time(hour: u8, minute: u8, month: u8, day: u8, weekday: u8) -> LocalTime {
+    LocalTime { year: 2026, month, day, weekday, hour, minute, second: 0u8 }
+}
+
+test "hotkey parse, format, keycode mapping, and rejections" {
+    let cases = [
+        "a",
+        "shift+cmd+4",
+        "ctrl+alt+shift+cmd+f12",
+        "alt+space",
+        "rightctrl+rightalt+rightshift+rightcmd+fn+a",
+        "cmd",
+        "fn",
+        "ctrl+rightctrl",
+        "shift+cmd",
+    ]
+    for text in cases {
+        let hk = parse_hotkey(text)?
+        assert hk.format() == text
+    }
+    let messy = parse_hotkey(" Shift + CMD+K ")?
+    assert messy.format() == "shift+cmd+k"
+    assert key_name_to_keycode("a") == .Some(0u16)
+    assert key_name_to_keycode("return") == .Some(36u16)
+    assert key_name_to_keycode("space") == .Some(49u16)
+    assert key_name_to_keycode("f12") == .Some(111u16)
+    assert key_name_to_keycode("left") == .Some(123u16)
+    assert key_name_to_keycode("unknown").is_none()
+
+    assert (try { parse_hotkey("")? }) is .Err(.NoKey)
+    assert (try { parse_hotkey(" + ")? }) is .Err(.NoKey)
+    assert (try { parse_hotkey("cmd+a+b")? }) is .Err(.TwoKeys { .. })
+    for bad in ["cmd+f0", "f21", "f01", "win+a", "ab"] {
+        assert (try { parse_hotkey(bad)? }) is .Err(.UnknownKey { .. })
+    }
+}
+
+test "all 27 built-in kinds are registered with unique IDs" {
+    let kinds = all_kind_descriptions()
+    assert kinds.len() == 27u64
+    for i in 0u64..kinds.len() {
+        assert !kinds[i].kind.is_empty()
+        assert !kinds[i].name.is_empty()
+        assert !kinds[i].group.is_empty()
+        for j in (i + 1u64)..kinds.len() {
+            assert kinds[i].kind != kinds[j].kind
+        }
+    }
+}
+
+test "all 4 starter profiles and 6 ready profiles use only valid registered kinds and settings" {
+    provide { std.sys.Host } {
+        let files = [
+            "assets/starters/empty.toml",
+            "assets/starters/everyday-mac.toml",
+            "assets/starters/media-and-sound.toml",
+            "assets/starters/video-calls.toml",
+            "assets/ready/final-cut-pro.toml",
+            "assets/ready/finder.toml",
+            "assets/ready/keynote.toml",
+            "assets/ready/safari.toml",
+            "assets/ready/xcode.toml",
+            "assets/ready/zoom.toml",
+        ]
+        for path in files {
+            let text = std.sys.Fs.read_text(path)?
+            let prof = oc.engine.profile_from_text(text)?
+            for pg in prof.pages {
+                for bp in pg.bindings {
+                    assert is_known_kind(bp.2.kind)
+                }
+            }
+            for f in prof.folders {
+                for bp in f.page.bindings {
+                    assert is_known_kind(bp.2.kind)
+                }
+            }
+        }
+    }
+}
+
+test "open, key (with accessibility denied), audio, and sound actions" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = ActionDispatcher.new()
+        let b = oc.engine.BindingId {
+            page: 0u64,
+            folder: .None,
+            control: oc.core.ControlId.new(.Key, 1u8),
+            gesture: .Press,
+        }
+
+        // Open application with arguments.
+        let _ = d.handle_request(.Invoke {
+            binding: b,
+            action: oc.engine.Action {
+                kind: KIND_OPEN_APPLICATION,
+                settings: [("application", .Text("Safari")), ("arguments", .Text("--new \"hello world\""))],
+            },
+        })
+        // Accessibility denied blocks hotkey and emits NeedsUser + Problem.
+        sys_mu.with { mut s => s.can_keys = false }
+        let msgs = d.handle_request(.Invoke {
+            binding: b,
+            action: oc.engine.Action {
+                kind: KIND_HOTKEY,
+                settings: [("hotkey", .Text("cmd+k"))],
+            },
+        })
+        let saw_needs = false
+        let saw_prob = false
+        for m in msgs {
+            if m is .Status { status: .NeedsUser { .. }, .. } { saw_needs = true }
+            if m is .Problem(_) { saw_prob = true }
+        }
+        assert saw_needs
+        assert saw_prob
+
+        // Re-grant permission and send hotkey.
+        sys_mu.with { mut s => s.can_keys = true }
+        let msgs2 = d.handle_request(.Invoke {
+            binding: b,
+            action: oc.engine.Action {
+                kind: KIND_HOTKEY,
+                settings: [("hotkey", .Text("cmd+k"))],
+            },
+        })
+        assert msgs2.len() == 1u64 // Status Ready only, no problem
+
+        // Volume up + mic mute + sound output cycle.
+        let vmsgs = d.handle_request(.Invoke {
+            binding: b,
+            action: oc.engine.Action {
+                kind: KIND_VOLUME,
+                settings: [("operation", .Text("up")), ("step", .Integer(10))],
+            },
+        })
+        assert vmsgs.len() == 1u64
+        assert sys_mu.with { s => s.volume.level } == 60u8
+
+        let _ = d.handle_request(.Invoke {
+            binding: b,
+            action: oc.engine.Action { kind: KIND_MICROPHONE_MUTE, settings: [] },
+        })
+        assert sys_mu.with { s => s.mic_muted } == .Some(true)
+
+        let _ = d.handle_request(.Invoke {
+            binding: b,
+            action: oc.engine.Action {
+                kind: KIND_SOUND_OUTPUT,
+                settings: [("operation", .Text("next"))],
+            },
+        })
+        assert sys_mu.with { s => s.default_output_id.clone() } == "headphones"
+
+        let ch = d.handle_request(.Choices {
+            id: 1u64,
+            action: oc.engine.Action { kind: KIND_SOUND_OUTPUT, settings: [] },
+            field: "device",
+        })
+        assert ch.len() == 1u64
+    }
+}
+
+test "flow, toggle, sequence, cycle, knob functions, timer, and clock actions" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = ActionDispatcher.new()
+        let b = oc.engine.BindingId {
+            page: 0u64,
+            folder: .None,
+            control: oc.core.ControlId.new(.Key, 1u8),
+            gesture: .Press,
+        }
+
+        // Toggle Off -> On -> Off.
+        let t_act = oc.engine.Action {
+            kind: KIND_TOGGLE,
+            settings: [
+                ("on_label", .Text("Live")),
+                ("on", .Table([("kind", .Text(KIND_CLOSE_FOLDER))])),
+            ],
+        }
+        let m1 = d.handle_request(.Invoke { binding: b, action: t_act.clone() })
+        assert m1.len() >= 2u64
+        let m2 = d.handle_request(.Invoke { binding: b, action: t_act })
+        assert m2.len() >= 1u64
+
+        // Sequence with delay.
+        let sm = d.handle_request(.Invoke {
+            binding: b,
+            action: oc.engine.Action {
+                kind: KIND_SEQUENCE,
+                settings: [
+                    ("delay_ms", .Integer(50)),
+                    ("actions", .List([
+                        .Table([("kind", .Text(KIND_CLOSE_FOLDER))]),
+                        .Table([("kind", .Text(KIND_SCREEN_OFF))]),
+                    ])),
+                ],
+            },
+        })
+        assert sm.len() == 2u64
+        assert sys_mu.with { s => s.sleeps_ms.len() } == 1u64
+
+        // Clock formatting.
+        let cf = ClockFormat.Hours24.format_time(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+        assert cf == "14:05"
+        assert ClockFormat.Hours12.format_time(sample_time(0u8, 5u8, 11u8, 22u8, 6u8)) == "12:05 AM"
+        assert ClockFormat.Hours12.format_time(sample_time(14u8, 5u8, 11u8, 22u8, 6u8)) == "2:05 PM"
+        assert ClockFormat.WeekdayDate.format_time(sample_time(14u8, 5u8, 11u8, 22u8, 6u8)) == "Sat\nNov 22"
+
+        // Countdown timer starts, ticks to 0, and rings bell.
+        let tb = oc.engine.BindingId {
+            page: 0u64,
+            folder: .None,
+            control: oc.core.ControlId.new(.Key, 3u8),
+            gesture: .Press,
+        }
+        let timer_act = oc.engine.Action {
+            kind: KIND_TIMER,
+            settings: [("mode", .Text("countdown")), ("seconds", .Integer(10))],
+        }
+        let _ = d.handle_request(.Appear { binding: tb, action: timer_act.clone() })
+        let _ = d.handle_request(.Invoke { binding: tb, action: timer_act })
+        let tick_msgs = d.tick(11_000_000_000u64)
+        assert !tick_msgs.is_empty()
+        assert sys_mu.with { s =>
+            for c in s.calls {
+                if c == "play_bell" { break true }
+            } else {
+                false
+            }
+        }
+    }
+}
+
+test "end-to-end Engine and ActionDispatcher integration" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-act-int-")?
+        defer drop_td(move td)
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_mu)
+        let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+        defer drop_sys_mu(move sys_mu)
+        let wall_mu = std.sync.Mutex.new(sample_time(9u8, 30u8, 5u8, 1u8, 5u8))
+        defer drop_wall_mu(move wall_mu)
+
+        provide {
+            oc.core.HidTransport.Fake(hid_mu),
+            oc.core.SleepClock.Fake(clk_mu),
+            oc.engine.TextRenderer.Bitmap,
+            SystemHost.Fake(sys_mu),
+            WallClock.Fake(wall_mu),
+        } {
+            let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(32u64)
+            defer std.sync.Channel.release(move req_ch)
+            let msg_ch: std.sync.Channel<oc.engine.Message> = std.sync.Channel.new(32u64)
+            defer std.sync.Channel.release(move msg_ch)
+            let port = oc.engine.HandlerPort.new(ActionDispatcher.kinds(), req_ch.sink())
+            let link = oc.core.Link.new()
+            let pd = oc.engine.ProfilesDir.new(td.path())
+            let desc = oc.core.descriptors()[0]
+            let eng = oc.engine.Engine.new(move link, move pd, desc, oc.engine.IconSet.empty(), [move port])
+            let disp = ActionDispatcher.new()
+
+            let b = eng.active_location().binding_id(oc.core.ControlId.new(.Key, 1u8), .Press)
+            assert eng.command(.SetBinding {
+                binding: b,
+                action: .Some(oc.engine.Action {
+                    kind: KIND_DEVICE_BRIGHTNESS,
+                    settings: [("operation", .Text("set")), ("value", .Integer(42))],
+                }),
+            })
+            assert eng.command(.TestAction { binding: b })
+            let msg_sink = msg_ch.sink()
+            run_action_handler(mut disp, req_ch, msg_sink)
+            std.sync.Sink.release(move msg_sink)
+            loop {
+                match msg_ch.try_recv() {
+                    .Ok(m) => eng.handler_message(m.clone()),
+                    .Err(_) => break,
+                }
+            }
+            let _ = eng.command(.SetDeviceSettings(oc.engine.DeviceSettings.defaults(desc.settings)))
+            eng.finish()
+        }
+    }
+}

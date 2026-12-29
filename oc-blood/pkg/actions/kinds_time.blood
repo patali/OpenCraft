@@ -1,0 +1,224 @@
+namespace oc.actions
+
+pub const KIND_TIMER: str = "opencraft.timer"
+pub const KIND_CLOCK: str = "opencraft.clock"
+
+pub const TIMER_MAX_SECONDS: i64 = 86_400
+pub const TIMER_DEFAULT_SECONDS: i64 = 300
+
+@derive(Copy, Eq, Show)
+pub enum TimerMode {
+    Countdown,
+    Stopwatch,
+}
+
+@derive(Eq, Show)
+pub enum TimerBell {
+    System,
+    File { path: str, volume: u8 },
+    None,
+}
+
+@derive(Eq, Show)
+pub struct TimerConfig {
+    pub mode: TimerMode,
+    pub seconds: u64,
+    pub bell: TimerBell,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ClockFormat {
+    Hours24,
+    Hours12,
+    Date,
+    WeekdayDate,
+    TimeDate,
+}
+
+pub fn ClockFormat.from_key(key: str) -> Option<ClockFormat> {
+    match key {
+        "24h" => .Some(.Hours24),
+        "12h" => .Some(.Hours12),
+        "date" => .Some(.Date),
+        "weekday-date" => .Some(.WeekdayDate),
+        "time-date" => .Some(.TimeDate),
+        _ => .None,
+    }
+}
+
+priv fn month_name(month: u8) -> str {
+    match month {
+        1u8 => "Jan",
+        2u8 => "Feb",
+        3u8 => "Mar",
+        4u8 => "Apr",
+        5u8 => "May",
+        6u8 => "Jun",
+        7u8 => "Jul",
+        8u8 => "Aug",
+        9u8 => "Sep",
+        10u8 => "Oct",
+        11u8 => "Nov",
+        12u8 => "Dec",
+        _ => "Jan",
+    }
+}
+
+priv fn weekday_name(weekday: u8) -> str {
+    match weekday {
+        0u8 => "Sun",
+        1u8 => "Mon",
+        2u8 => "Tue",
+        3u8 => "Wed",
+        4u8 => "Thu",
+        5u8 => "Fri",
+        6u8 => "Sat",
+        _ => "Sun",
+    }
+}
+
+priv fn pad2(n: u64) -> str {
+    if n < 10u64 { "0${n}" } else { "${n}" }
+}
+
+pub fn ClockFormat.format_time(fmt: ClockFormat, t: LocalTime) -> str {
+    let date = "${month_name(t.month)} ${t.day}"
+    match fmt {
+        .Hours24 => "${pad2(t.hour.to_u64())}:${pad2(t.minute.to_u64())}",
+        .Hours12 => {
+            let h12 = t.hour % 12u8
+            let display_h = if h12 == 0u8 { 12u8 } else { h12 }
+            let half = if t.hour < 12u8 { "AM" } else { "PM" }
+            "${display_h}:${pad2(t.minute.to_u64())} ${half}"
+        },
+        .Date => move date,
+        .WeekdayDate => "${weekday_name(t.weekday)}\n${date}",
+        .TimeDate => "${pad2(t.hour.to_u64())}:${pad2(t.minute.to_u64())}\n${date}",
+    }
+}
+
+pub fn format_duration_seconds(total_secs: u64) -> str {
+    let h = total_secs / 3600u64
+    let m = (total_secs % 3600u64) / 60u64
+    let s = total_secs % 60u64
+    if h > 0u64 {
+        "${h}:${pad2(m)}:${pad2(s)}"
+    } else {
+        "${pad2(m)}:${pad2(s)}"
+    }
+}
+
+pub fn desc_timer() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_TIMER, "Timer", GROUP_LOGIC)
+    d.icon = .Some("timer")
+    d.handles_long_press = true
+    d.states = .Some(oc.engine.TwoStates { on_label: .None })
+    d.fields = [
+        make_field_default("mode", "Mode", make_choice([
+            ("countdown", "Countdown"),
+            ("stopwatch", "Stopwatch"),
+        ]), .Text("countdown")),
+        make_field_default("seconds", "Duration (s)", .Integer { min: 1, max: TIMER_MAX_SECONDS }, .Integer(TIMER_DEFAULT_SECONDS)),
+        make_field_default("bell", "Bell", make_choice([
+            ("system", "System bell"),
+            ("file", "Sound file"),
+            ("none", "None"),
+        ]), .Text("system")),
+        make_field("file", "Sound file", .Path { kind: .File }),
+        make_field_default("volume", "Volume (%)", .Integer { min: 0, max: 100 }, .Integer(100)),
+    ]
+    d.shown_when = [
+        oc.engine.ShownWhen.new("seconds", "mode", ["countdown"]),
+        oc.engine.ShownWhen.new("bell", "mode", ["countdown"]),
+        oc.engine.ShownWhen.new("file", "mode", ["countdown"]),
+        oc.engine.ShownWhen.new("file", "bell", ["file"]),
+        oc.engine.ShownWhen.new("volume", "mode", ["countdown"]),
+        oc.engine.ShownWhen.new("volume", "bell", ["file"]),
+    ]
+    d
+}
+
+pub fn desc_clock() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_CLOCK, "Clock and date", GROUP_LOGIC)
+    d.icon = .Some("clock")
+    d.fields = [
+        make_field_default("format", "Format", make_choice([
+            ("24h", "Time, 24-hour"),
+            ("12h", "Time, 12-hour"),
+            ("date", "Date"),
+            ("weekday-date", "Weekday and date"),
+            ("time-date", "Time and date"),
+        ]), .Text("24h")),
+    ]
+    d
+}
+
+pub fn read_timer_config(settings: [(str, oc.engine.Value)]) -> Result<TimerConfig, str> needs { std.sys.Env } {
+    let mode_str: str = match setting_get(settings, "mode") {
+        .None => "countdown",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_TIMER, "mode")),
+    }
+    let mode: TimerMode = match mode_str {
+        "countdown" => .Countdown,
+        "stopwatch" => .Stopwatch,
+        _ => return .Err(setting_problem(KIND_TIMER, "mode")),
+    }
+    let seconds = match read_int_range(KIND_TIMER, settings, "seconds", TIMER_DEFAULT_SECONDS, 1, TIMER_MAX_SECONDS) {
+        .Ok(n) => n.to_u64(),
+        .Err(e) => return .Err(move e),
+    }
+    let bell_str: str = match setting_get(settings, "bell") {
+        .None => "system",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_TIMER, "bell")),
+    }
+    let bell: TimerBell = match bell_str {
+        "system" => .System,
+        "none" => .None,
+        "file" => {
+            let raw_f = match read_nonblank(KIND_TIMER, settings, "file") {
+                .Ok(s) => s,
+                .Err(e) => return .Err(move e),
+            }
+            let vol = match read_int_range(KIND_TIMER, settings, "volume", 100, 0, 100) {
+                .Ok(v) => v.to_u8(),
+                .Err(e) => return .Err(move e),
+            }
+            .File { path: expand_home_setting(raw_f), volume: vol }
+        },
+        _ => return .Err(setting_problem(KIND_TIMER, "bell")),
+    }
+    .Ok(TimerConfig { mode, seconds, bell: move bell })
+}
+
+pub fn read_clock_format(settings: [(str, oc.engine.Value)]) -> Result<ClockFormat, str> {
+    match setting_get(settings, "format") {
+        .None => .Ok(.Hours24),
+        .Some(.Text(s)) => match ClockFormat.from_key(s) {
+            .Some(f) => .Ok(f),
+            .None => .Err(setting_problem(KIND_CLOCK, "format")),
+        },
+        _ => .Err(setting_problem(KIND_CLOCK, "format")),
+    }
+}
+
+pub fn ring_timer_bell(bell: TimerBell) -> Result<(), str> needs { SystemHost } {
+    match bell {
+        .System => {
+            let r = try { SystemHost.play_bell()? }
+            match move r {
+                .Ok(()) => .Ok(()),
+                .Err(e) => .Err("Cannot play the timer bell: ${e.describe()}."),
+            }
+        },
+        .File { path, volume } => {
+            let r = try { SystemHost.play_sound(path, volume, .None)? }
+            match move r {
+                .Ok(()) => .Ok(()),
+                .Err(e) => .Err("Cannot play the timer sound: ${e.describe()}."),
+            }
+        },
+        .None => .Ok(()),
+    }
+}

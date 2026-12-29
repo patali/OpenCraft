@@ -1,0 +1,194 @@
+namespace oc.actions
+
+pub const KIND_OPEN_APPLICATION: str = "opencraft.open-application"
+pub const KIND_QUIT_APPLICATION: str = "opencraft.quit-application"
+pub const KIND_OPEN_URL: str = "opencraft.open-url"
+pub const KIND_SHELL_COMMAND: str = "opencraft.shell-command"
+
+pub fn desc_open_application() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_OPEN_APPLICATION, "Open an application", GROUP_SYSTEM)
+    d.icon = .Some("app-window")
+    d.fields = [
+        make_field("application", "Application, file or folder", .Path { kind: .Application { bundle_id: "bundle_id" } }),
+        make_field("arguments", "Arguments", .Text),
+    ]
+    d
+}
+
+pub fn desc_quit_application() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_QUIT_APPLICATION, "Quit an application", GROUP_SYSTEM)
+    d.icon = .Some("circle-x")
+    d.fields = [
+        make_field("application", "Application", .Path { kind: .File }),
+        make_field("force", "Force quit", .Toggle),
+    ]
+    d
+}
+
+pub fn desc_open_url() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_OPEN_URL, "Open a URL", GROUP_SYSTEM)
+    d.icon = .Some("globe")
+    d.fields = [
+        make_field("url", "URL", .Text),
+        make_field("application", "Browser", .Path { kind: .File }),
+    ]
+    d
+}
+
+pub fn desc_shell_command() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_SHELL_COMMAND, "Run a shell command", GROUP_SYSTEM)
+    d.icon = .Some("terminal")
+    d.fields = [
+        make_field("command", "Command", .LongText),
+    ]
+    d
+}
+
+pub fn is_application_target(target: str) -> bool {
+    let t = target.trim().clone()
+    while t.ends_with("/") {
+        t = t[0u64..t.len() - 1u64].clone()
+    }
+    !t.contains("/") || t.ends_with(".app")
+}
+
+/// Split shell-style arguments honoring quotes and backslash escapes.
+pub fn split_arguments(text: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let cur = ""
+    let started = false
+    let quote: u8 = 0u8
+    let bs = std.bytes.of_str(text)
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let c = bs[i]
+        if quote != 0u8 && c == quote {
+            quote = 0u8
+        } else if quote == 0u8 && (c == 34u8 || c == 39u8) {
+            quote = c
+            started = true
+        } else if c == 92u8 && i + 1u64 < bs.len() {
+            let next = bs[i + 1u64]
+            if next == 34u8 || next == 39u8 || next == 92u8 || next == 32u8 {
+                cur.push(std.text.from_utf8_lossy([next]))
+                started = true
+                i += 1u64
+            } else {
+                cur.push("\\")
+            }
+        } else if quote == 0u8 && (c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8) {
+            if started || !cur.is_empty() {
+                out.push(move cur)
+                cur = ""
+                started = false
+            }
+        } else {
+            cur.push(std.text.from_utf8_lossy([c]))
+            started = true
+        }
+        i += 1u64
+    }
+    if quote != 0u8 { return .None }
+    if started || !cur.is_empty() {
+        out.push(move cur)
+    }
+    .Some(move out)
+}
+
+pub fn invoke_open_application(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost, std.sys.Env } {
+    let raw_target = match read_nonblank(KIND_OPEN_APPLICATION, settings, "application") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(move e),
+    }
+    let target = expand_home_setting(raw_target.trim())
+    let bundle_id = match read_optional_text(KIND_OPEN_APPLICATION, settings, "bundle_id") {
+        .Ok(b) => b,
+        .Err(e) => return .Err(move e),
+    }
+    let args_str = match read_optional_text(KIND_OPEN_APPLICATION, settings, "arguments") {
+        .Ok(a) => a,
+        .Err(e) => return .Err(move e),
+    }
+    let args: Vec<str> = match args_str {
+        .None => [],
+        .Some(a) => match split_arguments(a) {
+            .Some(v) => move v,
+            .None => return .Err(setting_problem(KIND_OPEN_APPLICATION, "arguments")),
+        },
+    }
+    if is_application_target(target) {
+        let chosen = match bundle_id {
+            .Some(bid) => {
+                let copies = SystemHost.application_copies(bid)
+                if copies.len() == 1u64 {
+                    copies[0].clone()
+                } else {
+                    target.clone()
+                }
+            },
+            .None => target.clone(),
+        }
+        let r = try { SystemHost.open_application(chosen, args)? }
+        match move r {
+            .Ok(()) => .Ok(()),
+            .Err(e) => .Err("Cannot open the application: ${e.describe()}."),
+        }
+    } else {
+        let r = try { SystemHost.open_file(target)? }
+        match move r {
+            .Ok(()) => .Ok(()),
+            .Err(e) => .Err("Cannot open the file: ${e.describe()}."),
+        }
+    }
+}
+
+pub fn invoke_quit_application(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost, std.sys.Env } {
+    let raw_app = match read_nonblank(KIND_QUIT_APPLICATION, settings, "application") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(move e),
+    }
+    let app = expand_home_setting(raw_app.trim())
+    let force = match read_toggle(KIND_QUIT_APPLICATION, settings, "force") {
+        .Ok(b) => b,
+        .Err(e) => return .Err(move e),
+    }
+    let r = try { SystemHost.quit_application(app, force)? }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(.NotRunning) => .Err("Cannot quit the application: it does not run."),
+        .Err(e) => .Err("Cannot quit the application: ${e.describe()}."),
+    }
+}
+
+pub fn invoke_open_url(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost, std.sys.Env } {
+    let url = match read_nonblank(KIND_OPEN_URL, settings, "url") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(move e),
+    }
+    let browser_res = read_optional_text(KIND_OPEN_URL, settings, "application")
+    let browser: Option<str> = match move browser_res {
+        .Ok(opt) => match move opt {
+            .Some(b) => .Some(expand_home_setting(b)),
+            .None => .None,
+        },
+        .Err(e) => return .Err(move e),
+    }
+    let r = try { SystemHost.open_url(url, browser)? }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err("Cannot open the URL: ${e.describe()}."),
+    }
+}
+
+pub fn invoke_shell_command(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost } {
+    let cmd = match read_nonblank(KIND_SHELL_COMMAND, settings, "command") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(move e),
+    }
+    let r = try { SystemHost.run_shell_command(cmd)? }
+    match move r {
+        .Ok(0) => .Ok(()),
+        .Ok(code) => .Err("The shell command ends with code ${code}."),
+        .Err(e) => .Err("Cannot start the shell command: ${e.describe()}."),
+    }
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "oc.actions"
+    caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "oc.core" }
+        Dep { name: "oc.engine", caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio] }
+    ]
+}

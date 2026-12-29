@@ -1,0 +1,317 @@
+namespace oc.actions
+
+pub const KIND_PAGE: str = "opencraft.page"
+pub const KIND_PROFILE: str = "opencraft.profile"
+pub const KIND_OPEN_FOLDER: str = "opencraft.open-folder"
+pub const KIND_CLOSE_FOLDER: str = "opencraft.close-folder"
+pub const KIND_TOGGLE: str = "opencraft.toggle"
+pub const KIND_SEQUENCE: str = "opencraft.sequence"
+pub const KIND_CYCLE: str = "opencraft.cycle"
+pub const KIND_KNOB_FUNCTIONS: str = "opencraft.knob-functions"
+pub const KIND_SCREEN_OFF: str = "opencraft.screen-off"
+pub const KIND_DEVICE_BRIGHTNESS: str = "opencraft.device-brightness"
+
+pub const PAGE_LIMIT: i64 = 100
+pub const SEQUENCE_DELAY_LIMIT: i64 = 10_000
+pub const SEQUENCE_DEFAULT_DELAY: i64 = 100
+
+pub fn desc_page() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_PAGE, "Change the page", GROUP_NAVIGATION)
+    d.icon = .Some("arrow-right")
+    d.fields = [
+        make_field_default("target", "Page", make_choice([
+            ("next", "Next page"),
+            ("previous", "Previous page"),
+            ("number", "Page number"),
+        ]), .Text("next")),
+        make_field_default("page", "Page number", .Integer { min: 1, max: PAGE_LIMIT }, .Integer(1)),
+        make_field("show_number", "Show the page number", .Toggle),
+    ]
+    d.shown_when = [oc.engine.ShownWhen.new("page", "target", ["number"])]
+    d
+}
+
+pub fn desc_profile() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_PROFILE, "Select a profile", GROUP_NAVIGATION)
+    d.icon = .Some("layers")
+    d.fields = [
+        make_field_default("target", "Select", make_choice([
+            ("profile", "A profile"),
+            ("next", "Next profile"),
+            ("previous", "Previous profile"),
+        ]), .Text("profile")),
+        make_field("profile", "Profile", .Profile),
+        make_field_default("page", "Page", .Integer { min: 0, max: PAGE_LIMIT }, .Integer(0)),
+    ]
+    d.shown_when = [oc.engine.ShownWhen.new("profile", "target", ["profile"])]
+    d
+}
+
+pub fn desc_open_folder() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_OPEN_FOLDER, "Open a folder", GROUP_NAVIGATION)
+    d.icon = .Some("folder")
+    d.fields = [make_field("folder", "Folder", .Folder)]
+    d
+}
+
+pub fn desc_close_folder() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_CLOSE_FOLDER, "Back", GROUP_NAVIGATION)
+    d.icon = .Some("corner-up-left")
+    d.folder_back = true
+    d
+}
+
+pub fn desc_toggle() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_TOGGLE, "Toggle", GROUP_LOGIC)
+    d.icon = .Some("toggle-left")
+    d.states = .Some(oc.engine.TwoStates { on_label: .Some("on_label") })
+    d.fields = [
+        make_field("on", "From Off to On", .Action),
+        make_field("off", "From On to Off", .Action),
+        make_field("on_label", "Label for on", .Text),
+    ]
+    d
+}
+
+pub fn desc_sequence() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_SEQUENCE, "Sequence of actions", GROUP_LOGIC)
+    d.icon = .Some("list")
+    d.fields = [
+        make_field("actions", "Actions", .TimedActionList),
+        make_field_default(
+            "delay_ms",
+            "Delay between two actions, in milliseconds",
+            .Integer { min: 0, max: SEQUENCE_DELAY_LIMIT },
+            .Integer(SEQUENCE_DEFAULT_DELAY),
+        ),
+    ]
+    d
+}
+
+pub fn desc_cycle() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_CYCLE, "Action cycle", GROUP_LOGIC)
+    d.icon = .Some("repeat")
+    d.steps = .Some("steps")
+    d.fields = [make_field("steps", "Actions", .ActionList)]
+    d
+}
+
+pub fn desc_knob_functions() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_KNOB_FUNCTIONS, "Multi-function knob", GROUP_LOGIC)
+    d.help = .Some("Knob")
+    d.icon = .Some("sliders-horizontal")
+    d.steps = .Some("functions")
+    d.knob_group = true
+    d.fields = [make_field("functions", "Functions", .TurnList)]
+    d
+}
+
+pub fn desc_screen_off() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_SCREEN_OFF, "Screen off", GROUP_DEVICE)
+    d.icon = .Some("monitor-off")
+    d.help = .Some("Computer wake")
+    d
+}
+
+pub fn desc_device_brightness() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_DEVICE_BRIGHTNESS, "Device brightness", GROUP_DEVICE)
+    d.icon = .Some("sun")
+    d.help = .Some("Knob")
+    d.direction = .Some(oc.engine.Direction { key: "operation", right: "up", left: "down" })
+    d.fields = [
+        make_field_default("operation", "Operation", make_choice([
+            ("up", "Up"),
+            ("down", "Down"),
+            ("set", "Set value"),
+        ]), .Text("up")),
+        make_field_default("value", "Brightness", .Integer { min: 0, max: 100 }, .Integer(80)),
+        make_field_default("step", "Step", .Integer { min: 1, max: 100 }, .Integer(5)),
+    ]
+    d.shown_when = [
+        oc.engine.ShownWhen.new("value", "operation", ["set"]),
+        oc.engine.ShownWhen.new("step", "operation", ["up", "down"]),
+    ]
+    d
+}
+
+pub fn read_page_target(settings: [(str, oc.engine.Value)]) -> Result<oc.engine.PageTarget, str> {
+    let target: str = match setting_get(settings, "target") {
+        .None => "next",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_PAGE, "target")),
+    }
+    match target {
+        "next" => .Ok(.Next),
+        "previous" => .Ok(.Previous),
+        "number" => match read_int_range(KIND_PAGE, settings, "page", 1, 1, PAGE_LIMIT) {
+            .Ok(n) => .Ok(.Number((n - 1).to_u64())),
+            .Err(e) => .Err(move e),
+        },
+        _ => .Err(setting_problem(KIND_PAGE, "target")),
+    }
+}
+
+pub fn read_profile_selection(settings: [(str, oc.engine.Value)]) -> Result<(oc.engine.ProfileTarget, Option<u64>), str> {
+    let target_str: str = match setting_get(settings, "target") {
+        .None => "profile",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_PROFILE, "target")),
+    }
+    let target: oc.engine.ProfileTarget = match target_str {
+        "next" => .Next,
+        "previous" => .Previous,
+        "profile" => match read_nonblank(KIND_PROFILE, settings, "profile") {
+            .Ok(p) => .Profile(p.trim().clone()),
+            .Err(e) => return .Err(e.clone()),
+        },
+        _ => return .Err(setting_problem(KIND_PROFILE, "target")),
+    }
+    let page: Option<u64> = match read_int_range(KIND_PROFILE, settings, "page", 0, 0, PAGE_LIMIT) {
+        .Ok(0) => .None,
+        .Ok(n) => .Some((n - 1).to_u64()),
+        .Err(e) => return .Err(e.clone()),
+    }
+    .Ok((move target, page))
+}
+
+pub fn read_open_folder_id(settings: [(str, oc.engine.Value)]) -> Result<u64, str> {
+    let raw = match read_nonblank(KIND_OPEN_FOLDER, settings, "folder") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(e.clone()),
+    }
+    match oc.engine.parse_hex_id(raw) {
+        .Some(id) => .Ok(id),
+        .None => .Err(setting_problem(KIND_OPEN_FOLDER, "folder")),
+    }
+}
+
+pub fn read_brightness_change(settings: [(str, oc.engine.Value)]) -> Result<oc.engine.BrightnessChange, str> {
+    let op: str = match setting_get(settings, "operation") {
+        .None => "up",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_DEVICE_BRIGHTNESS, "operation")),
+    }
+    match op {
+        "set" => match read_int_range(KIND_DEVICE_BRIGHTNESS, settings, "value", 80, 0, 100) {
+            .Ok(v) => .Ok(.Set(v.to_u8())),
+            .Err(e) => .Err(move e),
+        },
+        "up" => match read_int_range(KIND_DEVICE_BRIGHTNESS, settings, "step", 5, 1, 100) {
+            .Ok(s) => .Ok(.Step(s.to_i16())),
+            .Err(e) => .Err(move e),
+        },
+        "down" => match read_int_range(KIND_DEVICE_BRIGHTNESS, settings, "step", 5, 1, 100) {
+            .Ok(s) => .Ok(.Step((-s).to_i16())),
+            .Err(e) => .Err(move e),
+        },
+        _ => .Err(setting_problem(KIND_DEVICE_BRIGHTNESS, "operation")),
+    }
+}
+
+pub fn read_nested_action(kind: str, settings: [(str, oc.engine.Value)], key: str) -> Result<Option<oc.engine.Action>, str> {
+    match setting_get(settings, key) {
+        .None => .Ok(.None),
+        .Some(v) => match oc.engine.Action.from_value(v) {
+            .Some(a) => .Ok(.Some(move a)),
+            .None => .Err(setting_problem(kind, key)),
+        },
+    }
+}
+
+priv fn decode_action_list(v: oc.engine.Value) -> Option<Vec<oc.engine.Action>> {
+    match v {
+        .List(items) => {
+            let out: Vec<oc.engine.Action> = []
+            for item in items {
+                match oc.engine.Action.from_value(item) {
+                    .Some(a) => out.push(move a),
+                    .None => return .None,
+                }
+            }
+            .Some(move out)
+        },
+        _ => .None,
+    }
+}
+
+priv fn decode_turn_list(v: oc.engine.Value) -> Option<Vec<oc.engine.TurnFunction>> {
+    match v {
+        .List(items) => {
+            let out: Vec<oc.engine.TurnFunction> = []
+            for item in items {
+                match oc.engine.TurnFunction.from_value(item) {
+                    .Some(tf) => out.push(move tf),
+                    .None => return .None,
+                }
+            }
+            .Some(move out)
+        },
+        _ => .None,
+    }
+}
+
+pub fn read_sequence_steps(settings: [(str, oc.engine.Value)]) -> Result<Vec<(oc.engine.Action, u64)>, str> {
+    let actions: Vec<oc.engine.Action> = match setting_get(settings, "actions") {
+        .None => [],
+        .Some(v) => match decode_action_list(v) {
+            .Some(list) => move list,
+            .None => return .Err(setting_problem(KIND_SEQUENCE, "actions")),
+        },
+    }
+    let default_delay = match read_int_range(KIND_SEQUENCE, settings, "delay_ms", SEQUENCE_DEFAULT_DELAY, 0, SEQUENCE_DELAY_LIMIT) {
+        .Ok(d) => d,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let step_field = oc.engine.Field.step_delay(0)
+    let out: Vec<(oc.engine.Action, u64)> = []
+    for i in 0u64..actions.len() {
+        let act = actions[i].clone()
+        let delay_val: Option<view oc.engine.Value> = setting_get(act.settings, step_field.key)
+        let ms: i64 = match delay_val {
+            .None => if i == 0u64 { 0 } else { default_delay },
+            .Some(.Integer(n)) if n >= 0 && n <= SEQUENCE_DELAY_LIMIT => n,
+            _ => return .Err(setting_problem(KIND_SEQUENCE, step_field.key)),
+        }
+        // Strip step delay before forwarding action to the engine.
+        let kept: Vec<(str, oc.engine.Value)> = []
+        for pair in act.settings {
+            if pair.0 != step_field.key {
+                kept.push((pair.0.clone(), pair.1.clone()))
+            }
+        }
+        act.settings = move kept
+        out.push((move act, ms.to_u64()))
+    }
+    .Ok(move out)
+}
+
+pub fn read_cycle_steps(settings: [(str, oc.engine.Value)]) -> Result<Vec<oc.engine.Action>, str> {
+    match setting_get(settings, "steps") {
+        .None => .Ok([]),
+        .Some(v) => match decode_action_list(v) {
+            .Some(list) => .Ok(move list),
+            .None => .Err(setting_problem(KIND_CYCLE, "steps")),
+        },
+    }
+}
+
+pub fn read_knob_functions(settings: [(str, oc.engine.Value)]) -> Result<Vec<oc.engine.TurnFunction>, str> {
+    match setting_get(settings, "functions") {
+        .None => .Ok([]),
+        .Some(v) => match decode_turn_list(v) {
+            .Some(list) => .Ok(move list),
+            .None => .Err(setting_problem(KIND_KNOB_FUNCTIONS, "functions")),
+        },
+    }
+}
+
+pub fn toggle_feedback(on: bool, on_label: Option<str>) -> oc.engine.Feedback {
+    let fb = oc.engine.Feedback.empty()
+    fb.state = .Some(if on { .On } else { .Off })
+    if on {
+        if on_label is .Some(lbl) {
+            fb.label = .Some(lbl.clone())
+        }
+    }
+    fb
+}

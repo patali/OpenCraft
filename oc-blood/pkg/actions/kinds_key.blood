@@ -1,0 +1,318 @@
+namespace oc.actions
+
+pub const KIND_HOTKEY: str = "opencraft.hotkey"
+pub const KIND_HOLD_HOTKEY: str = "opencraft.hold-hotkey"
+pub const KIND_TYPE_TEXT: str = "opencraft.type-text"
+pub const KIND_MEDIA_KEY: str = "opencraft.media-key"
+pub const KIND_MOUSE: str = "opencraft.mouse"
+pub const KIND_MAC_FUNCTION: str = "opencraft.mac-function"
+
+pub fn desc_hotkey() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_HOTKEY, "Send a hotkey", GROUP_SYSTEM)
+    d.icon = .Some("keyboard")
+    d.help = .Some("Accessibility")
+    d.needs_accessibility = true
+    d.fields = [make_field("hotkey", "Hotkey", .Hotkey)]
+    d
+}
+
+pub fn desc_hold_hotkey() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_HOLD_HOTKEY, "Hold a hotkey", GROUP_SYSTEM)
+    d.icon = .Some("keyboard")
+    d.help = .Some("Accessibility")
+    d.needs_accessibility = true
+    d.receives_release = true
+    d.states = .Some(oc.engine.TwoStates { on_label: .None })
+    d.fields = [make_field("hotkey", "Hotkey", .Hotkey)]
+    d
+}
+
+pub fn desc_type_text() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_TYPE_TEXT, "Type text", GROUP_SYSTEM)
+    d.icon = .Some("type")
+    d.help = .Some("Accessibility")
+    d.needs_accessibility = true
+    d.fields = [
+        make_field("text", "Text", .LongText),
+        make_field("paste", "Paste with clipboard", .Toggle),
+        make_field("return_after", "Push Return after", .Toggle),
+    ]
+    d
+}
+
+pub fn desc_media_key() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_MEDIA_KEY, "Media key", GROUP_MEDIA)
+    d.icon = .Some("play")
+    d.help = .Some("Accessibility")
+    d.needs_accessibility = true
+    d.fields = [
+        make_field("key", "Key", make_choice([
+            ("play-pause", "Play or pause"),
+            ("next", "Next"),
+            ("previous", "Previous"),
+            ("fast-forward", "Fast forward"),
+            ("rewind", "Rewind"),
+            ("volume-up", "Volume up"),
+            ("volume-down", "Volume down"),
+            ("mute", "Mute"),
+        ])),
+    ]
+    d
+}
+
+pub fn desc_mouse() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_MOUSE, "Mouse event", GROUP_SYSTEM)
+    d.icon = .Some("mouse-pointer-2")
+    d.help = .Some("Accessibility")
+    d.needs_accessibility = true
+    d.fields = [
+        make_field_default("operation", "Operation", make_choice([
+            ("click", "Click"),
+            ("double-click", "Double click"),
+            ("move", "Move to position"),
+            ("move-relative", "Move by offset"),
+            ("scroll-up", "Scroll up"),
+            ("scroll-down", "Scroll down"),
+            ("scroll-left", "Scroll left"),
+            ("scroll-right", "Scroll right"),
+            ("drag", "Drag to position"),
+        ]), .Text("click")),
+        make_field_default("button", "Button", make_choice([
+            ("left", "Left"),
+            ("right", "Right"),
+            ("middle", "Middle"),
+        ]), .Text("left")),
+        make_field_default("x", "X", .Integer { min: -100_000, max: 100_000 }, .Integer(0)),
+        make_field_default("y", "Y", .Integer { min: -100_000, max: 100_000 }, .Integer(0)),
+        make_field_default("step", "Scroll step", .Integer { min: 1, max: 1000 }, .Integer(3)),
+    ]
+    d.direction = .Some(oc.engine.Direction { key: "operation", right: "scroll-down", left: "scroll-up" })
+    d.shown_when = [
+        oc.engine.ShownWhen.new("button", "operation", ["click", "double-click", "drag"]),
+        oc.engine.ShownWhen.new("x", "operation", ["move", "move-relative", "drag"]),
+        oc.engine.ShownWhen.new("y", "operation", ["move", "move-relative", "drag"]),
+        oc.engine.ShownWhen.new("step", "operation", ["scroll-up", "scroll-down", "scroll-left", "scroll-right"]),
+    ]
+    d
+}
+
+pub fn mac_function_needs_permission(func: MacFunction) -> bool {
+    match func {
+        .Launchpad | .Screenshot | .Lock | .ShowDesktop => true,
+        .MissionControl | .ScreenSaver | .Sleep => false,
+    }
+}
+
+pub fn desc_mac_function() -> oc.engine.KindDescription {
+    let options: Vec<(str, str)> = []
+    let perm_vals: Vec<str> = []
+    for f in MacFunction.all() {
+        options.push((f.name(), f.label()))
+        if mac_function_needs_permission(f) {
+            perm_vals.push(f.name())
+        }
+    }
+    let d = oc.engine.KindDescription.empty(KIND_MAC_FUNCTION, "Mac system function", GROUP_SYSTEM)
+    d.icon = .Some("monitor")
+    d.help = .Some("Accessibility")
+    d.needs_accessibility = false
+    d.permission_when = .Some(oc.engine.ShownWhen.new("", "function", move perm_vals))
+    d.fields = [
+        make_field_default("function", "Function", make_choice(options), .Text("mission-control")),
+    ]
+    d
+}
+
+priv fn read_hotkey_setting(kind: str, settings: [(str, oc.engine.Value)]) -> Result<Hotkey, str> {
+    let raw = match read_nonblank(kind, settings, "hotkey") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(move e),
+    }
+    let parsed = try { parse_hotkey(raw)? }
+    match move parsed {
+        .Ok(hk) => .Ok(move hk),
+        .Err(_) => .Err(setting_problem(kind, "hotkey")),
+    }
+}
+
+priv fn input_error(e: SysError) -> str needs { SystemHost } {
+    if !SystemHost.can_send_keys() {
+        NO_PERMISSION_TEXT.clone()
+    } else {
+        "Cannot send keys or mouse events: ${e.describe()}."
+    }
+}
+
+pub fn invoke_hotkey(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
+    let hk = match read_hotkey_setting(KIND_HOTKEY, settings) {
+        .Ok(h) => h,
+        .Err(e) => return .Err(move e),
+    }
+    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    let r = try { SystemHost.send_hotkey(hk)? }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err(input_error(e)),
+    }
+}
+
+pub fn invoke_hold_hotkey_tap(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
+    let hk = match read_hotkey_setting(KIND_HOLD_HOTKEY, settings) {
+        .Ok(h) => h,
+        .Err(e) => return .Err(move e),
+    }
+    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    let d_res = try { SystemHost.hotkey_down(hk.clone())? }
+    if d_res is .Err(e) { return .Err(input_error(e)) }
+    let u_res = try { SystemHost.hotkey_up(hk)? }
+    match move u_res {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err(input_error(e)),
+    }
+}
+
+pub fn invoke_hold_hotkey_down(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<Hotkey, str> needs { SystemHost } {
+    let hk = match read_hotkey_setting(KIND_HOLD_HOTKEY, settings) {
+        .Ok(h) => h,
+        .Err(e) => return .Err(move e),
+    }
+    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    let d_res = try { SystemHost.hotkey_down(hk.clone())? }
+    match move d_res {
+        .Ok(()) => .Ok(move hk),
+        .Err(e) => .Err(input_error(e)),
+    }
+}
+
+pub fn invoke_type_text(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
+    let text = match read_nonblank(KIND_TYPE_TEXT, settings, "text") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(move e),
+    }
+    let paste = match read_toggle(KIND_TYPE_TEXT, settings, "paste") {
+        .Ok(b) => b,
+        .Err(e) => return .Err(move e),
+    }
+    let return_after = match read_toggle(KIND_TYPE_TEXT, settings, "return_after") {
+        .Ok(b) => b,
+        .Err(e) => return .Err(move e),
+    }
+    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    let r = if paste {
+        try { SystemHost.paste_text(text)? }
+    } else {
+        try { SystemHost.type_text(text)? }
+    }
+    if r is .Err(e) { return .Err(input_error(e)) }
+    if return_after {
+        let ret_hk = Hotkey.empty()
+        ret_hk.key = "return"
+        let rr = try { SystemHost.send_hotkey(ret_hk)? }
+        if rr is .Err(e) { return .Err(input_error(e)) }
+    }
+    .Ok(())
+}
+
+pub fn parse_media_key_name(name: str) -> Option<MediaKey> {
+    match name {
+        "play-pause" => .Some(.PlayPause),
+        "next" => .Some(.Next),
+        "previous" => .Some(.Previous),
+        "fast-forward" => .Some(.FastForward),
+        "rewind" => .Some(.Rewind),
+        "volume-up" => .Some(.VolumeUp),
+        "volume-down" => .Some(.VolumeDown),
+        "mute" => .Some(.Mute),
+        _ => .None,
+    }
+}
+
+pub fn invoke_media_key(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
+    let name = match read_nonblank(KIND_MEDIA_KEY, settings, "key") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(move e),
+    }
+    let .Some(key) = parse_media_key_name(name) else {
+        return .Err(setting_problem(KIND_MEDIA_KEY, "key"))
+    }
+    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    let r = try { SystemHost.media_key(key)? }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err(input_error(e)),
+    }
+}
+
+priv fn parse_mouse_button(s: str) -> Option<MouseButton> {
+    match s {
+        "left" => .Some(.Left),
+        "right" => .Some(.Right),
+        "middle" => .Some(.Middle),
+        _ => .None,
+    }
+}
+
+pub fn invoke_mouse(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
+    let op: str = match setting_get(settings, "operation") {
+        .None => "click",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_MOUSE, "operation")),
+    }
+    let btn_str: str = match setting_get(settings, "button") {
+        .None => "left",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_MOUSE, "button")),
+    }
+    let .Some(button) = parse_mouse_button(btn_str) else {
+        return .Err(setting_problem(KIND_MOUSE, "button"))
+    }
+    let x = match read_int_range(KIND_MOUSE, settings, "x", 0, -100_000, 100_000) {
+        .Ok(v) => v.to_i32(),
+        .Err(e) => return .Err(move e),
+    }
+    let y = match read_int_range(KIND_MOUSE, settings, "y", 0, -100_000, 100_000) {
+        .Ok(v) => v.to_i32(),
+        .Err(e) => return .Err(move e),
+    }
+    let step = match read_int_range(KIND_MOUSE, settings, "step", 3, 1, 1000) {
+        .Ok(v) => v.to_i32(),
+        .Err(e) => return .Err(move e),
+    }
+    let ev: MouseEvent = match op {
+        "click" => .Click { button, count: 1u8 },
+        "double-click" => .Click { button, count: 2u8 },
+        "move" => .Move { x, y, relative: false },
+        "move-relative" => .Move { x, y, relative: true },
+        "scroll-up" => .Scroll { x: 0, y: step },
+        "scroll-down" => .Scroll { x: 0, y: -step },
+        "scroll-left" => .Scroll { x: step, y: 0 },
+        "scroll-right" => .Scroll { x: -step, y: 0 },
+        "drag" => .Drag { button, x, y },
+        _ => return .Err(setting_problem(KIND_MOUSE, "operation")),
+    }
+    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    let r = try { SystemHost.mouse_event(ev)? }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err(input_error(e)),
+    }
+}
+
+pub fn invoke_mac_function(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
+    let fname: str = match setting_get(settings, "function") {
+        .None => "mission-control",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_MAC_FUNCTION, "function")),
+    }
+    let .Some(func) = MacFunction.from_name(fname) else {
+        return .Err(setting_problem(KIND_MAC_FUNCTION, "function"))
+    }
+    if mac_function_needs_permission(func) && !keys_allowed {
+        return .Err(NO_PERMISSION_TEXT.clone())
+    }
+    let r = try { SystemHost.mac_function(func)? }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err("Cannot do the Mac system function: ${e.describe()}."),
+    }
+}

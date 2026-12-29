@@ -1,0 +1,461 @@
+namespace oc.actions
+
+/// Errors returned by OS-level action operations.
+@derive(Eq, Show)
+pub enum SysError {
+    NotSupported,
+    NoVolume,
+    NoInputMute,
+    NotRunning,
+    SleepNotAllowed,
+    System { code: i32 },
+    Io { message: str },
+}
+
+pub fn SysError.describe(e: SysError) -> str {
+    match e {
+        .NotSupported => "this operating system does not have this action",
+        .NoVolume => "the computer has no sound output with a volume control",
+        .NoInputMute => "the default sound input has no writable master mute",
+        .NotRunning => "the application does not run",
+        .SleepNotAllowed =>
+            "macOS does not allow sleep now. A setting turns off all sleep, for example \"pmset disablesleep\"",
+        .System { code } => "the system refused the operation (code ${code})",
+        .Io { message } => message.clone(),
+    }
+}
+
+/// Hardware media key identifiers.
+@derive(Copy, Eq, Show)
+pub enum MediaKey {
+    PlayPause,
+    Next,
+    Previous,
+    FastForward,
+    Rewind,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+}
+
+/// System output volume snapshot.
+@derive(Copy, Eq, Show)
+pub struct Volume {
+    pub level: u8,
+    pub muted: bool,
+}
+
+/// Audio output device descriptor.
+@derive(Eq, Show)
+pub struct OutputDevice {
+    pub id: str,
+    pub name: str,
+}
+
+/// Mouse button.
+@derive(Copy, Eq, Show)
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// One complete mouse operation.
+@derive(Copy, Eq, Show)
+pub enum MouseEvent {
+    Click { button: MouseButton, count: u8 },
+    Move { x: i32, y: i32, relative: bool },
+    Scroll { x: i32, y: i32 },
+    Drag { button: MouseButton, x: i32, y: i32 },
+}
+
+/// Built-in macOS system functions.
+@derive(Copy, Eq, Show)
+pub enum MacFunction {
+    MissionControl,
+    Launchpad,
+    Screenshot,
+    ScreenSaver,
+    Sleep,
+    Lock,
+    ShowDesktop,
+}
+
+pub fn MacFunction.all() -> [MacFunction; 7] {
+    [
+        .MissionControl,
+        .Launchpad,
+        .Screenshot,
+        .ScreenSaver,
+        .Sleep,
+        .Lock,
+        .ShowDesktop,
+    ]
+}
+
+pub fn MacFunction.name(f: MacFunction) -> str {
+    match f {
+        .MissionControl => "mission-control",
+        .Launchpad => "launchpad",
+        .Screenshot => "screenshot",
+        .ScreenSaver => "screen-saver",
+        .Sleep => "sleep",
+        .Lock => "lock",
+        .ShowDesktop => "show-desktop",
+    }
+}
+
+pub fn MacFunction.label(f: MacFunction) -> str {
+    match f {
+        .MissionControl => "Mission Control",
+        .Launchpad => "Launchpad",
+        .Screenshot => "Screenshot",
+        .ScreenSaver => "Screen saver",
+        .Sleep => "Sleep",
+        .Lock => "Lock",
+        .ShowDesktop => "Show desktop",
+    }
+}
+
+pub fn MacFunction.from_name(s: str) -> Option<MacFunction> {
+    match s {
+        "mission-control" => .Some(.MissionControl),
+        "launchpad" => .Some(.Launchpad),
+        "screenshot" => .Some(.Screenshot),
+        "screen-saver" => .Some(.ScreenSaver),
+        "sleep" => .Some(.Sleep),
+        "lock" => .Some(.Lock),
+        "show-desktop" => .Some(.ShowDesktop),
+        _ => .None,
+    }
+}
+
+/// Local wall-clock breakdown for the clock action.
+@derive(Copy, Eq, Show)
+pub struct LocalTime {
+    pub year: i32,
+    /// Month 1..=12.
+    pub month: u8,
+    /// Day 1..=31.
+    pub day: u8,
+    /// Weekday 0 = Sunday .. 6 = Saturday.
+    pub weekday: u8,
+    /// Hour 0..=23.
+    pub hour: u8,
+    /// Minute 0..=59.
+    pub minute: u8,
+    /// Second 0..=59.
+    pub second: u8,
+}
+
+/// Wall clock service used by `opencraft.clock`.
+pub service WallClock {
+    fn local_now() -> LocalTime
+}
+
+pub layer WallClock.Fake(state: view std.sync.Mutex<LocalTime>): WallClock {
+    fn local_now() -> LocalTime {
+        state.with { t => t }
+    }
+}
+
+/// Platform system operations for all 27 built-in action kinds (all 22 ops matching `crates/actions/src/backend.rs`).
+pub service SystemHost {
+    fn can_send_keys() -> bool
+    fn ask_to_send_keys() -> ()
+    fn send_hotkey(hotkey: Hotkey) -> () fails { SysError }
+    fn hotkey_down(hotkey: Hotkey) -> () fails { SysError }
+    fn hotkey_up(hotkey: Hotkey) -> () fails { SysError }
+    fn mouse_event(event: MouseEvent) -> () fails { SysError }
+    fn mac_function(func: MacFunction) -> () fails { SysError }
+    fn type_text(text: str) -> () fails { SysError }
+    fn paste_text(text: str) -> () fails { SysError }
+    fn media_key(key: MediaKey) -> () fails { SysError }
+    fn volume() -> Volume fails { SysError }
+    fn set_volume_level(level: u8) -> () fails { SysError }
+    fn set_muted(muted: bool) -> () fails { SysError }
+    fn microphone_muted() -> Option<bool> fails { SysError }
+    fn set_microphone_muted(muted: bool) -> () fails { SysError }
+    fn output_devices() -> Vec<OutputDevice> fails { SysError }
+    fn default_output() -> OutputDevice fails { SysError }
+    fn set_output(id: str) -> () fails { SysError }
+    fn play_bell() -> () fails { SysError }
+    fn play_sound(file: str, volume: u8, device: Option<str>) -> () fails { SysError }
+    fn stop_sounds() -> () fails { SysError }
+    fn application_copies(bundle_id: str) -> Vec<str>
+    fn open_application(application: str, arguments: [str]) -> () fails { SysError }
+    fn open_file(path: str) -> () fails { SysError }
+    fn quit_application(application: str, force: bool) -> () fails { SysError }
+    fn open_url(url: str, application: Option<str>) -> () fails { SysError }
+    fn run_shell_command(command: str) -> i32 fails { SysError }
+    fn sleep_ms(ms: u64) -> ()
+}
+
+/// Recorded calls in `FakeSystemState` for deterministic action handler testing.
+@derive(Eq, Show)
+pub struct FakeSystemState {
+    pub can_keys: bool,
+    pub asked_keys: bool,
+    pub volume: Volume,
+    pub mic_muted: Option<bool>,
+    pub outputs: Vec<OutputDevice>,
+    pub default_output_id: str,
+    pub calls: Vec<str>,
+    pub sleeps_ms: Vec<u64>,
+    pub shell_exit_code: i32,
+    pub next_error: Option<SysError>,
+    pub app_copies: Vec<(str, Vec<str>)>,
+}
+
+pub fn FakeSystemState.new() -> FakeSystemState {
+    FakeSystemState {
+        can_keys: true,
+        asked_keys: false,
+        volume: Volume { level: 50u8, muted: false },
+        mic_muted: .Some(false),
+        outputs: [
+            OutputDevice { id: "built-in", name: "Built-in Speakers" },
+            OutputDevice { id: "headphones", name: "Headphones" },
+        ],
+        default_output_id: "built-in",
+        calls: [],
+        sleeps_ms: [],
+        shell_exit_code: 0,
+        next_error: .None,
+        app_copies: [],
+    }
+}
+
+priv fn take_fake_err(mut s: FakeSystemState) -> Option<SysError> {
+    std.mem.replace(mut s.next_error, .None)
+}
+
+/// In-memory `SystemHost` test double backed by `std.sync.Mutex<FakeSystemState>`.
+pub layer SystemHost.Fake(state: view std.sync.Mutex<FakeSystemState>): SystemHost {
+    fn can_send_keys() -> bool {
+        state.with { s => s.can_keys }
+    }
+
+    fn ask_to_send_keys() -> () {
+        state.with { mut s =>
+            s.asked_keys = true
+            s.calls.push("ask_to_send_keys")
+        }
+    }
+
+    fn send_hotkey(hotkey: Hotkey) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("send_hotkey:${hotkey.format()}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn hotkey_down(hotkey: Hotkey) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("hotkey_down:${hotkey.format()}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn hotkey_up(hotkey: Hotkey) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("hotkey_up:${hotkey.format()}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn mouse_event(event: MouseEvent) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("mouse_event:$event")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn mac_function(func: MacFunction) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("mac_function:${func.name()}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn type_text(text: str) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("type_text:${text}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn paste_text(text: str) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("paste_text:${text}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn media_key(key: MediaKey) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("media_key:$key")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn volume() -> Volume fails { SysError } {
+        let (v, err) = state.with { mut s => (s.volume, take_fake_err(mut s)) }
+        if err is .Some(e) { fail e }
+        v
+    }
+
+    fn set_volume_level(level: u8) -> () fails { SysError } {
+        let clamped = std.num.min(level, 100u8)
+        let err = state.with { mut s =>
+            s.volume.level = clamped
+            s.calls.push("set_volume:${clamped}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn set_muted(muted: bool) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.volume.muted = muted
+            s.calls.push("set_muted:${muted}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn microphone_muted() -> Option<bool> fails { SysError } {
+        let (m, err) = state.with { mut s => (s.mic_muted, take_fake_err(mut s)) }
+        if err is .Some(e) { fail e }
+        m
+    }
+
+    fn set_microphone_muted(muted: bool) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.mic_muted = .Some(muted)
+            s.calls.push("set_mic_muted:${muted}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn output_devices() -> Vec<OutputDevice> fails { SysError } {
+        let (list, err) = state.with { mut s => (s.outputs.clone(), take_fake_err(mut s)) }
+        if err is .Some(e) { fail e }
+        list
+    }
+
+    fn default_output() -> OutputDevice fails { SysError } {
+        let (found, err) = state.with { mut s =>
+            let out: Option<OutputDevice> = for d in s.outputs {
+                if d.id == s.default_output_id { break .Some(d.clone()) }
+            } else {
+                .None
+            }
+            (move out, take_fake_err(mut s))
+        }
+        if err is .Some(e) { fail e }
+        match move found {
+            .Some(d) => move d,
+            .None => fail .NoVolume,
+        }
+    }
+
+    fn set_output(id: str) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.default_output_id = id.clone()
+            s.calls.push("set_output:${id}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn play_bell() -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("play_bell")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn play_sound(file: str, volume: u8, device: Option<str>) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            let dev = device ?? "default"
+            s.calls.push("play_sound:${file}@${volume}@${dev}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn stop_sounds() -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("stop_sounds")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn application_copies(bundle_id: str) -> Vec<str> {
+        state.with { s =>
+            for pair in s.app_copies {
+                if pair.0 == bundle_id { return pair.1.clone() }
+            }
+            []
+        }
+    }
+
+    fn open_application(application: str, arguments: [str]) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            let args = std.text.join(arguments.to_vec(), " ")
+            s.calls.push("open_app:${application}|${args}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn open_file(path: str) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("open_file:${path}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn quit_application(application: str, force: bool) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            s.calls.push("quit_app:${application}|${force}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn open_url(url: str, application: Option<str>) -> () fails { SysError } {
+        let err = state.with { mut s =>
+            let app = application ?? ""
+            s.calls.push("open_url:${url}|${app}")
+            take_fake_err(mut s)
+        }
+        if err is .Some(e) { fail e }
+    }
+
+    fn run_shell_command(command: str) -> i32 fails { SysError } {
+        let (code, err) = state.with { mut s =>
+            s.calls.push("shell:${command}")
+            (s.shell_exit_code, take_fake_err(mut s))
+        }
+        if err is .Some(e) { fail e }
+        code
+    }
+
+    fn sleep_ms(ms: u64) -> () {
+        state.with { mut s => s.sleeps_ms.push(ms) }
+    }
+}

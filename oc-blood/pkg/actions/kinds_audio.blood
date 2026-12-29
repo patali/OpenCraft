@@ -1,0 +1,295 @@
+namespace oc.actions
+
+pub const KIND_VOLUME: str = "opencraft.volume"
+pub const KIND_MICROPHONE_MUTE: str = "opencraft.microphone-mute"
+pub const KIND_SOUND_OUTPUT: str = "opencraft.sound-output"
+pub const KIND_PLAY_SOUND: str = "opencraft.play-sound"
+pub const KIND_STOP_SOUND: str = "opencraft.stop-sound"
+
+pub const DEFAULT_OUTPUT_LABEL: str = "Default output"
+
+pub fn desc_volume() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_VOLUME, "Sound volume", GROUP_MEDIA)
+    d.icon = .Some("volume-2")
+    d.help = .Some("Knob")
+    d.fields = [
+        make_field_default("operation", "Operation", make_choice([
+            ("up", "Up"),
+            ("down", "Down"),
+            ("mute", "Mute"),
+        ]), .Text("up")),
+        make_field_default("step", "Step", .Integer { min: 1, max: 25 }, .Integer(5)),
+    ]
+    d.direction = .Some(oc.engine.Direction { key: "operation", right: "up", left: "down" })
+    d.shown_when = [oc.engine.ShownWhen.new("step", "operation", ["up", "down"])]
+    d
+}
+
+pub fn desc_microphone_mute() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_MICROPHONE_MUTE, "Microphone mute", GROUP_MEDIA)
+    d.icon = .Some("mic")
+    d.states = .Some(oc.engine.TwoStates { on_label: .None })
+    d
+}
+
+pub fn desc_sound_output() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_SOUND_OUTPUT, "Sound output", GROUP_MEDIA)
+    d.icon = .Some("speaker")
+    d.fields = [
+        make_field_default("operation", "Operation", make_choice([
+            ("set", "Set device"),
+            ("next", "Next device"),
+        ]), .Text("set")),
+        make_field("device", "Device", .RuntimeChoice),
+        make_field_default("devices", "Cycle list", .RuntimeChoiceList, .List([])),
+    ]
+    d.shown_when = [
+        oc.engine.ShownWhen.new("device", "operation", ["set"]),
+        oc.engine.ShownWhen.new("devices", "operation", ["next"]),
+    ]
+    d
+}
+
+pub fn desc_play_sound() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_PLAY_SOUND, "Play a sound", GROUP_MEDIA)
+    d.icon = .Some("music")
+    d.fields = [
+        make_field("file", "File", .Path { kind: .File }),
+        make_field_default("volume", "Volume", .Integer { min: 0, max: 100 }, .Integer(100)),
+        make_field_default("device", "Output", .RuntimeChoice, .Text("")),
+    ]
+    d
+}
+
+pub fn desc_stop_sound() -> oc.engine.KindDescription {
+    let d = oc.engine.KindDescription.empty(KIND_STOP_SOUND, "Stop all sound", GROUP_MEDIA)
+    d.icon = .Some("circle-stop")
+    d
+}
+
+pub fn volume_feedback(vol: Volume) -> oc.engine.Feedback {
+    let fb = oc.engine.Feedback.empty()
+    fb.level = .Some(std.num.min(vol.level, 100u8))
+    fb.label = .Some(if vol.muted { "Muted" } else { "${vol.level}%" })
+    fb.state = .Some(if vol.muted { .On } else { .Off })
+    fb
+}
+
+pub fn mic_feedback(muted: Option<bool>) -> oc.engine.Feedback {
+    let fb = oc.engine.Feedback.empty()
+    fb.label = .Some(match muted {
+        .Some(true) => "Microphone muted",
+        .Some(false) => "Microphone on",
+        .None => "Not supported",
+    })
+    fb.state = match muted {
+        .Some(true) => .Some(.On),
+        .Some(false) => .Some(.Off),
+        .None => .None,
+    }
+    fb
+}
+
+pub fn invoke_volume(settings: [(str, oc.engine.Value)]) -> Result<Volume, str> needs { SystemHost } {
+    let op: str = match setting_get(settings, "operation") {
+        .None => "up",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_VOLUME, "operation")),
+    }
+    let cur_res = try { SystemHost.volume()? }
+    let cur = match move cur_res {
+        .Ok(v) => v,
+        .Err(e) => return .Err("Cannot change the sound volume: ${e.describe()}."),
+    }
+    if op == "mute" {
+        let next_muted = !cur.muted
+        let mr = try { SystemHost.set_muted(next_muted)? }
+        if mr is .Err(e) { return .Err("Cannot change the sound volume: ${e.describe()}.") }
+        return .Ok(Volume { level: cur.level, muted: next_muted })
+    }
+    if op != "up" && op != "down" {
+        return .Err(setting_problem(KIND_VOLUME, "operation"))
+    }
+    let step = match read_int_range(KIND_VOLUME, settings, "step", 5, 1, 25) {
+        .Ok(s) => s.to_i32(),
+        .Err(e) => return .Err(move e),
+    }
+    let next_lvl: u8 = if op == "up" {
+        std.num.clamp(cur.level.to_i32() + step, 0, 100).to_u8()
+    } else {
+        std.num.clamp(cur.level.to_i32() - step, 0, 100).to_u8()
+    }
+    let lr = try { SystemHost.set_volume_level(next_lvl)? }
+    if lr is .Err(e) { return .Err("Cannot change the sound volume: ${e.describe()}.") }
+    if cur.muted {
+        let _ = try { SystemHost.set_muted(false)? }
+    }
+    .Ok(Volume { level: next_lvl, muted: false })
+}
+
+pub fn invoke_microphone_mute() -> Result<bool, str> needs { SystemHost } {
+    let cur_res = try { SystemHost.microphone_muted()? }
+    let cur_opt = match move cur_res {
+        .Ok(m) => m,
+        .Err(e) => return .Err("Cannot set the microphone mute: ${e.describe()}."),
+    }
+    let .Some(muted) = cur_opt else {
+        return .Err("Cannot set the microphone mute: ${SysError.NoInputMute.describe()}.")
+    }
+    let next = !muted
+    let sr = try { SystemHost.set_microphone_muted(next)? }
+    match move sr {
+        .Ok(()) => .Ok(next),
+        .Err(e) => .Err("Cannot set the microphone mute: ${e.describe()}."),
+    }
+}
+
+pub fn choices_sound_output(field: str) -> Option<Vec<oc.engine.ChoiceOption>> needs { SystemHost } {
+    if field != "device" && field != "devices" { return .None }
+    let res = try { SystemHost.output_devices()? }
+    match move res {
+        .Ok(devs) => {
+            let out: Vec<oc.engine.ChoiceOption> = []
+            for d in devs {
+                out.push(oc.engine.ChoiceOption { value: d.id.clone(), label: d.name.clone() })
+            }
+            .Some(move out)
+        },
+        .Err(_) => .Some([]),
+    }
+}
+
+pub fn choices_play_sound(field: str) -> Option<Vec<oc.engine.ChoiceOption>> needs { SystemHost } {
+    if field != "device" { return .None }
+    let out: Vec<oc.engine.ChoiceOption> = [
+        oc.engine.ChoiceOption { value: "", label: DEFAULT_OUTPUT_LABEL.clone() },
+    ]
+    let res = try { SystemHost.output_devices()? }
+    if res is .Ok(devs) {
+        for d in devs {
+            out.push(oc.engine.ChoiceOption { value: d.id.clone(), label: d.name.clone() })
+        }
+    }
+    .Some(move out)
+}
+
+pub fn invoke_sound_output(settings: [(str, oc.engine.Value)]) -> Result<OutputDevice, str> needs { SystemHost } {
+    let op: str = match setting_get(settings, "operation") {
+        .None => "set",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_SOUND_OUTPUT, "operation")),
+    }
+    let devs_res = try { SystemHost.output_devices()? }
+    let devs = match move devs_res {
+        .Ok(v) => move v,
+        .Err(e) => return .Err("Cannot list sound outputs: ${e.describe()}."),
+    }
+    if devs.is_empty() {
+        return .Err("No sound output devices are connected.")
+    }
+    let chosen_id: str = if op == "set" {
+        let want = match read_nonblank(KIND_SOUND_OUTPUT, settings, "device") {
+            .Ok(s) => s,
+            .Err(e) => return .Err(move e),
+        }
+        let exists = for d in devs {
+            if d.id == want { break true }
+        } else {
+            false
+        }
+        if !exists {
+            return .Err("The selected sound output is not connected.")
+        }
+        move want
+    } else if op == "next" {
+        let saved_ids = match read_str_list(KIND_SOUND_OUTPUT, settings, "devices") {
+            .Ok(v) => move v,
+            .Err(e) => return .Err(move e),
+        }
+        let cycle: Vec<str> = if saved_ids.is_empty() {
+            let all_ids: Vec<str> = []
+            for d in devs { all_ids.push(d.id.clone()) }
+            move all_ids
+        } else {
+            let live: Vec<str> = []
+            for sid in saved_ids {
+                let alive = for d in devs {
+                    if d.id == sid { break true }
+                } else {
+                    false
+                }
+                if alive { live.push(sid.clone()) }
+            }
+            move live
+        }
+        if cycle.is_empty() {
+            return .Err("No outputs from the cycle list are connected.")
+        }
+        let cur_id: str = match (try { SystemHost.default_output()? }) {
+            .Ok(d) => d.id.clone(),
+            .Err(_) => "",
+        }
+        let cur_idx: Option<u64> = for i in 0u64..cycle.len() {
+            if cycle[i] == cur_id { break .Some(i) }
+        } else {
+            .None
+        }
+        let next_idx: u64 = match cur_idx {
+            .Some(i) => (i + 1u64) % cycle.len(),
+            .None => 0u64,
+        }
+        cycle[next_idx].clone()
+    } else {
+        return .Err(setting_problem(KIND_SOUND_OUTPUT, "operation"))
+    }
+    let sr = try { SystemHost.set_output(chosen_id)? }
+    if sr is .Err(e) {
+        return .Err("Cannot set the sound output: ${e.describe()}.")
+    }
+    for d in devs {
+        if d.id == chosen_id { return .Ok(d.clone()) }
+    }
+    .Ok(OutputDevice { id: chosen_id.clone(), name: chosen_id })
+}
+
+pub fn invoke_play_sound(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost, std.sys.Env } {
+    let raw_file = match read_nonblank(KIND_PLAY_SOUND, settings, "file") {
+        .Ok(s) => s,
+        .Err(e) => return .Err(move e),
+    }
+    let file = expand_home_setting(raw_file)
+    let volume = match read_int_range(KIND_PLAY_SOUND, settings, "volume", 100, 0, 100) {
+        .Ok(v) => v.to_u8(),
+        .Err(e) => return .Err(move e),
+    }
+    let device: Option<str> = match read_optional_text(KIND_PLAY_SOUND, settings, "device") {
+        .Ok(o) => move o,
+        .Err(e) => return .Err(move e),
+    }
+    if device is .Some(dev_id) {
+        let devs_res = try { SystemHost.output_devices()? }
+        if devs_res is .Ok(devs) {
+            let exists = for d in devs {
+                if d.id == dev_id { break true }
+            } else {
+                false
+            }
+            if !exists {
+                return .Err("The selected sound output is not connected.")
+            }
+        }
+    }
+    let r = try { SystemHost.play_sound(file, volume, device)? }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err("Cannot play the sound: ${e.describe()}."),
+    }
+}
+
+pub fn invoke_stop_sound() -> Result<(), str> needs { SystemHost } {
+    let r = try { SystemHost.stop_sounds()? }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err("Cannot stop the sound: ${e.describe()}."),
+    }
+}

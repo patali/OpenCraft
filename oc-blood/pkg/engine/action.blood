@@ -435,11 +435,11 @@ pub struct KindDescription {
     pub permission_when: Option<ShownWhen>,
 }
 
-pub fn KindDescription.empty(move kind: str, move name: str, move group: str) -> KindDescription {
+pub fn KindDescription.empty(kind: str, name: str, group: str) -> KindDescription {
     KindDescription {
-        kind: move kind,
-        name: move name,
-        group: move group,
+        kind: kind.clone(),
+        name: name.clone(),
+        group: group.clone(),
         help: .None,
         icon: .None,
         needs_accessibility: false,
@@ -546,6 +546,10 @@ pub struct StateImages {
 pub linear struct HandlerPort {
     pub kinds: Vec<KindDescription>,
     pub sender: std.sync.Sink<Request>,
+}
+
+pub fn HandlerPort.new(move kinds: Vec<KindDescription>, move sender: std.sync.Sink<Request>) -> HandlerPort {
+    HandlerPort { kinds: move kinds, sender: move sender }
 }
 
 pub fn HandlerPort.release(move p: HandlerPort) {

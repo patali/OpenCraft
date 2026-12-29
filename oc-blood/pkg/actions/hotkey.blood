@@ -1,0 +1,201 @@
+namespace oc.actions
+
+/// A keyboard hotkey chord (modifiers + optional key name), matching `crates/actions/src/hotkey.rs`.
+@derive(Eq, Show)
+pub struct Hotkey {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub cmd: bool,
+    pub right_ctrl: bool,
+    pub right_alt: bool,
+    pub right_shift: bool,
+    pub right_cmd: bool,
+    pub function: bool,
+    pub key: str,
+}
+
+pub fn Hotkey.empty() -> Hotkey {
+    Hotkey {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        cmd: false,
+        right_ctrl: false,
+        right_alt: false,
+        right_shift: false,
+        right_cmd: false,
+        function: false,
+        key: "",
+    }
+}
+
+@derive(Eq, Show)
+pub enum HotkeyError {
+    NoKey,
+    TwoKeys { key: str },
+    UnknownKey { key: str },
+}
+
+pub fn HotkeyError.describe(e: HotkeyError) -> str {
+    match e {
+        .NoKey => "the hotkey has no key",
+        .TwoKeys { key } => "the hotkey has more than one key: ${key}",
+        .UnknownKey { key } => "the key ${key} is not known",
+    }
+}
+
+/// True when `name` is a valid non-modifier key name (`a`-`z`, `0`-`9`, `f1`-`f20`, or one of the 25 named keys).
+pub fn is_key_name(name: str) -> bool {
+    let bs = std.bytes.of_str(name)
+    if bs.len() == 1u64 {
+        let c = bs[0]
+        return (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+    }
+    if name.starts_with("f") && bs.len() >= 2u64 && bs[1] != 48u8 {
+        let num_res: Option<u64> = try { std.num.parse_u64(name[1u64..name.len()])? }
+        if num_res is .Some(n) && n >= 1u64 && n <= 20u64 {
+            return true
+        }
+    }
+    let named = [
+        "return", "tab", "space", "delete", "forwarddelete", "escape",
+        "left", "right", "up", "down", "home", "end", "pageup", "pagedown",
+        "minus", "equal", "leftbracket", "rightbracket", "backslash",
+        "semicolon", "quote", "comma", "period", "slash", "grave",
+    ]
+    for k in named {
+        if name == k { return true }
+    }
+    false
+}
+
+/// Parse a hotkey string such as `"shift+cmd+4"` or `"rightctrl"`.
+pub fn parse_hotkey(text: str) -> Hotkey fails { HotkeyError } {
+    let hk = Hotkey.empty()
+    let parts = text.split("+")
+    for raw in parts {
+        let part = raw.trim().lower()
+        if part.is_empty() { continue }
+        if part == "ctrl" { hk.ctrl = true }
+        else if part == "alt" { hk.alt = true }
+        else if part == "shift" { hk.shift = true }
+        else if part == "cmd" { hk.cmd = true }
+        else if part == "rightctrl" { hk.right_ctrl = true }
+        else if part == "rightalt" { hk.right_alt = true }
+        else if part == "rightshift" { hk.right_shift = true }
+        else if part == "rightcmd" { hk.right_cmd = true }
+        else if part == "fn" { hk.function = true }
+        else if !hk.key.is_empty() { fail .TwoKeys { key: part } }
+        else if is_key_name(part) { hk.key = part }
+        else { fail .UnknownKey { key: part } }
+    }
+    if hk == Hotkey.empty() {
+        fail .NoKey
+    }
+    hk
+}
+
+/// Format a hotkey into canonical lowercase `mod+key` form.
+pub fn Hotkey.format(hk: Hotkey) -> str {
+    let parts: Vec<str> = []
+    if hk.ctrl { parts.push("ctrl") }
+    if hk.right_ctrl { parts.push("rightctrl") }
+    if hk.alt { parts.push("alt") }
+    if hk.right_alt { parts.push("rightalt") }
+    if hk.shift { parts.push("shift") }
+    if hk.right_shift { parts.push("rightshift") }
+    if hk.cmd { parts.push("cmd") }
+    if hk.right_cmd { parts.push("rightcmd") }
+    if hk.function { parts.push("fn") }
+    if !hk.key.is_empty() { parts.push(hk.key.clone()) }
+    std.text.join(parts, "+")
+}
+
+/// macOS Carbon/Quartz virtual keycode for a key name (ANSI US layout).
+pub fn key_name_to_keycode(name: str) -> Option<u16> {
+    match name {
+        "a" => .Some(0u16),
+        "s" => .Some(1u16),
+        "d" => .Some(2u16),
+        "f" => .Some(3u16),
+        "h" => .Some(4u16),
+        "g" => .Some(5u16),
+        "z" => .Some(6u16),
+        "x" => .Some(7u16),
+        "c" => .Some(8u16),
+        "v" => .Some(9u16),
+        "b" => .Some(11u16),
+        "q" => .Some(12u16),
+        "w" => .Some(13u16),
+        "e" => .Some(14u16),
+        "r" => .Some(15u16),
+        "y" => .Some(16u16),
+        "t" => .Some(17u16),
+        "1" => .Some(18u16),
+        "2" => .Some(19u16),
+        "3" => .Some(20u16),
+        "4" => .Some(21u16),
+        "6" => .Some(22u16),
+        "5" => .Some(23u16),
+        "equal" => .Some(24u16),
+        "9" => .Some(25u16),
+        "7" => .Some(26u16),
+        "minus" => .Some(27u16),
+        "8" => .Some(28u16),
+        "0" => .Some(29u16),
+        "rightbracket" => .Some(30u16),
+        "o" => .Some(31u16),
+        "u" => .Some(32u16),
+        "leftbracket" => .Some(33u16),
+        "i" => .Some(34u16),
+        "p" => .Some(35u16),
+        "return" => .Some(36u16),
+        "l" => .Some(37u16),
+        "j" => .Some(38u16),
+        "quote" => .Some(39u16),
+        "k" => .Some(40u16),
+        "semicolon" => .Some(41u16),
+        "backslash" => .Some(42u16),
+        "comma" => .Some(43u16),
+        "slash" => .Some(44u16),
+        "n" => .Some(45u16),
+        "m" => .Some(46u16),
+        "period" => .Some(47u16),
+        "tab" => .Some(48u16),
+        "space" => .Some(49u16),
+        "grave" => .Some(50u16),
+        "delete" => .Some(51u16),
+        "escape" => .Some(53u16),
+        "f17" => .Some(64u16),
+        "f18" => .Some(79u16),
+        "f19" => .Some(80u16),
+        "f20" => .Some(90u16),
+        "f5" => .Some(96u16),
+        "f6" => .Some(97u16),
+        "f7" => .Some(98u16),
+        "f3" => .Some(99u16),
+        "f8" => .Some(100u16),
+        "f9" => .Some(101u16),
+        "f11" => .Some(103u16),
+        "f13" => .Some(105u16),
+        "f16" => .Some(106u16),
+        "f14" => .Some(107u16),
+        "f10" => .Some(109u16),
+        "f12" => .Some(111u16),
+        "f15" => .Some(113u16),
+        "home" => .Some(115u16),
+        "pageup" => .Some(116u16),
+        "forwarddelete" => .Some(117u16),
+        "f4" => .Some(118u16),
+        "end" => .Some(119u16),
+        "f2" => .Some(120u16),
+        "pagedown" => .Some(121u16),
+        "f1" => .Some(122u16),
+        "left" => .Some(123u16),
+        "right" => .Some(124u16),
+        "down" => .Some(125u16),
+        "up" => .Some(126u16),
+        _ => .None,
+    }
+}
