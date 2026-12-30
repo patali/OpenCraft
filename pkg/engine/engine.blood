@@ -1276,6 +1276,37 @@ priv fn encode_surface(mut e: Engine, surf: oc.core.Surface) -> Option<(u8, Surf
     }
 }
 
+/// What the device gets for `surfaces`, in the order in which it gets it.
+///
+/// A film is a large transfer: the last surface of a page with films would stay empty until
+/// each film before it is on the device. Thus the images go first, also the image of each
+/// surface with a film, and the films follow. Each surface shows its picture after a short
+/// time, and then the films start one after the other. One film alone goes with no image
+/// before it: the device shows the first frame of a film when the film is there.
+priv fn encode_surfaces(mut e: Engine, surfaces: [oc.core.Surface]) -> Vec<(u8, SurfaceWrite)> {
+    let first: Vec<(u8, SurfaceWrite)> = []
+    let films: Vec<(u8, SurfaceWrite)> = []
+    let count = 0u64
+    for surf in surfaces {
+        if encode_surface(mut e, surf) is .Some(pair) {
+            count += 1u64
+            if pair.1 is .Animation { .. } {
+                if encode_surface_image(e, surf) is .Some(still) {
+                    first.push((still.0, .Image(move still.1)))
+                }
+                films.push(move pair)
+            } else {
+                first.push(move pair)
+            }
+        }
+    }
+    if count == 1u64 && films.len() == 1u64 {
+        return films
+    }
+    first.append_move(move films)
+    first
+}
+
 priv fn send_surface_write(dev: oc.core.Device, slot: u8, write: SurfaceWrite) needs { oc.core.HidTransport } fails { oc.core.DeviceError } {
     match write {
         .Image(data) => dev.send_image(slot, data)?,
@@ -1301,14 +1332,13 @@ priv fn encode_surface_image(e: Engine, surf: oc.core.Surface) -> Option<(u8, Ve
 
 priv fn send_surface_batch(mut e: Engine, send_bg: bool, ids: [oc.core.SurfaceId]) needs { oc.core.HidTransport } {
     if e.power.state != .Awake || !e.link.is_connected() || e.needs_draw { return }
-    let encoded: Vec<(u8, SurfaceWrite)> = []
+    let surfaces: Vec<oc.core.Surface> = []
     for id in ids {
         if e.descriptor.surface(id) is .Some(surf) {
-            if encode_surface(mut e, surf) is .Some(pair) {
-                encoded.push(move pair)
-            }
+            surfaces.push(surf)
         }
     }
+    let encoded = encode_surfaces(mut e, surfaces)
     let bg_data: Option<Vec<u8>> = if send_bg {
         match e.descriptor.background() {
             .Some(bg_surf) => match e.background {
@@ -1367,13 +1397,8 @@ priv fn draw_all_surfaces(mut e: Engine) needs { oc.core.HidTransport, oc.core.S
     }
     e.power.ready_after_ns = .None
 
-    let encoded: Vec<(u8, SurfaceWrite)> = []
     let slot_surfaces = e.descriptor.slot_surfaces()
-    for surf in slot_surfaces {
-        if encode_surface(mut e, surf) is .Some(pair) {
-            encoded.push(move pair)
-        }
-    }
+    let encoded = encode_surfaces(mut e, slot_surfaces)
     let bg_data: Option<Vec<u8>> = match e.descriptor.background() {
         .Some(bg_surf) => match e.background {
             .Some(img) => {

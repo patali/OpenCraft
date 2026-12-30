@@ -37,6 +37,7 @@ The descriptor has one more field, `stream`. It is data (rule 4).
 | Field | Meaning | The macrodeck |
 |---|---|---|
 | `stream.address_variable` | The environment variable with the address of the device | `OPENCRAFT_MACRODECK` |
+| `stream.default_address` | The address when the environment variable has no value. An empty text: the model has an address only from the variable. | `serial` |
 | `stream.version_start` | The version text of a device of the model starts with this text | `macrodeck` |
 | `stream.port_text` | For the address `serial`: the name of the serial port has this text | `macrodeck` |
 | `stream.display` | The display that the device draws by itself. See [decision 0046](0046-display-that-a-device-draws.md). | The touch display |
@@ -47,7 +48,8 @@ interface. Each model of the StreamDock protocol has no `stream`.
 
 ### 2. The address
 
-The value of the environment variable is the address. These are its forms:
+The value of the environment variable is the address. With no value, the
+address is `stream.default_address`. These are the forms of an address:
 
 | Value | Device |
 |---|---|
@@ -55,8 +57,21 @@ The value of the environment variable is the address. These are its forms:
 | `serial:/dev/cu.usbmodem1` | That serial port |
 | `serial` | The first serial port that has `port_text` in its name |
 
-With no value, OpenCraft does not look for a device of the model. Thus a
-user with no such device gets no new behaviour.
+The value `off` of the environment variable is not an address. With it,
+OpenCraft does not look for a device of the model. A model with an empty
+`default_address` and no value of its variable has no address, and OpenCraft
+does not look for its device.
+
+The default address of the macrodeck is `serial`. The reason is the start
+of the application. A program that starts from the Finder, from the Dock,
+or at login gets no variable from a shell. With a default address, the pad
+operates after a start with no variable. The facts are in
+[kb/macrodeck.md](../kb/macrodeck.md#identity).
+
+A user with no such device gets no new behaviour. For the address `serial`,
+OpenCraft reads the names of the serial ports, one time each second while it
+has no device. It opens a port only if the name of the port has `port_text`.
+Thus OpenCraft opens no port on a computer with no pad.
 
 A stream has no bus that shows its devices. To find a device is to connect
 to it. `list_devices` connects to each address that has no open device. A
@@ -81,10 +96,18 @@ Each report is in one frame. The format and the frame types are in
 - A stream has no feature reports. A read of a feature report gives the
   version text.
 
-**The send window.** The transport sends 4096 bytes at most. Then it asks
-for the version text, and it waits for the answer before it sends more. The
-device answers when it has read all bytes before the request, also in the
-middle of an image. This is the flow control.
+**The send window.** The transport sends one send window of bytes at most.
+Then it asks for the version text, and it waits for the answer before it
+sends more. The device answers when it has read all bytes before the
+request, also in the middle of an image. This is the flow control.
+
+The send window is 4096 bytes. A device that can hold more gives its send
+window at the end of its version text, as ` w=` and a decimal number:
+`macrodeck 1 w=32768`. The transport uses that number from the next frame
+on, if it is from 256 to 1 048 576. That part of the text is not the
+version: the caller of the transport does not get it. A device with a small
+buffer stays correct with no change, and a device with a large buffer gets
+an image in fewer waits.
 
 ### 4. The layers
 
@@ -142,12 +165,15 @@ writes each note to the standard error stream.
 
 ## Results
 
-- A model on a stream is new data, and one address from the user.
+- A model on a stream is new data. Its address is data too, or the user
+  gives one.
 - The tests operate the engine with a fake stream, with no device and no
   simulator.
-- The address is an environment variable. The user must give it to the
-  process, for example with a start of the program from Terminal. A setting
-  in the window is a later decision.
+- The user does no step for the macrodeck on USB: its default address is in
+  the descriptor. The environment variable gives a different address, for
+  example that of a simulator, and its value `off` stops the search. The
+  user must give the variable to the process, for example with a start of
+  the program from Terminal. A setting in the window is a later decision.
 - A device that stops in the middle of a write holds the window until the
   limit of the wait. Look at this decision again when device I/O moves to
   its own thread (rule 5).

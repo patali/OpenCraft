@@ -13,7 +13,7 @@ device: the computer reaches it on a stream of bytes. The decisions are
 All facts with the label **Source** are from the firmware, the simulator,
 and the drawing of the case of the pad, as the descriptor and the transport
 of OpenCraft have them. OpenCraft in the language Blood operated the real
-pad one time. See [Not known](#not-known).
+pad on one day, 2026-12-30. See [Not known](#not-known).
 
 ## Identity
 
@@ -21,10 +21,13 @@ pad one time. See [Not known](#not-known).
 |---|---|---|
 | The pad is a serial device over USB. Its port has a name that starts with `cu.usbmodem` and that has the text `MACRODECK`. | Source | Firmware |
 | OpenCraft opens the serial port in the raw mode, at 115 200 baud | Measured | `pkg/stream/src/stream_macos.c` |
-| The version text is `macrodeck 1`. The pad gives it as the answer to the frame type `0x02`. | Measured | Simulator, 2026-12-30 |
+| The version text starts with `macrodeck 1`. The pad gives it as the answer to the frame type `0x02`. | Measured | Simulator, 2026-12-30 |
+| A pad that can hold more than 4096 bytes gives its send window at the end of the version text: `macrodeck 1 w=32768` is a send window of 32 768 bytes. An older firmware gives `macrodeck 1` only. | Source | Firmware |
 | The simulator of the pad listens on a TCP port. It obeys the same frames. | Measured | Simulator, 2026-12-30 |
 | The model identifier in OpenCraft is `macrodeck`. The model has no USB identity of a HID device. | Measured | `pkg/core/device.blood` |
 | OpenCraft in the language Blood opened the serial port of the real pad with the address `serial`, and the socket of the touch display gave the line `pad on`. OpenCraft gives that line only after the pad gave its version text. OpenCraft printed no note and no error. | Measured | One run, 2026-12-30 |
+| OpenCraft as a bundle in the Applications folder, started with `open` and with no variable `OPENCRAFT_MACRODECK` in its environment, opened the serial port of the real pad and made the socket of the touch display. The address was the default address of the descriptor. | Measured | One run, 2026-12-30: the environment of the process from `ps`, its open files from `lsof` |
+| A start at login gives OpenCraft no variable of a shell: launchd starts the program with the arguments of the agent. See [macos-start-at-login.md](macos-start-at-login.md). Nobody started the pad build at login. | Inference | The facts of the agent in that file |
 
 ## Physical layout
 
@@ -96,7 +99,7 @@ byte.
 | Consistent overhead byte stuffing (COBS) removes each `0x00` from the frame. Thus `0x00` is always the end of a frame. | Source | Firmware |
 | The CRC is CRC-16/CCITT-FALSE of the type and the body: polynomial `0x1021`, start value `0xFFFF`. The high byte is first. | Source | Firmware |
 | A frame with a wrong CRC is not valid. OpenCraft drops it, and reads the next frame. | Measured | `pkg/core/stream_tests.blood` |
-| The pad has a receive buffer. OpenCraft sends 4096 bytes at most, and then waits for the answer to a frame of the type `0x02`. The pad answers when it has read all bytes before that frame. | Source | Firmware |
+| The pad has a receive buffer. OpenCraft sends one send window of bytes at most, and then waits for the answer to a frame of the type `0x02`. The pad answers when it has read all bytes before that frame. The send window is 4096 bytes, or the number that the pad gives in its version text. | Source | Firmware |
 
 | Type | Direction | Body |
 |---|---|---|
@@ -136,8 +139,16 @@ device keeps. The pad has one.
 | The command is `ANI`. After the command name: the length of the data (4 bytes, high byte first), the slot (1 byte), the number of frames (1 byte), and the time of one frame in milliseconds (2 bytes, high byte first). | Source | Firmware |
 | The data is, for each frame: the length of the image (4 bytes, high byte first), and the image. It goes in parts of 1024 bytes, as the data of an image transfer. | Source | Firmware |
 | The pad shows the frames one after the other, again and again, with no command from the computer, until the slot gets a different image or animation | Source | Firmware |
+| The pad shows the first frame when the data of the animation is there. It decodes the other frames on its second processor, one animation after the other, while it reads the keys and the bytes from the computer. An animation starts when its last frame is decoded. An older firmware decodes all frames first, and reads no key during that time. | Source | Firmware |
 | The pad keeps 24 frames for one slot at most, and one transfer has 1 MiB of data at most. The pad keeps each frame with no compression: 32 KiB for one key face. It has 5 MiB for all frames. | Source | Firmware |
 | The simulator kept an animation of 12 frames on key 1 and a pulse of 10 frames on key 2. It reported 0.8 MB of 5.0 MB frame memory in use. | Measured | Simulator, 2026-12-30 |
+| A pad with a send window of 32 768 bytes took 60 animations with 412 559 bytes of data each in 60 s from a test program. That is 400 KB in one second. In that time the test program sent 6045 service lines, one after each 4 KB, and the pad gave an answer to each of them. The buffer of the pad was not full at any time, and the pad did not start again. | Measured | Real pad, 2026-12-30 |
+| A change to a page with an animation of 4 to 24 frames on each of the 6 keys, 1.13 MB of data together, with OpenCraft in the language Blood: each key showed its still image 0.4 s to 0.5 s after the change. The pad had all data 3.1 s to 3.3 s after the change, and all 6 animations ran 4.5 s to 4.6 s after it. The longest time in which the pad read no key was 0.19 s. The time for the animations is from the frame rate that the pad gives for each key: the pad gives the first value 1 s after the animation starts. | Measured | Real pad with a send window of 32 768 bytes, 3 runs, 2026-12-30 |
+| The same change with a firmware that decoded the frames one at a time between its other work, on one processor: all 6 animations ran 6.0 s after the change. The longest time in which the pad read no key was 0.17 s. | Measured | Real pad with a send window of 32 768 bytes, 2 runs, 2026-12-30 |
+| The same change with the older firmware (a send window of 4096 bytes, and all frames of an animation decoded before the next read) and with no still images first: all 6 animations ran 9.4 s after the change, and the last key was empty until then. The longest time in which the pad read no key was 0.85 s. | Measured | Real pad, 2 runs, 2026-12-30 |
+| With the older firmware, a test program that had 6191 bytes on the way with no answer stopped the serial port of the pad. With 5160 bytes on the way, the port was correct. | Measured | Real pad, 2 runs, 2026-12-30 |
+| The USB driver in the framework of the firmware does not set the size registers of the two transmit FIFOs that the pad uses. The registers keep their power-on values, and each packet from the pad goes through the memory of all FIFOs of the USB chip. With that layout, a pad that gave answers of 76 bytes during the transfer of animations stopped its answers after 11 to 40 of them, in each run. The computer told the pad again and again to clear the endpoint for the answers, and then it read no more bytes from the pad until the pad started again. The pad continued to read. | Measured | Real pad, 2026-12-30 |
+| The firmware sets the layout of the transmit FIFOs each time the driver opens an endpoint. With that correction, the pad gave 24 784 answers one after the other during the transfer of 50 MB, and OpenCraft started 8 times with no new USB connection. | Measured | Real pad, 2026-12-30 |
 
 ## Not known
 
@@ -146,10 +157,9 @@ device keeps. The pad has one.
   the pad with the window. All other measurements are with the simulator.
 - The colours of the printed pad. The colours of the plan are from the
   drawing of the case.
-- The time that the pad needs to take an animation of 24 frames on its
-  serial port.
-- Whether the write limit of 5 seconds is correct for the real pad when it
-  is busy with an animation.
+- Why the serial port of a pad with the older firmware stops when 6191
+  bytes are on the way with no answer. The layout of the transmit FIFOs is
+  a possible cause. Nobody did that test again after the correction.
 
 ## Sources
 

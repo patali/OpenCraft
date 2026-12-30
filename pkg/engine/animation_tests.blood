@@ -60,6 +60,29 @@ priv fn sent_animations(writes: [Vec<u8>]) -> (Vec<SentAnimation>, Vec<u8>) {
     (move animations, move stills)
 }
 
+/// Read the writes of the fake transport: the slot of each transfer in the order of the
+/// transfers, and true if the transfer is an animation.
+priv fn sent_order(writes: [Vec<u8>]) -> Vec<(u8, bool)> {
+    let order: Vec<(u8, bool)> = []
+    let i: u64 = 0u64
+    while i < writes.len() {
+        let report = writes[i]
+        i += 1u64
+        if report.len() < 17u64 { continue }
+        let animation = report[1u64..9u64] == b"CRT\x00\x00ANI"
+        if !animation && report[1u64..9u64] != b"CRT\x00\x00BAT" { continue }
+        // The reports with the data of the transfer.
+        let length = be_u32_at(report, 9u64)
+        let got: u64 = 0u64
+        while got < length && i < writes.len() {
+            got += writes[i].len() - 1u64
+            i += 1u64
+        }
+        order.push((report[13], animation))
+    }
+    order
+}
+
 priv fn take_writes(m: std.sync.Mutex<oc.core.FakeHidState>) -> Vec<Vec<u8>> {
     m.with { s => std.mem.replace(mut s.writes, []) }
 }
@@ -194,11 +217,18 @@ test "an animated file goes to the macrodeck as an animation" {
             assert sent.is_empty()
             assert stills == [1u8]
             assert problem_count(eng.drain_events()) == 0u64
+
+            // A second key with an animation, for the full draw below.
+            assert eng.command(.SetImage { surface: face(4u8), path: .Some(file.clone()) })
+            let (sent, stills) = sent_animations(take_writes(hid_state))
+            assert stills.is_empty()
+            assert sent.len() == 1u64 && sent[0].slot == 4u8
             eng.finish()
         }
 
-        // The animation shows again after a new start of the engine: the full draw has the
-        // animation for the key, and a still image for each other key.
+        // The animations show again after a new start of the engine. The full draw has a
+        // still image for each key first, also for the 2 keys with an animation: no key
+        // stays empty during the transfer of an animation. The animations follow.
         let again = std.sync.Mutex.new(pad_hid())
         defer drop_hid_mu(move again)
         provide { oc.core.HidTransport.Fake(again), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
@@ -206,12 +236,20 @@ test "an animated file goes to the macrodeck as an animation" {
             let desc = start_descriptor(pd)
             let eng = Engine.new(oc.core.Link.new(), move pd, desc, make_test_icons(), [])
             eng.poll(10u64)
-            let (sent, stills) = sent_animations(take_writes(again))
-            assert sent.len() == 1u64
-            assert sent[0].slot == 2u8
+            let writes = take_writes(again)
+            let (sent, stills) = sent_animations(writes)
+            assert sent.len() == 2u64
+            assert sent[0].slot == 2u8 && sent[1].slot == 4u8
             assert sent[0].frames.len() == 3u64
             stills.sort()
-            assert stills == [1u8, 3u8, 4u8, 5u8, 6u8]
+            assert stills == [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+            let order = sent_order(writes)
+            assert order.len() == 8u64
+            for index in 0u64..6u64 {
+                assert !order[index].1
+            }
+            assert order[6].0 == 2u8 && order[6].1
+            assert order[7].0 == 4u8 && order[7].1
             eng.finish()
         }
     }

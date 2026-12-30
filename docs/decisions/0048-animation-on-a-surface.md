@@ -88,6 +88,12 @@ feedback, as on the still image.
 
 - The engine sends a film when it is new or different. It sends the still
   image when a surface has no film now.
+- A film is a large transfer. When the engine sends more than one surface,
+  it sends the still images first, also the still image of each surface
+  with a film. The films follow. Thus each surface shows its picture after
+  a short time, and no surface stays empty during the transfer of a film
+  of a different surface. One film alone goes with no still image before
+  it.
 - The shell gets the still image of each surface, with no film. For an
   animated picture, that is the first frame.
 - If the film is larger than `max_bytes`, the engine sends the still image

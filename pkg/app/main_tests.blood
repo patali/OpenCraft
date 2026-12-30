@@ -70,6 +70,25 @@ test "OPENCRAFT_NO_DEVICE env parsing and HidTransport.Disabled block hardware a
     }
 }
 
+test "a model on a stream gets its address from its variable or from its descriptor" {
+    // No variable: the default address of the model. A start from the Finder or at login has
+    // no variable.
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h")])?) } {
+        let d = stream_devices_from_env()
+        assert d.seats.len() == 1u64
+        assert d.seats[0].descriptor.model == "macrodeck"
+        assert d.seats[0].address_text == "serial"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENCRAFT_MACRODECK", "127.0.0.1:7421")])?) } {
+        let d = stream_devices_from_env()
+        assert d.seats.len() == 1u64
+        assert d.seats[0].address_text == "127.0.0.1:7421"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENCRAFT_MACRODECK", "off")])?) } {
+        assert stream_devices_from_env().seats.len() == 0u64
+    }
+}
+
 test "the assets of a bundle are in its resources" {
     assert bundle_assets_dir("/Applications/OpenCraft.app/Contents/MacOS/opencraft") == .Some("/Applications/OpenCraft.app/Contents/Resources/assets")
     assert bundle_assets_dir("/work/target/release/opencraft") == .None

@@ -26,9 +26,13 @@ namespace oc.core
 //
 // The device must not get more than it can hold. A serial port over USB has no flow control
 // that the device can use, and a device drops the bytes that do not fit in its buffer. Thus the
-// transport sends `SEND_WINDOW` bytes at most, then asks for the version text (0x02) and waits
-// for the answer (0x82) before it sends more. The device answers that request when it has read
-// all the bytes before it, also in the middle of an image.
+// transport sends one send window of bytes at most, then asks for the version text (0x02) and
+// waits for the answer (0x82) before it sends more. The device answers that request when it has
+// read all the bytes before it, also in the middle of an image.
+//
+// The send window is `SEND_WINDOW` bytes. A device that can hold more gives its send window at
+// the end of its version text, as ` w=` and a decimal number: `macrodeck 1 w=32768`. That part
+// is not the version. See `version_parts`.
 
 /// Frame type: one output report.
 pub const FRAME_REPORT: u8 = 0x01u8
@@ -48,8 +52,14 @@ pub const FRAME_NOTE: u8 = 0x8Fu8
 /// The size of each input report from a stream, as the input reports of a HID device have.
 pub const INPUT_REPORT_SIZE: u64 = 512u64
 
-/// The most bytes that are on the way to the device with no answer from it.
+/// The most bytes that are on the way to the device with no answer from it, for a device that
+/// does not give its send window.
 pub const SEND_WINDOW: u64 = 4096u64
+
+/// The smallest and the largest send window that a device can give. A device with a value that
+/// is not in these limits gets `SEND_WINDOW`.
+pub const LOWEST_WINDOW: u64 = 256u64
+pub const HIGHEST_WINDOW: u64 = 1048576u64
 
 /// The largest display message, in bytes.
 pub const DISPLAY_MESSAGE_LIMIT: u64 = 1000u64
@@ -209,6 +219,28 @@ pub fn StreamAddress.text(a: StreamAddress) -> str {
     }
 }
 
+/// The value of the environment variable of a model on a stream that stops the search for a
+/// device of the model.
+pub const ADDRESS_OFF: str = "off"
+
+/// The address of the device of a model on a stream, as text for `StreamAddress.parse`.
+/// `value` is the value of the environment variable of the model
+/// (`StreamLink.address_variable`). With no value, the address is
+/// `StreamLink.default_address`. `.None`: OpenCraft does not look for a device of the model.
+/// That is the result for the value `off`, and for a model with no default address when the
+/// variable has no value.
+pub fn StreamLink.address_text(link: StreamLink, value: Option<str>) -> Option<str> {
+    let given: str = match value {
+        .Some(v) => v.trim(),
+        .None => "",
+    }
+    let text: str = if given.is_empty() { link.default_address.trim() } else { given }
+    if text.is_empty() || text.lower() == ADDRESS_OFF {
+        return .None
+    }
+    .Some(text)
+}
+
 // --- The stream of bytes -------------------------------------------------------
 
 /// A stream of bytes in two directions: a serial port, or a TCP connection.
@@ -365,6 +397,9 @@ pub struct FramedStream {
     unanswered: u64,
     /// The requests for the version text that have no answer yet.
     asks_open: u64,
+    /// The send window of the device: `SEND_WINDOW`, until the device gives a different one in
+    /// its version text.
+    window: u64,
 }
 
 /// Move reports on the open stream `stream`.
@@ -378,7 +413,31 @@ pub fn FramedStream.new(stream: u64) -> FramedStream {
         notes: [],
         unanswered: 0u64,
         asks_open: 0u64,
+        window: SEND_WINDOW,
     }
+}
+
+/// The length of the version in the version text `text`, and the send window of the device.
+/// A device gives its send window at the end of the text, as ` w=` and a decimal number. With
+/// no such part, all the text is the version and the send window is `SEND_WINDOW`.
+pub fn version_parts(text: [u8]) -> (u64, u64) {
+    let n = text.len()
+    let at = n
+    let value = 0u64
+    let scale = 1u64
+    while at > 0u64 && n - at < 8u64 && text[at - 1u64] >= 0x30u8 && text[at - 1u64] <= 0x39u8 {
+        at -= 1u64
+        value += (text[at] - 0x30u8).to_u64() * scale
+        scale *= 10u64
+    }
+    // The 3 bytes before the number are a space, `w` and `=`.
+    if at == n || at < 3u64 || text[at - 3u64] != 0x20u8 || text[at - 2u64] != 0x77u8 || text[at - 1u64] != 0x3Du8 {
+        return (n, SEND_WINDOW)
+    }
+    if value < LOWEST_WINDOW || value > HIGHEST_WINDOW {
+        return (at - 3u64, SEND_WINDOW)
+    }
+    (at - 3u64, value)
 }
 
 /// Write one coded frame of the type `kind` and count it.
@@ -416,6 +475,7 @@ priv fn FramedStream.keep(mut fs: FramedStream, kind: u8, move body: Vec<u8>) {
     if kind == FRAME_INPUT {
         fs.inputs.push_back(move body)
     } else if kind == FRAME_VERSION {
+        fs.window = version_parts(body).1
         fs.version = .Some(move body)
         if fs.asks_open > 0u64 {
             fs.asks_open -= 1u64
@@ -472,7 +532,7 @@ priv fn FramedStream.wait_for_the_device(mut fs: FramedStream) needs { ByteStrea
 
 priv fn FramedStream.send_frame(mut fs: FramedStream, kind: u8, body: [u8]) needs { ByteStream, SleepClock } fails { DeviceError } {
     let coded = encode_frame(kind, body)
-    if fs.unanswered > 0u64 && fs.unanswered + coded.len() > SEND_WINDOW {
+    if fs.unanswered > 0u64 && fs.unanswered + coded.len() > fs.window {
         fs.wait_for_the_device()?
     }
     fs.put(kind, coded)?
@@ -516,7 +576,7 @@ pub fn FramedStream.read_report(
     .None
 }
 
-/// The version text of the device, `max_len` bytes at most.
+/// The version of the device, `max_len` bytes at most: its version text with no send window.
 pub fn FramedStream.ask_version(mut fs: FramedStream, max_len: u64) -> Vec<u8> needs { ByteStream, SleepClock } fails { DeviceError } {
     fs.version = .None
     fs.send_frame(FRAME_ASK_VERSION, [])?
@@ -530,7 +590,7 @@ pub fn FramedStream.ask_version(mut fs: FramedStream, max_len: u64) -> Vec<u8> n
     let .Some(text) = std.mem.replace(mut fs.version, .None) else {
         fail .Transport { message: "the device did not give its version" }
     }
-    let n = std.num.min(text.len(), max_len)
+    let n = std.num.min(version_parts(text).0, max_len)
     text[0u64..n].to_vec()
 }
 
@@ -577,13 +637,15 @@ priv enum SeatState {
 /// One model on a stream, and the place where its device is.
 pub struct StreamSeat {
     pub descriptor: Descriptor,
-    /// The text of the address, as the user gave it.
+    /// The text of the address: the value of the environment variable of the model, or the
+    /// default address of the model.
     pub address_text: str,
     state: SeatState,
     conn: FramedStream,
 }
 
-/// State of `HidTransport.WithStreams`: the models on streams that the user gave an address for.
+/// State of `HidTransport.WithStreams`: the models on streams that have an address. See
+/// `StreamLink.address_text`.
 pub struct StreamDevices {
     pub seats: Vec<StreamSeat>,
 }

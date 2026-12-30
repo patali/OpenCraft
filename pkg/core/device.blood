@@ -219,8 +219,12 @@ pub struct OwnDisplay {
 @derive(Eq, Show)
 pub struct StreamLink {
     /// The environment variable with the address of the device: see `StreamAddress`. With no
-    /// value, OpenCraft does not look for a device of the model.
+    /// value, the address is `default_address`. With the value `off`, OpenCraft does not look
+    /// for a device of the model. See `StreamLink.address_text`.
     pub address_variable: str,
+    /// The address when the environment variable has no value. The empty text: OpenCraft looks
+    /// for a device of the model only when the variable has an address.
+    pub default_address: str,
     /// The version text of a device of the model starts with this text.
     pub version_start: str,
     /// For the address `serial`: the serial port of the device has this text in its name, in
@@ -645,6 +649,8 @@ priv fn macrodeck() -> Descriptor {
         },
         stream: .Some(StreamLink {
             address_variable: "OPENCRAFT_MACRODECK",
+            // The pad on USB. OpenCraft opens a serial port only if its name has `port_text`.
+            default_address: "serial",
             version_start: "macrodeck",
             port_text: "macrodeck",
             // The touch display. With 8 names of 24 characters, a display message is below

@@ -300,6 +300,84 @@ test "the device gets one window and then must answer" {
     }
 }
 
+test "the send window in a version text" {
+    assert version_parts(b"macrodeck 1") == (11u64, SEND_WINDOW)
+    assert version_parts(b"macrodeck 1 w=32768") == (11u64, 32768u64)
+    assert version_parts(b"macrodeck 1 w=256") == (11u64, 256u64)
+    assert version_parts(b"macrodeck 1 w=1048576") == (11u64, 1048576u64)
+    // A value that is not in the limits is not used, and it is not a part of the version.
+    assert version_parts(b"macrodeck 1 w=64") == (11u64, SEND_WINDOW)
+    assert version_parts(b"macrodeck 1 w=0") == (11u64, SEND_WINDOW)
+    assert version_parts(b"macrodeck 1 w=2000000") == (11u64, SEND_WINDOW)
+    // Only the end of the text, and only with the 3 bytes before the number.
+    assert version_parts(b"macrodeck 1 w=32768 x") == (21u64, SEND_WINDOW)
+    assert version_parts(b"macrodeck 1 w=") == (14u64, SEND_WINDOW)
+    assert version_parts(b"macrodeck 1 w32768") == (18u64, SEND_WINDOW)
+    assert version_parts(b"macrodeck 1 x=32768") == (19u64, SEND_WINDOW)
+    assert version_parts(b"w=32768") == (7u64, SEND_WINDOW)
+    assert version_parts(b" w=999999999") == (12u64, SEND_WINDOW)
+    assert version_parts(b"32768") == (5u64, SEND_WINDOW)
+    assert version_parts(b"") == (0u64, SEND_WINDOW)
+}
+
+test "property: version_parts never traps and its window is in the limits" {
+    verify.property(verify.TrialOptions { seed: 7403u64, trials: 400u64, name: "version-parts" }) { mut t =>
+        // Arbitrary bytes, and then often the start of a send window and some digits.
+        let len = t.pick(24u64)
+        let text: Vec<u8> = Vec.with_capacity(len + 16u64)
+        for _ in 0u64..len {
+            text.push(t.pick(256u64).to_u8())
+        }
+        if t.pick(4u64) > 0u64 {
+            text.push_bytes(b" w=")
+        }
+        for _ in 0u64..t.pick(12u64) {
+            text.push(0x30u8 + t.pick(10u64).to_u8())
+        }
+        let parts = version_parts(text)
+        parts.0 <= text.len() && (parts.1 == SEND_WINDOW || (parts.1 >= LOWEST_WINDOW && parts.1 <= HIGHEST_WINDOW))
+    }
+}
+
+test "a device that gives a larger send window gets more before it must answer" {
+    // The device gives a send window of 8192 bytes in its version text: 7 reports of 1024 bytes
+    // fit in it. The version that the caller gets has no send window in it.
+    let s0 = FakeStreamState.new()
+    s0.push_frame(FRAME_VERSION, b"macrodeck 1 w=8192")
+    s0.push_frame(FRAME_VERSION, b"macrodeck 1 w=8192")
+    let st = std.sync.Mutex.new(move s0)
+    defer drop_stream_mutex(move st)
+    let clk = std.sync.Mutex.new(FakeClockState.new())
+    defer drop_stream_clock(move clk)
+    provide { ByteStream.Fake(st), SleepClock.Fake(clk) } {
+        let fs = FramedStream.new(1u64)
+        assert fs.ask_version(20u64)? == b"macrodeck 1"
+        let report = full_report()
+        for _ in 0u64..9u64 {
+            fs.write_report(report)?
+        }
+        let frames = st.with { s => s.written_frames() }
+        assert frame_kinds(frames) == [
+            FRAME_ASK_VERSION,
+            FRAME_REPORT, FRAME_REPORT, FRAME_REPORT, FRAME_REPORT, FRAME_REPORT, FRAME_REPORT, FRAME_REPORT,
+            FRAME_ASK_VERSION,
+            FRAME_REPORT, FRAME_REPORT,
+        ]
+
+        // A device that gives no send window later has `SEND_WINDOW` again.
+        st.with { s => s.push_frame(FRAME_VERSION, b"macrodeck 1") }
+        assert fs.ask_version(20u64)? == b"macrodeck 1"
+        st.with { s => s.push_frame(FRAME_VERSION, b"macrodeck 1") }
+        let before = st.with { s => s.written_frames().len() }
+        for _ in 0u64..4u64 {
+            fs.write_report(report)?
+        }
+        let after = st.with { s => s.written_frames() }
+        let kinds = frame_kinds(after[before..after.len()])
+        assert kinds == [FRAME_REPORT, FRAME_ASK_VERSION, FRAME_REPORT, FRAME_REPORT, FRAME_REPORT]
+    }
+}
+
 test "a closed stream is a disconnection" {
     let s0 = FakeStreamState.new()
     s0.closed = true
@@ -444,6 +522,7 @@ test "macrodeck descriptor layout and input codes" {
     assert desc.settings == SettingsSupport { lowest_brightness: 5u8, knob_lights: 0u8, haptic: false }
     let .Some(link) = desc.stream else { assert false; return }
     assert link.address_variable == "OPENCRAFT_MACRODECK"
+    assert link.default_address == "serial"
 
     let seen: Set<u8> = Set.new()
     for c in desc.controls {
@@ -633,6 +712,36 @@ test "a device on a serial port must give the version text of the model" {
         assert again.len() == 1u64
         assert st.with { s => s.open_count == 5u64 && s.close_count == 4u64 }
     }
+}
+
+test "a model on a stream has its default address when its variable has no value" {
+    let .Some(link) = macrodeck_descriptor().stream else { assert false; return }
+    // No variable, or a variable with no text: the pad on USB.
+    assert link.address_text(.None) == .Some("serial")
+    assert link.address_text(.Some("")) == .Some("serial")
+    assert link.address_text(.Some("  ")) == .Some("serial")
+    // The value of the variable is the address, with no spaces around it.
+    assert link.address_text(.Some("127.0.0.1:7421")) == .Some("127.0.0.1:7421")
+    assert link.address_text(.Some(" serial:/dev/cu.usbmodem1 ")) == .Some("serial:/dev/cu.usbmodem1")
+    // A text that is no address stays, so that the user gets the error message.
+    assert link.address_text(.Some("usb")) == .Some("usb")
+    // `off` stops the search.
+    assert link.address_text(.Some("off")).is_none()
+    assert link.address_text(.Some(" OFF ")).is_none()
+    assert StreamAddress.parse(link.default_address) == .Some(.FirstSerial)
+
+    // A model with no default address: only the variable gives an address.
+    let only_variable = StreamLink {
+        address_variable: link.address_variable.clone(),
+        default_address: "",
+        version_start: link.version_start.clone(),
+        port_text: link.port_text.clone(),
+        display: .None,
+    }
+    assert only_variable.address_text(.None).is_none()
+    assert only_variable.address_text(.Some("")).is_none()
+    assert only_variable.address_text(.Some("serial")) == .Some("serial")
+    assert only_variable.address_text(.Some("off")).is_none()
 }
 
 test "an address that has no form and a port that does not open are errors" {

@@ -1110,16 +1110,15 @@ priv fn drop_stream_devices(move m: std.sync.Mutex<oc.core.StreamDevices>) {
     let _ = std.sync.Mutex.into_inner(move m)
 }
 
-/// The devices that are not HID devices: each model on a stream that has an address in its
-/// environment variable. See `oc.core.StreamLink`.
+/// The devices that are not HID devices: each model on a stream that has an address. The
+/// address is the value of the environment variable of the model, or the default address of
+/// the model. See `oc.core.StreamLink.address_text`.
 pub fn stream_devices_from_env() -> oc.core.StreamDevices needs { std.sys.Env } {
     let out = oc.core.StreamDevices.new()
     for d in oc.core.descriptors() {
         if d.stream is .Some(link) {
-            if std.sys.Env.var(link.address_variable) is .Some(text) {
-                if !text.trim().is_empty() {
-                    out.add(d, text)
-                }
+            if link.address_text(std.sys.Env.var(link.address_variable)) is .Some(text) {
+                out.add(d, text)
             }
         }
     }
