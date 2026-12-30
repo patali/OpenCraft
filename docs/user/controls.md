@@ -513,8 +513,7 @@ To give each knob light a colour:
 1. On the card **Knob lights**, click **Colours**.
 2. Click the circle of a knob. The first circle is knob 1.
 3. Click a colour. Or type a colour in the form `#RRGGBB`, for example
-   `#FF8000`, and push Return.
-4. Push Escape to close the colours.
+   `#FF8000`, and push Return. The colours close.
 
 A black knob light is off. If all knob lights are black, all knob lights are
 off.

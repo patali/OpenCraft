@@ -53,6 +53,8 @@ priv fn use_kind(mut s: ViewState, at: ActionPath, kind: str) {
 
 /// Apply one UI `Msg` to `ViewState`, queuing engine commands onto `s.pending_commands`.
 pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // Command-C in a text field with no selection must not copy the control.
+    if msg is .CopyControl && s.keyboard.is_field && s.keyboard.source == .Key { return move cmds }
     let field = msg.typed_field()
     if field != s.typed_field {
         if s.typed_field is .Some(_) { s.queue(.EndTextEdit) }
@@ -66,12 +68,33 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
     if s.name_edit is .Some(_) && !(msg is .TypeName { .. } | .ConfirmName | .CancelName | .StartName { .. } | .Noop) { save_name(mut s) }
     let first = s.pending_commands.len()
     let modal = s.modal
+    let sheets = s.sheet_count()
     let after = apply_msg(mut s, move msg, move cmds)
     s.ask_permission(first)
-    // The keyboard goes into a new sheet, and back to the window after the last one.
-    if s.modal != modal && s.name_edit is .None { after.focus(first_focus(s.modal)) }
+    if s.modal != modal {
+        let next = s.next_focus(sheets)
+        if s.name_edit is .None { after.focus(next) }
+    }
     s.ask_runtime_choices()
     after
+}
+
+/// The control that gets the keyboard after the sheets changed: the first control of a new sheet,
+/// or the control that opened the closed sheet. A sheet that the pointer opened or closed gives no
+/// control the keyboard, so no focus ring shows. `before` is the earlier count of the sheets.
+priv fn ViewState.next_focus(mut s: ViewState, before: u64) -> ui.Id {
+    let count = s.sheet_count()
+    let by_pointer = s.keyboard.source == .Pointer
+    if count > before {
+        s.sheet_openers.truncate(before)
+        while s.sheet_openers.len() < before { s.sheet_openers.push(ui.Id.none()) }
+        s.sheet_openers.push(if by_pointer || s.keyboard.is_field { ui.Id.none() } else { s.keyboard.id })
+    } else if count < before {
+        let opener = if count < s.sheet_openers.len() { s.sheet_openers[count] } else { ui.Id.none() }
+        s.sheet_openers.truncate(count)
+        if !by_pointer && !opener.is_none() { return opener }
+    }
+    first_focus(s.modal)
 }
 
 /// The control that gets the keyboard when a sheet opens.
@@ -825,8 +848,12 @@ priv fn bind_keys(mut v: ui.View<Msg>, s: ViewState) {
         v.key(.Down, ui.Mods {}, .PickerMove { delta: 1 })
         v.key(.Enter, ui.Mods {}, .PickerAccept)
     }
+    if s.modal == .Settings { v.key(.Enter, ui.Mods {}, .CloseModal) }
     // The next letter then starts a new step of the history.
-    if s.typed_field is .Some(_) && s.modal != .ProfileSheet { v.key(.Enter, ui.Mods {}, .EndTyping) }
+    let is_colour = match s.draft { .Some(d) => typed_colour(d.text) is .Some(_), .None => false }
+    if s.modal == .ColourPicker && is_colour {
+        v.key(.Enter, ui.Mods {}, .CloseModal)
+    } else if s.typed_field is .Some(_) && s.modal != .ProfileSheet && s.modal != .Settings { v.key(.Enter, ui.Mods {}, .EndTyping) }
     if s.modal != .None { return }
 
     v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)

@@ -2,7 +2,7 @@
 /// Dispatches `ctl` and `mcp` BEFORE taking any lock, opening any device, or creating a window.
 namespace oc.app
 
-pub const APP_VERSION: str = "0.8.2"
+pub const APP_VERSION: str = "0.8.3"
 priv const LOCK_FILE_NAME: str = "opencraft.lock"
 /// Name of the executable in the application bundle.
 priv const PROCESS_NAME: str = "opencraft"
@@ -638,6 +638,7 @@ priv fn run_gui_app(
             for msg in std.mem.replace(mut app.state.shell_msgs, []) {
                 scene.later.push(ui.engine.Later<Msg> { due_ns: 0u64, msg: msg.clone() })
             }
+            app.state.note_keyboard(scene, .Menu)
             scene.input_with(mut app.state, ui.Input.Tick { now_ns: scene.now_ns }, draw, update)
             if scene.quit { break }
             dirty = true
@@ -781,6 +782,7 @@ priv fn run_gui_app(
         let alive = true
         for i in 0u64..n {
             let ev = into[i]
+            app.state.note_keyboard(scene, if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP { .Pointer } else { .Key })
             if ev.kind == ui.engine.EV_QUIT && ev.mods & ui.QUIT_APP == 0u32 {
                 // The red button and Command-W. The device must continue to operate.
                 shown = false

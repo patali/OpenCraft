@@ -175,7 +175,6 @@ priv fn draw_action_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Actio
 priv fn draw_step_handle(mut v: ui.View<Msg>, p: Palette, at: ActionPath, key: str, index: u64, count: u64) {
     if count < 2u64 { return }
     v.row("handle", ui.Box { w: .Fixed { pt: SPACE_16 }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center }) { mut v =>
-        oc_name(mut v, "Drag to reorder")
         v.on_drag(|ev| match ev.kind {
             .Start => .None,
             .Move => {
@@ -186,6 +185,7 @@ priv fn draw_step_handle(mut v: ui.View<Msg>, p: Palette, at: ActionPath, key: s
             .End => .Some(.DropStep),
             .Cancel => .Some(.CancelStepDrag),
         })
+        oc_name(mut v, "Drag to reorder")
         oc_symbol(mut v, "s", "line.3.horizontal", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_tertiary.to_ui())
     }
 }

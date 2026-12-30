@@ -470,9 +470,8 @@ priv fn press_enter(mut scene: ui.Scene<Msg>, mut s: ViewState) {
     scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, update)
 }
 
-test "Return in the title ends its step of the history and keeps the keyboard there" {
-    let s = make_sample_state()
-    s.select_control(oc.core.ControlId.new(.Key, 2u8))
+/// The engine tells the face of the selected surface. The cards then have its title.
+priv fn show_empty_face(mut s: ViewState) {
     let .Some(sid) = s.selected_surface else { assert false; return }
     s.apply_event(.Surface(oc.engine.SurfaceState {
         id: sid,
@@ -482,6 +481,12 @@ test "Return in the title ends its step of the history and keeps the keyboard th
         on_image_size: .None,
         states: .None,
     }), 100u64)
+}
+
+test "Return in the title ends its step of the history and keeps the keyboard there" {
+    let s = make_sample_state()
+    s.select_control(oc.core.ControlId.new(.Key, 2u8))
+    show_empty_face(mut s)
     let sh = ui.FakeShell {}
     let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -625,4 +630,206 @@ test "the icon picker has the groups of the icons, a search and the newest icons
         assert icon_count_text(1u64) == "1 icon"
         assert icon_count_text(1_018u64) == "1,018 icons"
     }
+}
+
+priv fn open_scene(s: ViewState) -> ui.Scene<Msg> {
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene
+}
+
+/// One input as the loop of the window sends it, and the next frame.
+priv fn send_input(mut s: ViewState, mut scene: ui.Scene<Msg>, source: InputSource, ev: ui.Input) {
+    let sh = ui.FakeShell {}
+    s.note_keyboard(scene, source)
+    scene.input_with(mut s, ev, draw, update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// A command of a menu of macOS, as the loop of the window sends it.
+priv fn choose_menu(mut s: ViewState, mut scene: ui.Scene<Msg>, move msg: Msg) {
+    scene.later.push(ui.engine.Later<Msg> { due_ns: 0u64, msg: move msg })
+    send_input(mut s, mut scene, .Menu, .Tick { now_ns: scene.now_ns })
+}
+
+priv fn push_key(mut s: ViewState, mut scene: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) {
+    send_input(mut s, mut scene, .Key, .Key { key, mods })
+}
+
+priv fn drag_pointer(mut s: ViewState, mut scene: ui.Scene<Msg>, from: (f32, f32), to: (f32, f32)) {
+    send_input(mut s, mut scene, .Pointer, .Move { x: from.0, y: from.1 })
+    send_input(mut s, mut scene, .Pointer, .Down { x: from.0, y: from.1 })
+    for i in 1u64..11u64 {
+        let part = i.to_f32() / 10.0
+        send_input(mut s, mut scene, .Pointer, .Move { x: from.0 + (to.0 - from.0) * part, y: from.1 + (to.1 - from.1) * part })
+    }
+    send_input(mut s, mut scene, .Pointer, .Up { x: to.0, y: to.1 })
+}
+
+priv fn click_on(mut s: ViewState, mut scene: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = scene.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    send_input(mut s, mut scene, .Pointer, .Move { x, y })
+    send_input(mut s, mut scene, .Pointer, .Down { x, y })
+    send_input(mut s, mut scene, .Pointer, .Up { x, y })
+}
+
+priv fn studio_id() -> ui.Id { ui.key("root").child("shell").child("studio") }
+
+priv fn title_id() -> ui.Id {
+    studio_id().child("foot").child("cards").child("appearance").child("body").child("r").child("c").child("title").child("face_title")
+}
+
+test "the keyboard goes back to the control that opened a sheet with a key" {
+    let search = studio_id().child("toolbar").child("search")
+    let s = make_sample_state()
+    let scene = open_scene(s)
+    scene.input_with(mut s, .Focus { id: search }, draw, update)
+    assert scene.focused() == search
+
+    push_key(mut s, mut scene, .Enter, ui.Mods {})
+    assert s.modal == .Palette
+    assert scene.focused() != search
+    push_key(mut s, mut scene, .Escape, ui.Mods {})
+    assert s.modal == .None
+    assert scene.focused() == search
+
+    // The menus of macOS send Command-K and Command-comma.
+    choose_menu(mut s, mut scene, .OpenSettings { pane: s.shell.settings_pane })
+    push_key(mut s, mut scene, .Tab, ui.Mods {})
+    push_key(mut s, mut scene, .Enter, ui.Mods {})
+    assert s.modal == .None
+    assert scene.focused() == search
+}
+
+test "a sheet that the pointer opened or closed gives no control the keyboard" {
+    let search = studio_id().child("toolbar").child("search")
+    let s = make_sample_state()
+    let scene = open_scene(s)
+    click_on(mut s, mut scene, search)
+    assert s.modal == .Palette
+    push_key(mut s, mut scene, .Escape, ui.Mods {})
+    assert s.modal == .None
+    assert scene.focused().is_none()
+
+    scene.input_with(mut s, .Focus { id: search }, draw, update)
+    push_key(mut s, mut scene, .Enter, ui.Mods {})
+    assert s.modal == .Palette
+    send_input(mut s, mut scene, .Pointer, .Move { x: 4.0, y: WINDOW_HEIGHT - 4.0 })
+    send_input(mut s, mut scene, .Pointer, .Down { x: 4.0, y: WINDOW_HEIGHT - 4.0 })
+    send_input(mut s, mut scene, .Pointer, .Up { x: 4.0, y: WINDOW_HEIGHT - 4.0 })
+    assert s.modal == .None
+    assert scene.focused().is_none()
+}
+
+test "Tab stays in a sheet, and Return clicks Done from each control" {
+    let s = make_sample_state()
+    s.modal = .Settings
+    let scene = open_scene(s)
+    for i in 0u64..40u64 {
+        push_key(mut s, mut scene, .Tab, ui.Mods {})
+        assert s.modal == .Settings
+        assert !scene.focused().is_none()
+        assert scene.focused() != studio_id().child("toolbar").child("search")
+    }
+    push_key(mut s, mut scene, .Enter, ui.Mods {})
+    assert s.modal == .None
+}
+
+test "Return after a correct colour closes the colours, and a wrong one keeps them open" {
+    for sample in [("#FF8000", ActiveModal.None), ("#FF", ActiveModal.ColourPicker)] {
+        let s = make_sample_state()
+        s.select_control(oc.core.ControlId.new(.Key, 1u8))
+        let scene = open_scene(s)
+        choose_menu(mut s, mut scene, .OpenColourPicker { target: .Fill })
+        let field = ui.key("root").child("colour_picker").child("mid").child("card").child("own").child("hex")
+        scene.input_with(mut s, .Focus { id: field }, draw, update)
+        assert scene.focused() == field
+        send_input(mut s, mut scene, .Key, .Commit { text: sample.0.clone() })
+        push_key(mut s, mut scene, .Enter, ui.Mods {})
+        assert s.modal == sample.1
+    }
+}
+
+test "the title keeps the keys of the Edit menu while it has the keyboard" {
+    let s = make_sample_state()
+    s.select_control(oc.core.ControlId.new(.Key, 2u8))
+    show_empty_face(mut s)
+    let scene = open_scene(s)
+    scene.input_with(mut s, .Focus { id: title_id() }, draw, update)
+    assert scene.focused() == title_id()
+    s.pending_commands.clear()
+    let cmd = ui.Mods { cmd: true }
+    push_key(mut s, mut scene, .Delete, ui.Mods {})
+    push_key(mut s, mut scene, .Backspace, ui.Mods {})
+    push_key(mut s, mut scene, .Char { ch: 'c' }, cmd)
+    push_key(mut s, mut scene, .Char { ch: 'v' }, cmd)
+    push_key(mut s, mut scene, .Char { ch: 'z' }, cmd)
+    assert s.pending_commands.is_empty()
+    assert s.host_requests.is_empty()
+
+    // The menu of the control still copies the control.
+    choose_menu(mut s, mut scene, .CopyControl)
+    assert s.host_requests.len() == 1u64
+}
+
+test "the pointer drags a key onto a key, a page onto a page, and the edge of the sidebar" {
+    let s = make_sample_state()
+    let key = oc.core.ControlId.new(.Key, 1u8)
+    let to = oc.core.ControlId.new(.Key, 3u8)
+    s.show_binding(oc.engine.BindingState { binding: s.active_binding_id(key, .Press), action: .Some(oc.engine.Action.new("open_app")), available: true, inert_by: .None })
+    s.view_size = ui.Size { w: WINDOW_WIDTH, h: WINDOW_HEIGHT }
+    assert s.has_content(key)
+    let scene = open_scene(s)
+    let rig = deck_rig(s.theme_mode)
+    let z = studio_of(s, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let layout = oc.engine.DeviceLayout.from_descriptor(oc.core.descriptors()[0u64])
+    let at: Vec<(f32, f32)> = []
+    for number in [1u8, 3u8] {
+        let .Some(slot) = surface_slot(layout, oc.core.SurfaceId.new(.KeyFace, number), rig) else { assert false; return }
+        let y = slot.row.y + slot.row.h * 0.4
+        at.push((z.mid_x + slot.u * rig.scale_at(y) * z.f, z.deck_y + y * z.f))
+    }
+    s.pending_commands.clear()
+    drag_pointer(mut s, mut scene, at[0u64], at[1u64])
+    let has_moved = for c in s.pending_commands {
+        if c is .AtPlace { commands, .. } { if commands[0u64] is .MoveControl { from, to: end } { if from == key && end == to { break true } } }
+    } else { false }
+    assert has_moved
+    assert s.selected_control == .Some(to)
+
+    let s = make_sample_state()
+    s.shell.panes.sidebar_visible = true
+    let scene = open_scene(s)
+    let workspace = ui.key("root").child("shell").child("workspace")
+    let tree = workspace.child("sidebar").child("tree")
+    let .Some(first) = scene.rect_of(tree.child("page_0")) else { assert false; return }
+    let .Some(second) = scene.rect_of(tree.child("page_1")) else { assert false; return }
+    s.pending_commands.clear()
+    drag_pointer(mut s, mut scene, (first.x + 60.0, first.y + 10.0), (second.x + 60.0, second.y + 12.0))
+    let page_moved = for c in s.pending_commands { if c is .MovePage { page, to: end } { if page == 0u64 && end == 1u64 { break true } } } else { false }
+    assert page_moved
+
+    let .Some(edge) = scene.rect_of(workspace.child("edge")) else { assert false; return }
+    let width = s.shell.panes.sidebar_width
+    drag_pointer(mut s, mut scene, (edge.x + 2.0, edge.y + 200.0), (edge.x + 32.0, edge.y + 200.0))
+    assert s.shell.panes.sidebar_width == width + 30.0
+}
+
+test "the pointer drags the handle of a step to a different place in the list" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    let steps = [oc.engine.Action.new(oc.actions.KIND_CLOSE_FOLDER.clone()), oc.engine.Action.new(oc.actions.KIND_SCREEN_OFF.clone()), oc.engine.Action.new(oc.actions.KIND_CLOCK.clone())]
+    bind(mut s, TEST_KEY, .Press, oc.engine.Action.with_settings(oc.actions.KIND_SEQUENCE.clone(), [("actions", oc.engine.action_list_to_value(steps))]))
+    s.set_open_card(TEST_KEY, .Some(.Press))
+    s.modal = .ActionDetails
+    let scene = open_scene(s)
+    let list = ui.key("root").child("action_sheet").child("mid").child("card").child("form").child("field_actions")
+    let .Some(from) = scene.rect_of(list.index(0u64).child("handle")) else { assert false; return }
+    let .Some(to) = scene.rect_of(list.index(2u64).child("handle")) else { assert false; return }
+    drag_pointer(mut s, mut scene, (from.x + from.w * 0.5, from.y + from.h * 0.5), (to.x + to.w * 0.5, to.y + to.h * 0.5))
+    let .Some(now) = s.action_of(ActionPath.root(TEST_KEY, .Press)) else { assert false; return }
+    let order = contained_actions(now, "actions")
+    assert order[0u64].kind == oc.actions.KIND_SCREEN_OFF && order[2u64].kind == oc.actions.KIND_CLOSE_FOLDER
 }

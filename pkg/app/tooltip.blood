@@ -13,6 +13,8 @@ pub struct Tooltip { text: str, rect: ui.Rect }
 
 /// Give the open control a name. A control that shows only a symbol needs one: the toolkit takes the
 /// name for VoiceOver from the texts in the control, so the name is also a text without a colour.
+/// Add the handlers and the state of the control before this call: after it, the toolkit gives them
+/// to the text.
 pub fn oc_name(mut v: ui.View<Msg>, name: str) {
     v.describe_click_label(name)
     let st = v.style(ui.Style { color: .Some(no_ink()), font: font_badge() })

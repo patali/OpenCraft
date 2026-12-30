@@ -48,6 +48,17 @@ pub struct IconThumbSlot {
     tex_id: u32,
 }
 
+@derive(Copy, Eq, Show)
+pub enum InputSource { Key, Pointer, Menu }
+
+/// The control with the keyboard at the start of an input, and the source of that input.
+@derive(Copy)
+pub struct KeyboardFocus {
+    id: ui.Id = ui.Id.none(),
+    is_field: bool = false,
+    source: InputSource = .Pointer,
+}
+
 /// Native file dialog requested by `update` and executed by the live shell loop.
 pub enum PendingDialog {
     None,
@@ -262,6 +273,9 @@ pub struct ViewState {
     modal_target_profile: str = "",
     /// Sheets below the open sheet. A picker goes back to the sheet that opened it.
     modal_below: Vec<ActiveModal> = [],
+    /// For each open sheet, the control that opened it with the keyboard.
+    sheet_openers: Vec<ui.Id> = [],
+    keyboard: KeyboardFocus = KeyboardFocus {},
     colour_target: ColourTarget = .Fill,
     app_target: Option<AppTarget> = .None,
     removal: Removal = .None,
@@ -471,6 +485,16 @@ pub fn ViewState.close_all_modals(mut s: ViewState) {
     // The first start ends only with a profile.
     s.modal = if s.in_first_start() { .FirstStart } else { .None }
     s.modal_below.clear()
+}
+
+pub fn ViewState.note_keyboard(mut s: ViewState, scene: ui.Scene<Msg>, source: InputSource) {
+    let id = scene.focused()
+    let is_field = match scene.eph.caret { .Some(c) => c.field == id, .None => false }
+    s.keyboard = KeyboardFocus { id: if scene.focus_visible() { id } else { ui.Id.none() }, is_field, source }
+}
+
+pub fn ViewState.sheet_count(s: ViewState) -> u64 {
+    if s.modal == .None { 0u64 } else { s.modal_below.len() + 1u64 }
 }
 
 priv fn ViewState.shows_profile_sheet(s: ViewState) -> bool {

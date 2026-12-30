@@ -179,8 +179,8 @@ priv fn draw_icon_cell(mut v: ui.View<Msg>, s: ViewState, p: Palette, name: str,
     })
     v.stack("ic_${name}", ui.Box { w: .Fill, h: .Fixed { pt: ICON_CELL_HEIGHT }, style: cell }) { mut v =>
         v.on_click(.SetFaceIcon { name: name.clone() })
-        oc_name(mut v, name.replace("-", " "))
         v.describe_radio(is_selected)
+        oc_name(mut v, name.replace("-", " "))
         v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             if s.find_icon_thumb(name, if is_selected { SELECTED_ICON_INK } else { s.icon_ink() }) is .Some(tex) {
                 v.image("svg", ui.Size { w: ICON_CELL_ICON, h: ICON_CELL_ICON }, ui.ImageId { raw: tex })
@@ -249,8 +249,8 @@ pub fn draw_icon_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: The
                     let side: ui.Sizing = .Fixed { pt: WIDTH_COLOUR_CIRCLE + SPACE_2 }
                     v.stack("col_${hex}", ui.Box { w: side, h: side, style: dot }) { mut v =>
                         v.on_click(.PickColour { target: .Icon, hex: if hex == ICON_COLOUR_AUTO { .None } else { .Some(hex) } })
-                        oc_name(mut v, "Icon colour ${rgb_of_hex(hex).to_hex()}")
                         v.describe_radio(is_sel)
+                        oc_name(mut v, "Icon colour ${rgb_of_hex(hex).to_hex()}")
                     }
                 }
             }

@@ -4,6 +4,19 @@ This file lists the changes for each version. Its form follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.3] - 2026-12-30
+
+### Fixed
+
+- A drag moves a key onto a different key again, and the handle of a step
+  moves the step in its list.
+- Return clicks **Done** in Settings, and closes the colours after a correct
+  colour.
+- After a sheet that you opened with the keyboard closes, the keyboard goes
+  back to the control that opened it.
+- Command-C in a text field with no selected text does not copy the control.
+- VoiceOver tells which icon and which icon colour is selected.
+
 ## [0.8.2] - 2026-12-30
 
 ### Added

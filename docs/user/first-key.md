@@ -372,8 +372,9 @@ with the keyboard.
 - The control with the focus has a ring. The ring shows only when you use the
   keyboard.
 - In a sheet, Return clicks the main button (for example **Done**), and
-  Escape closes the sheet. If the sheet opened from a different sheet, that
-  sheet shows again.
+  Escape closes the sheet. If you opened the sheet with the keyboard, the
+  control that opened it gets the focus. If the sheet opened from a different
+  sheet, that sheet shows again.
 - The controls of the device picture are not in the Tab order. Use
   Command-K: type `key 3` to select a key, or the name of an action to set
   it. See [The command palette](#the-command-palette-command-k).
