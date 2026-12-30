@@ -24,6 +24,8 @@ gets each message. See [The log file](background.md#the-log-file).
 | "OpenCraft found the device, but cannot open it", "OpenCraft has a problem with the device" | OpenCraft cannot operate the device | See [The device is not found](#the-device-is-not-found) |
 | "OpenCraft could not use the profile file" | The profile file has an error, or a newer version of OpenCraft wrote it | OpenCraft keeps the file with a different name, and starts with an empty profile. The message gives the name of the file. |
 | "OpenCraft could not use the image" | The file is not a PNG, JPEG, BMP, WebP, or TIFF image | Select a different file |
+| "The animation of", and then "is too large for the device" | The animated image of a key has more data than the device takes in one transfer. The device shows the first frame. | Use an animated image with less detail in its picture |
+| "OpenCraft could not show the animation of", "OpenCraft could not make the animation of" | OpenCraft cannot read the frames of the animated image, or cannot make the images for the device. The device shows the first frame. | Select the image file again, or use a different file |
 | "OpenCraft could not import the profile" | The file is not a profile file of OpenCraft, it is too large, it has an error, a newer version of OpenCraft made it, or its profile is for a different device model. The message gives the cause. | Export the profile again, or use a newer version of OpenCraft. See [Export and import a profile](controls.md#export-and-import-a-profile). |
 | "OpenCraft could not export the profile" | OpenCraft cannot write the file, for example in a folder that you cannot change | Select a different folder |
 | "OpenCraft did not add the link, because the application has no bundle identifier" | The application file has no bundle identifier, so OpenCraft cannot link it | Select a different application |
@@ -200,8 +202,14 @@ These limits apply to this version of OpenCraft:
   and give the bar panels no fill.
 - A swipe has no position. Thus a swipe does the same action on all of the
   touch bar.
-- Key faces, bar panels, and page backgrounds show still images only.
-  Animation and video are not possible.
+- Key faces, bar panels, and page backgrounds of the N4 Pro show still
+  images only. An animated GIF shows its first frame. Video is not possible.
+  A device that keeps the frames of an animation, for example the macrodeck,
+  shows an animated GIF on a key.
+- Only a GIF is an animated image. An animated PNG and an animated WebP show
+  their first frame on each device.
+- The device picture in the window shows the first frame of an animated
+  image.
 - OpenCraft does not change the start logo of the device.
 - OpenCraft has no plug-ins. It cannot use plug-ins of VSD Craft or of the
   Stream Deck software.

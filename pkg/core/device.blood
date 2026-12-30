@@ -211,6 +211,17 @@ pub struct StreamLink {
     pub port_text: str,
 }
 
+/// What a device model can do with an animation on a surface: the device keeps the frames and
+/// shows them by itself. See `animation.blood` and `Device.send_animation`.
+@derive(Copy, Eq, Show)
+pub struct AnimationSupport {
+    /// The largest number of frames for one surface. With this number on each surface, the
+    /// device has memory for all of them.
+    pub max_frames: u8,
+    /// The largest size of the data of one animation transfer, in bytes.
+    pub max_bytes: u32,
+}
+
 /// Static data describing one device model.
 /// All model-specific facts live exclusively in the descriptor table below
 /// (architecture rule 4).
@@ -227,6 +238,9 @@ pub struct Descriptor {
     pub settings: SettingsSupport,
     /// `.Some`: the model is not a HID device. The computer reaches it on a stream of bytes.
     pub stream: Option<StreamLink>,
+    /// `.Some`: the model shows an animation on a surface by itself. `.None`: the model shows
+    /// only still images, as the models of the StreamDock protocol do.
+    pub animation: Option<AnimationSupport>,
 }
 
 pub fn Descriptor.surface(d: Descriptor, id: SurfaceId) -> Option<Surface> {
@@ -530,6 +544,10 @@ priv fn macrodeck() -> Descriptor {
             version_start: "macrodeck",
             port_text: "macrodeck",
         }),
+        // The pad keeps the frames of each animation with no compression: 32 KiB for one frame
+        // of a key. It has 5 MiB for all frames. 24 frames on each of the 6 keys are 4.5 MiB.
+        // One transfer has at most 1 MiB of data.
+        animation: .Some(AnimationSupport { max_frames: 24u8, max_bytes: 1048576u32 }),
     }
 }
 
@@ -548,6 +566,7 @@ pub fn descriptors() -> Vec<Descriptor> {
             controls: controls.clone(),
             settings: N4PRO_SETTINGS,
             stream: .None,
+            animation: .None,
         },
         Descriptor {
             name: "StreamDock N4 Pro (0x1008)",
@@ -559,6 +578,7 @@ pub fn descriptors() -> Vec<Descriptor> {
             controls: controls.clone(),
             settings: N4PRO_SETTINGS,
             stream: .None,
+            animation: .None,
         },
         Descriptor {
             name: "StreamDock N4 Pro (0x1021)",
@@ -570,6 +590,7 @@ pub fn descriptors() -> Vec<Descriptor> {
             controls: move controls,
             settings: N4PRO_SETTINGS,
             stream: .None,
+            animation: .None,
         },
         macrodeck(),
     ]

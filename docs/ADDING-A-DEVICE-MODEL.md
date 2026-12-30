@@ -87,8 +87,9 @@ your data.
 4. Add a first descriptor to `descriptors` in `pkg/core/device.blood`:
    the name, the model identifier, the VID, the PID, `packet_size:
    protocol::PACKET_SIZE`, no surface, no control, no setting
-   (`lowest_brightness: 0`, `knob_lights: 0`, `haptic: false`), and
-   `stream: .None`. The probe opens only a device that is in the table.
+   (`lowest_brightness: 0`, `knob_lights: 0`, `haptic: false`),
+   `stream: .None`, and `animation: .None`. The probe opens only a device
+   that is in the table.
 5. Run `opencraft-probe identify`. It opens the vendor interface, and it reads
    the firmware version (feature report `0x01`). It sends no output report.
    Write down the firmware version.
@@ -229,6 +230,7 @@ N4 Pro entry as the example. Do not write a check for the model in other code.
 | `settings.knob_lights` | The number of knob lights, knob 1 first. 0: none. | `4` |
 | `settings.haptic` | True if the model has haptic feedback | `true` |
 | `stream` | `.None` for a HID device. A model on a stream of bytes has its facts here. See [decision 0048](decisions/0048-device-model-on-a-stream-of-bytes.md). | `.None` |
+| `animation` | `.None` for a model that shows only still images. A model that keeps the frames of an animation has its limits here. See [decision 0049](decisions/0049-animation-on-a-surface.md). | `.None` |
 
 Rules for each descriptor. The tests check them for the N4 Pro:
 

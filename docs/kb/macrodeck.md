@@ -96,6 +96,23 @@ them. The pad sends frames of the type `0x83` by itself, for example when a
 host starts to operate it. OpenCraft drops a frame with a type that is not
 in the table.
 
+## The animation command
+
+The StreamDock protocol has no command for an animation that the device
+keeps. The pad has one. OpenCraft uses it for an animated image file: see
+[decision 0049](../decisions/0049-animation-on-a-surface.md).
+
+| Fact | Confidence | Source |
+|---|---|---|
+| The command is `ANI`. After the command name: the length of the data (4 bytes, high byte first), the slot (1 byte), the number of frames (1 byte), and the time of one frame in milliseconds (2 bytes, high byte first). | Source | Firmware |
+| The data is, for each frame: the length of the image (4 bytes, high byte first), and the image. It goes in parts of 1024 bytes, as the data of an image transfer. | Source | Firmware |
+| The pad shows the frames one after the other, again and again, with no command from the computer, until the slot gets a different image or animation | Source | Firmware |
+| The pad shows the first frame when the data of the animation is there. It decodes the other frames on its second processor, one animation after the other, while it reads the keys and the bytes from the computer. An animation starts when its last frame is decoded. An older firmware decodes all frames first, and reads no key during that time. | Source | Firmware |
+| The pad keeps 24 frames for one slot at most, and one transfer has 1 MiB of data at most. The pad keeps each frame with no compression: 32 KiB for one key face. It has 5 MiB for all frames. | Source | Firmware |
+| OpenCraft sends the header and the data of the command as reports in frames of the type `0x01`, as it sends an image | Measured | `pkg/core/animation_tests.blood`, with a fake stream |
+| A change to a page with an animation of 4 to 24 frames on each of the 6 keys, 1.13 MB of data together: each key showed its still image 0.4 s to 0.5 s after the change. The pad had all data 3.1 s to 3.3 s after the change, and all 6 animations ran 4.5 s to 4.6 s after it. The longest time in which the pad read no key was 0.19 s. The time for the animations is from the frame rate that the pad gives for each key: the pad gives the first value 1 s after the animation starts. | Measured | Real pad with a send window of 32 768 bytes, 3 runs, 2026-12-30, with an earlier build of OpenCraft |
+| The same change with the older firmware (a send window of 4096 bytes, and all frames of an animation decoded before the next read) and with no still images first: all 6 animations ran 9.4 s after the change, and the last key was empty until then. The longest time in which the pad read no key was 0.85 s. | Measured | Real pad, 2 runs, 2026-12-30, with an earlier build of OpenCraft |
+
 ## Not known
 
 - Nobody did a check of each key and each knob of the real pad that is
@@ -105,6 +122,9 @@ in the table.
   0048, and nobody operated the pad while macOS ran a loop of its own, for
   a menu or a move of the window. The runs with input from the real pad
   were with this transport on an earlier commit of `main`.
+- Nobody showed an animation on the real pad with the code of decision
+  0049. The runs with an animation on the real pad were with an earlier
+  build of OpenCraft.
 - Why the serial port of a pad with the older firmware stops when 6191
   bytes are on the way with no answer. A fault in the USB part of that
   firmware is a possible cause. Nobody did that test again with the newer
