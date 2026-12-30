@@ -89,6 +89,12 @@ test "interactive flows update state and queue expected engine commands" {
     cmds = update(mut s, .ToggleAllowControl, move cmds)
     assert s.shell.allow_control
     assert s.control_toggle_dirty
+    // The socket did not open: the switch is off, and a push tries again.
+    cmds = update(mut s, .ToggleAllowControl, move cmds)
+    assert s.shell.allow_control
+    s.is_control_open = true
+    cmds = update(mut s, .ToggleAllowControl, move cmds)
+    assert !s.shell.allow_control
     cmds = update(mut s, .CloseModal, move cmds)
     assert s.modal == .None
 

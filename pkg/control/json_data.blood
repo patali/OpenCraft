@@ -1,0 +1,163 @@
+/// Building and reading of the JSON data of the control socket and of the MCP server.
+namespace oc.control
+
+/// A JSON object that takes its members one by one.
+struct Members {
+    keys: buf<str>,
+    values: buf<std.json.Value>,
+}
+
+fn Members.new() -> Members {
+    Members { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+fn Members.put(mut m: Members, key: str, move value: std.json.Value) {
+    std.buf.push(mut m.keys, key.clone())
+    std.buf.push(mut m.values, move value)
+}
+
+fn Members.text(mut m: Members, key: str, value: str) { m.put(key, j_text(value)) }
+
+fn Members.number(mut m: Members, key: str, value: i64) { m.put(key, j_number(value)) }
+
+fn Members.flag(mut m: Members, key: str, value: bool) { m.put(key, j_flag(value)) }
+
+fn Members.opt_text(mut m: Members, key: str, value: Option<str>) { m.put(key, j_opt_text(value)) }
+
+fn Members.done(move m: Members) -> std.json.Value {
+    let Members { keys, values } = move m
+    .Object { keys: move keys, values: move values }
+}
+
+priv fn j_text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+priv fn j_number(value: i64) -> std.json.Value { .Number { value: std.json.Number { text: "${value}" } } }
+
+priv fn j_flag(value: bool) -> std.json.Value { .Bool { value } }
+
+priv fn j_opt_text(value: Option<str>) -> std.json.Value {
+    match value {
+        .Some(s) => j_text(s),
+        .None => .Null,
+    }
+}
+
+priv fn j_list(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for item in move items { std.buf.push(mut out, move item) }
+    .List { items: move out }
+}
+
+priv fn j_texts(items: [str]) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for item in items { out.push(j_text(item)) }
+    j_list(move out)
+}
+
+/// The keys of an object in alphabetical order, each key one time. Empty for another value.
+priv fn j_keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } {
+        for i in 0u64..std.buf.len(keys) {
+            let key: view str = std.buf.get(keys, i)
+            if !out.contains(key.to_owned()) { out.push(key.to_owned()) }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The text under `key`. Absent, null, and another type give `None`.
+priv fn j_text_at(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(found) => found.as_str(),
+        .None => .None,
+    }
+}
+
+/// The value under `key`. Null is `None`, as an absent value.
+priv fn j_value_at(v: std.json.Value, key: str) -> Option<view std.json.Value> from { v } {
+    match v.get_view(key) {
+        .Some(found) => if found.is_null() { .None } else { .Some(found) },
+        .None => .None,
+    }
+}
+
+/// A copy of the value under `key`, or null.
+priv fn member_of(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(found) => found.to_owned(),
+        .None => .Null,
+    }
+}
+
+priv fn j_flag_at(v: std.json.Value, key: str) -> Option<bool> {
+    match v.get_view(key) {
+        .Some(found) => found.as_bool(),
+        .None => .None,
+    }
+}
+
+priv fn j_integer_at(v: std.json.Value, key: str) -> Option<i64> {
+    match v.get_view(key) {
+        .Some(found) => found.as_i64(),
+        .None => .None,
+    }
+}
+
+/// The JSON data of `text`, or the reason that it is not JSON data.
+priv fn j_parse(text: str) -> Result<std.json.Value, str> {
+    match try { std.json.Value.parse(text)? } {
+        .Ok(v) => .Ok(v),
+        .Err(bad) => .Err(bad.format()),
+    }
+}
+
+/// The object `v` with `value` under `key`, in place of an old value.
+priv fn j_with(move v: std.json.Value, key: str, move value: std.json.Value) -> std.json.Value {
+    let out = Members.new()
+    if move v is .Object { keys, values } {
+        for i in 0u64..std.buf.len(keys) {
+            let name: view str = std.buf.get(keys, i)
+            if name != key { out.put(name.to_owned(), std.buf.get(values, i).clone()) }
+        }
+    }
+    out.put(key, move value)
+    out.done()
+}
+
+/// Replace the home directory with `~` in a text that begins with it, at a path boundary. The
+/// comparison ignores the case of ASCII letters, as the file system of macOS does.
+pub fn hide_home(text: str, home_raw: str) -> str {
+    let end = home_raw.len()
+    while end > 0u64 && home_raw.byte(end - 1u64) == 47u8 { end -= 1u64 }
+    if end == 0u64 || text.len() < end { return text.clone() }
+    for i in 0u64..end {
+        if ascii_lower(text.byte(i)) != ascii_lower(home_raw.byte(i)) { return text.clone() }
+    }
+    if text.len() == end { return "~" }
+    if text.byte(end) != 47u8 { return text.clone() }
+    "~${text[end..text.len()]}"
+}
+
+priv fn ascii_lower(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+/// `hide_home` for each text and each key of `v`.
+pub fn hide_home_in(v: std.json.Value, home: str) -> std.json.Value {
+    match v {
+        .Str { value } => j_text(hide_home(value, home)),
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0u64..std.buf.len(items) { out.push(hide_home_in(std.buf.get(items, i), home)) }
+            j_list(move out)
+        },
+        .Object { keys, values } => {
+            let out = Members.new()
+            for i in 0u64..std.buf.len(keys) {
+                out.put(hide_home(std.buf.get(keys, i), home), hide_home_in(std.buf.get(values, i), home))
+            }
+            out.done()
+        },
+        .Null | .Bool { .. } | .Number { .. } => v.clone(),
+    }
+}

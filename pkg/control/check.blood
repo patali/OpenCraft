@@ -1,0 +1,158 @@
+/// The check of the settings of a requested action.
+///
+/// The window cannot make a binding with a kind that does not exist, with a field that its form
+/// does not show, or with a value that its form refuses. A request must not make one either. The
+/// rules come only from the descriptions of the kinds (decisions 0014 and 0038).
+namespace oc.control
+
+/// The text of the first problem of an action. `folders` has the folders of the active profile,
+/// and is `None` for another profile: the engine checks its folders at the place.
+priv fn action_problem(
+    m: Mirror,
+    folders: Option<Vec<u64>>,
+    action: oc.engine.Action,
+    is_timed: bool,
+    allow_knob_group: bool,
+) -> Option<str> {
+    let .Some(kind) = kind_of(m, action.kind) else {
+        return .Some("The action kind \"${action.kind}\" does not exist.")
+    }
+    if kind.knob_group && !allow_knob_group {
+        return .Some("The action kind \"${kind.kind}\" is for a knob only.")
+    }
+    // The key and the limits of the delay come from the engine, as the form of the window reads
+    // them.
+    let delay = oc.engine.Field.step_delay(0)
+    for pair in action.settings {
+        let key = pair.0
+        if is_timed && key == delay.key {
+            let .Integer { min, max } = delay.input else { continue }
+            if pair.1 is .Integer(ms) && ms >= min && ms <= max { continue }
+            return .Some("The setting \"${key}\" must be a number from ${min} to ${max}.")
+        }
+        let is_field = false
+        let is_bundle_key = false
+        for f in kind.fields {
+            if f.key == key {
+                is_field = true
+                if !is_field_shown(kind, action.settings, key) {
+                    return .Some("The setting \"${key}\" of \"${kind.kind}\" is not shown for these settings. Read `shown_when` in `kinds`.")
+                }
+                if value_problem(m, folders, f.input, pair.1) is .Some(why) {
+                    return .Some("The setting \"${key}\" of \"${kind.kind}\": ${why}")
+                }
+                break
+            }
+            // The field of an application stores a bundle identifier next to the path.
+            if f.input is .Path { kind: .Application { bundle_id } } && bundle_id == key { is_bundle_key = true }
+        }
+        if is_field { continue }
+        if !is_bundle_key { return .Some("The action kind \"${kind.kind}\" has no setting \"${key}\".") }
+        if pair.1 is .Text(_) { continue }
+        return .Some("The setting \"${key}\" must be text.")
+    }
+    .None
+}
+
+/// True when the form of the window shows the field `key` for these settings. A field with no rule
+/// is shown. A value that is not text shows no field.
+priv fn is_field_shown(kind: oc.engine.KindDescription, settings: [(str, oc.engine.Value)], key: str) -> bool {
+    for rule in kind.shown_when {
+        if rule.field != key { continue }
+        let value: Option<oc.engine.Value> = oc.engine.settings_get_cloned(settings, rule.key)
+        if value is .None {
+            for f in kind.fields { if f.key == rule.key { value = f.default.clone() } }
+        }
+        let .Some(.Text(text)) = value else { return false }
+        if !rule.values.contains(text) { return false }
+    }
+    true
+}
+
+priv fn wrong_value(what: str) -> Option<str> { .Some("the value must be ${what}.") }
+
+/// The end of the text about a value that the field refuses.
+priv fn value_problem(
+    m: Mirror,
+    folders: Option<Vec<u64>>,
+    input: oc.engine.InputType,
+    value: oc.engine.Value,
+) -> Option<str> {
+    let given: Option<str> = match value { .Text(s) => .Some(s.clone()), _ => .None }
+    match input {
+        .Text | .LongText | .RuntimeChoice => if given is .Some(_) { .None } else { wrong_value("text") },
+        .Path { .. } => if given is .Some(_) { .None } else { wrong_value("a file path as text") },
+        .Profile => match given {
+            .Some(id) => if has_profile(m, id) { .None } else { wrong_value("the identity of a profile, not \"${id}\"") },
+            .None => wrong_value("the identity of a profile as text"),
+        },
+        .Folder => match given {
+            .Some(id) => {
+                let .Some(folder) = oc.engine.parse_hex_id(id) else {
+                    return wrong_value("the identity of a folder, not \"${id}\"")
+                }
+                if folders is .Some(listed) && !listed.contains(folder) {
+                    return wrong_value("the identity of a folder, not \"${id}\"")
+                }
+                .None
+            },
+            .None => wrong_value("the identity of a folder as text"),
+        },
+        .Integer { min, max } => {
+            if value is .Integer(n) && n >= min && n <= max { return .None }
+            wrong_value("a number from ${min} to ${max}")
+        },
+        .Choice { options } => {
+            let names: Vec<str> = []
+            for o in options { names.push(o.value.clone()) }
+            if given is .Some(text) && names.contains(text) { return .None }
+            wrong_value("one of: ${std.text.join(names, ", ")}")
+        },
+        .RuntimeChoiceList => {
+            let .List(items) = value else { return wrong_value("a list of text") }
+            for item in items {
+                if item is .Text(_) { continue }
+                return wrong_value("a list of text")
+            }
+            .None
+        },
+        .Colour => {
+            if given is .Some(text) && oc.engine.Color.parse(text) is .Some(_) { return .None }
+            wrong_value("a colour of the form #RRGGBB")
+        },
+        .Toggle => if value is .Boolean(_) { .None } else { wrong_value("true or false") },
+        .Hotkey => {
+            if given is .Some(text) {
+                let hotkey = try { oc.actions.parse_hotkey(text)? }
+                if hotkey is .Ok(_) { return .None }
+            }
+            wrong_value("a hotkey, for example shift+cmd+4")
+        },
+        .Action => {
+            let .Some(inner) = oc.engine.Action.from_value(value) else {
+                return wrong_value("an action with a kind and settings")
+            }
+            action_problem(m, folders, inner, false, false)
+        },
+        .ActionList | .TimedActionList => {
+            let .Some(items) = oc.engine.action_list_from_value(value) else {
+                return wrong_value("a list of actions with a kind and settings")
+            }
+            let is_timed = input is .TimedActionList
+            for item in items {
+                if action_problem(m, folders, item, is_timed, false) is .Some(why) { return .Some(why) }
+            }
+            .None
+        },
+        .TurnList => {
+            let .Some(items) = oc.engine.turn_list_from_value(value) else {
+                return wrong_value("a list of functions, each with left, right, and optional label")
+            }
+            for item in items {
+                if action_problem(m, folders, item.left, false, false) is .Some(why) { return .Some(why) }
+                if action_problem(m, folders, item.right, false, false) is .Some(why) { return .Some(why) }
+            }
+            .None
+        },
+    }
+}

@@ -1,0 +1,180 @@
+/// The four tools of the MCP server, made from the commands of `opencraft ctl` (decision 0040,
+/// section 6).
+namespace oc.control
+
+priv const READ_TOOL: str = "opencraft_read"
+priv const CHANGE_TOOL: str = "opencraft_change"
+priv const REMOVE_TOOL: str = "opencraft_remove"
+priv const HELP_TOOL: str = "opencraft_help"
+
+priv fn tool_of(class: CommandClass) -> str {
+    match class {
+        .Read => READ_TOOL,
+        .Change => CHANGE_TOOL,
+        .Remove => REMOVE_TOOL,
+    }
+}
+
+priv fn tool_list() -> std.json.Value {
+    j_list([
+        command_tool(
+            .Read,
+            "Read the state of OpenCraft",
+            "Read the state of a running OpenCraft: the layout, the kinds of action, the icon names, the choices of a field, the profiles, the pages, the folders, the content, the device settings, the history, and the connection. A read changes nothing and does not move the device. Call opencraft_help with a command for its arguments and an example. OpenCraft must run, and the setting \"Allow control by other programs\" must be on.",
+        ),
+        command_tool(
+            .Change,
+            "Change OpenCraft",
+            "Change a running OpenCraft: a surface, a binding, a control, a page, a folder, a profile, the device settings, or the history. This tool adds data or changes it. It removes nothing: opencraft_remove removes data and writes a file, and it holds the commands that do that. A change of the pages has an undo (`undo` and `redo`). A change with `page` makes that page the active page, thus the device shows it. Call opencraft_help with a command for its arguments and an example. OpenCraft must run, and the setting \"Allow control by other programs\" must be on.",
+        ),
+        command_tool(
+            .Remove,
+            "Remove data, or write a profile to a file",
+            "Remove data of a running OpenCraft, or write a profile to a file. A command of this tool removes data or replaces a file, thus it is not an additive update: ask the user before you run one. A change of the pages has an undo, but `profile remove`, `profile unlink-app`, and the file that `profile export` replaces have no undo. A command with `page` makes that page the active page, thus the device shows it. Call opencraft_help with a command for its arguments and an example. OpenCraft must run, and the setting \"Allow control by other programs\" must be on.",
+        ),
+        help_tool(),
+    ])
+}
+
+priv fn described_text(kind: str, description: str) -> Members {
+    let out = Members.new()
+    out.text("type", kind)
+    out.text("description", description)
+    out
+}
+
+/// A tool that runs the commands of a class. The description names each command and no more: a
+/// client can cut a long description, and `opencraft_help` has the help of a command.
+priv fn command_tool(class: CommandClass, title: str, intro: str) -> std.json.Value {
+    let names: Vec<str> = []
+    let marked: Vec<str> = []
+    for c in all_commands() {
+        if c.class != class { continue }
+        names.push(c.name.clone())
+        marked.push("`${c.name}`")
+    }
+    let command = described_text(
+        "string",
+        "The command to run. The description of this tool names each command. `opencraft_help` gives the arguments and an example of one command.",
+    )
+    command.put("enum", j_texts(names))
+    let args = described_text(
+        "object",
+        "The arguments of the command. A key is the flag of `opencraft ctl <command>` without `--`: {\"profile\": \"work\", \"page\": \"0123456789abcdef\", \"surface\": \"key_face:0\", \"label\": \"Mute\"}. A text is a string, a whole number is a number, and true or false is a boolean. `setting` is an object of the settings of an action, and `knob-colors` is an array of texts. `action` is the action as JSON. A value that you leave out is not in the request: for a value that a command sets, that removes it. `opencraft_help` gives the arguments and an example of each command.",
+    )
+    let properties = Members.new()
+    properties.put("command", command.done())
+    properties.put("args", args.done())
+    let schema = Members.new()
+    schema.text("type", "object")
+    schema.put("properties", properties.done())
+    schema.put("required", j_texts(["command"]))
+    schema.flag("additionalProperties", false)
+    let hints = Members.new()
+    hints.flag("readOnlyHint", class == .Read)
+    if class != .Read {
+        hints.flag("destructiveHint", class == .Remove)
+        hints.flag("idempotentHint", false)
+    }
+    hints.flag("openWorldHint", false)
+    let out = Members.new()
+    out.text("name", tool_of(class))
+    out.text("title", title)
+    out.text("description", "${intro}\n\nThe commands: ${std.text.join(marked, ", ")}.")
+    out.put("inputSchema", schema.done())
+    out.put("annotations", hints.done())
+    out.done()
+}
+
+priv fn help_tool() -> std.json.Value {
+    let command = described_text(
+        "string",
+        "The name of a command, for example `surface set-label` or `profile list`. Leave it out for the skill text.",
+    )
+    let properties = Members.new()
+    properties.put("command", command.done())
+    let schema = Members.new()
+    schema.text("type", "object")
+    schema.put("properties", properties.done())
+    schema.flag("additionalProperties", false)
+    let hints = Members.new()
+    hints.flag("readOnlyHint", true)
+    hints.flag("openWorldHint", false)
+    let out = Members.new()
+    out.text("name", HELP_TOOL)
+    out.text("title", "Read the help of OpenCraft")
+    out.text(
+        "description",
+        "Give the arguments and an example of one command, as `opencraft ctl <command> --help` does. With no command: the skill for an agent, with the terms, the rules, and the limits of OpenCraft. This tool needs no running OpenCraft.",
+    )
+    out.put("inputSchema", schema.done())
+    out.put("annotations", hints.done())
+    out.done()
+}
+
+/// The flags of `ctl` for the arguments of a tool call: the names are the flags, and the values
+/// are JSON data.
+priv fn tool_flags(command: CtlCommand, args: std.json.Value) -> Result<Vec<(CommandArg, str)>, str> {
+    let flags: Vec<(CommandArg, str)> = []
+    for key in j_keys(args) {
+        let .Some(arg) = argument_of(command, key) else {
+            let known: Vec<str> = []
+            for a in command.args { known.push(a.flag.clone()) }
+            return .Err(if known.is_empty() {
+                "`${command.name}` has no arguments, and the argument `${key}` is not correct."
+            } else {
+                "`${command.name}` has no argument `${key}`. The arguments are: ${std.text.join(known, ", ")}."
+            })
+        }
+        let .Some(value) = args.get_view(key) else { continue }
+        if arg.kind == .Setting {
+            if !value.is_object() {
+                return .Err("The argument `${key}` must be an object of settings, as {\"hotkey\": \"cmd+c\"}.")
+            }
+            for name in j_keys(value) {
+                if value.get_view(name) is .Some(setting) { flags.push((arg.clone(), "${name}=${setting.encode()}")) }
+            }
+            continue
+        }
+        match tool_flag_text(arg, value) {
+            .Ok(text) => flags.push((arg, text)),
+            .Err(why) => return .Err(why),
+        }
+    }
+    .Ok(flags)
+}
+
+/// The text of one flag, in the form that `ctl` reads.
+priv fn tool_flag_text(arg: CommandArg, value: std.json.Value) -> Result<str, str> {
+    let flag = arg.flag
+    match arg.kind {
+        .Text | .Path | .Setting => match value.as_str() {
+            .Some(s) => .Ok(s),
+            .None => .Err("The argument `${flag}` must be a text."),
+        },
+        .Surface | .Control => match value.as_str() {
+            .Some(s) => .Ok(s),
+            .None => .Err("The argument `${flag}` must be a text as `kind:number`, for example `key_face:1`."),
+        },
+        .Int => match value.as_i64() {
+            .Some(n) => .Ok("${n}"),
+            .None => .Err("The argument `${flag}` must be a whole number."),
+        },
+        .Bool => match value.as_bool() {
+            .Some(on) => .Ok("${on}"),
+            .None => .Err("The argument `${flag}` must be true or false."),
+        },
+        .Json => .Ok(value.encode()),
+        .List => {
+            if value.as_str() is .Some(s) { return .Ok(s) }
+            if !value.is_array() { return .Err("The argument `${flag}` must be an array of texts.") }
+            let items: Vec<str> = []
+            for i in 0u64..value.len() {
+                let item: Option<str> = match value.at_view(i) { .Some(v) => v.as_str(), .None => .None }
+                let .Some(text) = item else { return .Err("The argument `${flag}` must be an array of texts.") }
+                items.push(text)
+            }
+            .Ok(std.text.join(items, ","))
+        },
+    }
+}

@@ -1,0 +1,198 @@
+/// The connection of a client to the control socket. `opencraft ctl` and `opencraft mcp` use it.
+namespace oc.control
+
+/// The exit statuses of decision 0040, section 4.
+pub const EXIT_DONE: u8 = 0u8
+pub const EXIT_REFUSED: u8 = 1u8
+pub const EXIT_ARGUMENTS: u8 = 2u8
+pub const EXIT_NOT_RUNNING: u8 = 3u8
+pub const EXIT_CONTROL_OFF: u8 = 4u8
+pub const EXIT_VERSION: u8 = 5u8
+
+/// What a client needs from its surroundings.
+pub struct ControlContext {
+    pub socket_path: str,
+    /// True if an OpenCraft process holds the lock of the application.
+    pub is_running: bool,
+    pub app_version: str,
+    pub home: str,
+    pub current_dir: Option<str>,
+    pub skill_text: str,
+    /// Write the result with line breaks and indents.
+    pub is_pretty: bool,
+    /// The longest time to wait for an answer. The MCP server gives a limit, because its client
+    /// cannot stop one request.
+    pub answer_limit_s: Option<u64>,
+}
+
+priv const WRITE_LIMIT_NS: u64 = 10_000_000_000u64
+priv const CLOSED: str = "The setting \"Allow control by other programs\" can be off now, or OpenCraft can have stopped."
+
+/// Why there is no result: the exit status and a text for the person.
+priv struct Failure {
+    status: u8,
+    text: str,
+}
+
+priv fn refused(text: str) -> Failure { Failure { status: EXIT_REFUSED, text: text.clone() } }
+
+linear struct Connection {
+    fd: std.os.Fd,
+    input: std.bytes.Bytes,
+    answer_limit_s: Option<u64>,
+}
+
+/// Connect and send `hello`.
+fn Connection.open(ctx: ControlContext) -> Result<Connection, Failure>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll }
+{
+    let fd = match try { std.sys.Unix.connect(ctx.socket_path)? } {
+        .Ok(found) => move found,
+        .Err(e) => return .Err(not_connected(ctx, e)),
+    }
+    let conn = Connection { fd: move fd, input: std.bytes.Bytes.new(), answer_limit_s: ctx.answer_limit_s }
+    if try { std.sys.Net.set_nonblocking(conn.fd, true)? } is .Err(e) {
+        conn.close()
+        return .Err(refused("${e}"))
+    }
+    let params = Members.new()
+    params.number("version", PROTOCOL_VERSION.to_i64())
+    let hello = match conn.send_request(1, "hello", params.done()) {
+        .Ok(v) => v,
+        .Err(why) => {
+            conn.close()
+            return .Err(why)
+        },
+    }
+    let version = j_integer_at(hello, "version") ?? 0
+    if version != PROTOCOL_VERSION.to_i64() {
+        conn.close()
+        return .Err(Failure {
+            status: EXIT_VERSION,
+            text: "This client uses protocol version ${PROTOCOL_VERSION}. OpenCraft ${j_text_at(hello, "app_version") ?? ""} uses version ${version}.",
+        })
+    }
+    .Ok(move conn)
+}
+
+fn Connection.close(move c: Connection) needs { std.sys.Net } {
+    let Connection { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Wait until the socket is ready. False when the time is over.
+priv fn wait_for(fd: std.os.Fd, flag: std.sys.InterestFlag, limit_ns: Option<u64>) -> bool
+    needs { std.sys.Poll } fails { std.sys.IoError }
+{
+    let queue = std.sys.Poll.open()?
+    defer { let _closed = try { std.sys.Poll.close(mut queue)? } }
+    std.sys.Poll.register_fd(mut queue, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(flag))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        if std.sys.Poll.wait(mut queue, mut events, limit_ns)? > 0u64 { return true }
+        if !queue.was_interrupted() { return false }
+    }
+}
+
+/// Send one request and read its answer.
+fn Connection.send_request(mut c: Connection, id: i64, method: str, move params: std.json.Value) -> Result<std.json.Value, Failure>
+    needs { std.sys.Net, std.sys.Poll }
+{
+    let line = Members.new()
+    line.number("id", id)
+    line.text("method", method)
+    line.put("params", move params)
+    if try { c.write_line(line.done().encode())? } is .Err(e) {
+        return .Err(refused("OpenCraft closed the connection (${e}). ${CLOSED}"))
+    }
+    let answer = match try { c.read_line()? } {
+        .Ok(.Line(text)) => text,
+        .Ok(.Ended { has_part }) => return .Err(refused(if has_part {
+            "The answer of OpenCraft is too long, or it stopped."
+        } else {
+            "OpenCraft closed the connection before it answered. ${CLOSED}"
+        })),
+        .Ok(.Late { seconds }) => {
+            let unit = if seconds == 1u64 { "second" } else { "seconds" }
+            return .Err(refused("OpenCraft did not answer within ${seconds} ${unit}. The change can be done or not done: read the state before you try again."))
+        },
+        .Err(e) => return .Err(refused("The connection to OpenCraft failed: ${e}.")),
+    }
+    let v = match j_parse(answer) {
+        .Ok(found) => found,
+        .Err(why) => return .Err(refused("OpenCraft gave a wrong answer: ${why}.")),
+    }
+    if v.get_view("error") is .Some(problem) {
+        let is_version = j_text_at(problem, "code") == .Some("version_mismatch")
+        return .Err(Failure {
+            status: if is_version { EXIT_VERSION } else { EXIT_REFUSED },
+            text: j_text_at(problem, "text") ?? "",
+        })
+    }
+    match v.get_view("result") {
+        .Some(result) => .Ok(result.to_owned()),
+        .None => .Err(refused("OpenCraft gave a wrong answer: it has no result.")),
+    }
+}
+
+fn Connection.write_line(mut c: Connection, line: str) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let bytes = line_bytes(line)
+    let sent = 0u64
+    while sent < bytes.len() {
+        match try { std.sys.Net.send_from(c.fd, bytes, sent)? } {
+            .Ok(count) => sent += count,
+            .Err(e) => {
+                if e.kind != .WouldBlock { fail e.clone() }
+                if !wait_for(c.fd, .Writable, .Some(WRITE_LIMIT_NS))? { fail e.clone() }
+            },
+        }
+    }
+}
+
+priv enum ReadLine {
+    Line(str),
+    Ended { has_part: bool },
+    Late { seconds: u64 },
+}
+
+fn Connection.read_line(mut c: Connection) -> ReadLine needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let searched = 0u64
+    loop {
+        while searched < c.input.len() {
+            if c.input.byte(searched) == 10u8 {
+                let text = std.text.from_utf8_lossy(c.input.view_range(0u64, searched))
+                c.input.consume(searched + 1u64)
+                return .Line(text)
+            }
+            searched += 1u64
+        }
+        if searched > MAX_RESPONSE { return .Ended { has_part: true } }
+        let limit_ns: Option<u64> = match c.answer_limit_s { .Some(s) => .Some(s * SECOND_NS), .None => .None }
+        if !wait_for(c.fd, .Readable, limit_ns)? { return .Late { seconds: c.answer_limit_s ?? 0u64 } }
+        match try { std.sys.Net.recv_upto(c.fd, mut c.input, READ_SIZE)? } {
+            .Ok(0u64) => return .Ended { has_part: !c.input.is_empty() },
+            .Ok(_) => {},
+            .Err(e) => if e.kind != .WouldBlock { fail e.clone() },
+        }
+    }
+}
+
+/// The socket does not take a connection. A process of OpenCraft that runs with no socket file
+/// means that the setting is off.
+priv fn not_connected(ctx: ControlContext, e: std.sys.IoError) -> Failure {
+    let is_missing = e.kind == .NotFound
+    let is_unserved = match e.kind { .Other { code } => code == std.os.ECONNREFUSED, _ => false }
+    if !is_missing && !is_unserved {
+        return refused("OpenCraft cannot connect to ${ctx.socket_path}: ${e.kind.message()}.")
+    }
+    if !ctx.is_running {
+        return Failure { status: EXIT_NOT_RUNNING, text: "OpenCraft does not run. Start OpenCraft, and try again." }
+    }
+    if is_missing {
+        return Failure {
+            status: EXIT_CONTROL_OFF,
+            text: "OpenCraft runs, but it does not allow control by other programs. In the Settings window of OpenCraft, turn on \"Allow control by other programs\". If the setting is on, OpenCraft is starting: wait a moment, and try again.",
+        }
+    }
+    refused("OpenCraft runs, but the control socket does not answer. In the Settings window of OpenCraft, turn \"Allow control by other programs\" off and on.")
+}

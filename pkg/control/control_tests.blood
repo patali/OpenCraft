@@ -1,3 +1,5 @@
+/// The control socket: the framing, the limits, the reads, and the change requests, with a fake
+/// device and a socket in a temporary directory.
 namespace oc.control
 
 priv fn drop_td_c(move td: std.r#test.TempDir) needs { std.sys.Fs } {
@@ -16,163 +18,730 @@ priv fn drop_clk_mu_c(move m: std.sync.Mutex<oc.core.FakeClockState>) {
     let _ = std.sync.Mutex.into_inner(move m)
 }
 
+/// A temporary directory with a short path: the path of a socket has at most 103 bytes.
+priv fn short_dir() -> std.r#test.TempDir needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.new_in("/private/tmp", "oc")?
+}
+
+/// JSON text with quotation marks in place of apostrophes.
+priv fn js(text: str) -> str { text.replace("'", "\"") }
+
+/// The value at a path such as `result.pages.0.id`, or null.
+priv fn at_path(v: std.json.Value, path: str) -> std.json.Value {
+    let here = v.clone()
+    for name in path.split(".") {
+        if here.is_array() {
+            let index = whole_number(name) ?? 0
+            here = match here.at_view(index.to_u64()) { .Some(found) => found.to_owned(), .None => .Null }
+        } else {
+            here = member_of(here, name)
+        }
+    }
+    here
+}
+
+priv fn text_at(v: std.json.Value, path: str) -> str { at_path(v, path).as_str() ?? "" }
+
+/// An engine with its control socket, and the channel that stands for the action kinds.
+linear struct Rig {
+    eng: oc.engine.Engine,
+    mirror: Mirror,
+    server: ControlServer,
+    icons: oc.engine.IconSet,
+    requests: std.sync.Channel<oc.engine.Request>,
+    now_ns: u64,
+}
+
+priv const TEST_HOME: str = "/Users/demo"
+
+fn Rig.new(dir: str) -> Rig needs {
+    std.sys.Random, std.sys.Fs, std.sys.Unix, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock,
+} fails { std.NotFound } {
+    let icon_tsv = "category\tmedia\tMedia\nicon\tmic\tmedia\taudio\t<path d=\"M12 2v20\"/>\n"
+    let requests: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
+    let port = oc.engine.HandlerPort.new(oc.actions.ActionDispatcher.kinds(), requests.sink())
+    let eng = oc.engine.Engine.new(
+        oc.core.Link.new(),
+        oc.engine.ProfilesDir.new(std.path.join(dir, "profiles")),
+        oc.core.descriptors()[0],
+        oc.engine.IconSet.parse(icon_tsv),
+        [move port],
+    )
+    let mirror = Mirror.new()
+    take_engine_events(mut mirror, mut eng)
+    match ControlServer.start(std.path.join(dir, SOCKET_FILE_NAME), TEST_HOME, "9.8.7") {
+        .Ok(server) => Rig {
+            eng: move eng,
+            mirror: move mirror,
+            server: move server,
+            icons: oc.engine.IconSet.parse(icon_tsv),
+            requests: move requests,
+            now_ns: 1u64,
+        },
+        .Err(_) => {
+            eng.finish()
+            std.sync.Channel.release(move requests)
+            fail std.NotFound {}
+        },
+    }
+}
+
+fn Rig.close(move r: Rig) needs {
+    std.sys.Random, std.sys.Fs, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock,
+} {
+    let Rig { eng, server, requests, .. } = move r
+    server.stop()
+    eng.finish()
+    std.sync.Channel.release(move requests)
+}
+
+fn Rig.tick(mut r: Rig) -> bool needs {
+    std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock,
+} {
+    r.server.tick(mut r.mirror, mut r.eng, r.icons, r.now_ns)
+}
+
+/// A connection with no hello.
+priv fn raw_client(r: Rig) -> Connection needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(r.server.path)?
+    let _mode = try { std.sys.Net.set_nonblocking(fd, true)? }
+    Connection { fd: move fd, input: std.bytes.Bytes.new(), answer_limit_s: .Some(1u64) }
+}
+
+/// The next line that the client has now. An empty text means that there is none.
+priv fn received(mut c: Connection) -> str needs { std.sys.Net, std.sys.Poll } {
+    match try { c.read_line()? } { .Ok(.Line(text)) => text, _ => "" }
+}
+
+/// True if the server closed the connection.
+priv fn is_ended(mut c: Connection) -> bool needs { std.sys.Net, std.sys.Poll } {
+    match try { c.read_line()? } { .Ok(.Line(_)) | .Ok(.Late { .. }) => false, _ => true }
+}
+
+/// Send one line, let the server work, and read the answer.
+fn Rig.ask(mut r: Rig, mut c: Connection, line: str) -> std.json.Value needs {
+    std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.core.HidTransport,
+    oc.engine.TextRenderer, oc.core.SleepClock,
+} fails { std.sys.IoError } {
+    c.write_line(js(line))?
+    // A large answer needs more than one turn of the server and the client.
+    for _ in 0u64..5000u64 {
+        let _answered = r.tick()
+        let _count = try { std.sys.Net.recv_upto(c.fd, mut c.input, READ_SIZE)? }
+        if !c.input.is_empty() && c.input.byte(c.input.len() - 1u64) == 10u8 { break }
+    }
+    match j_parse(received(mut c)) { .Ok(v) => v, .Err(_) => .Null }
+}
+
+fn Rig.call(mut r: Rig, mut c: Connection, method: str, params: str) -> std.json.Value needs {
+    std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.core.HidTransport,
+    oc.engine.TextRenderer, oc.core.SleepClock,
+} fails { std.sys.IoError } {
+    r.ask(mut c, "{'id':7,'method':'${method}','params':${params}}")?
+}
+
+/// The code and the text of a refused request, with a point between them.
+fn Rig.refusal(mut r: Rig, mut c: Connection, method: str, params: str) -> str needs {
+    std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.core.HidTransport,
+    oc.engine.TextRenderer, oc.core.SleepClock,
+} fails { std.sys.IoError } {
+    let answer = r.call(mut c, method, params)?
+    "${text_at(answer, "error.code")}: ${text_at(answer, "error.text")}"
+}
+
+/// A connection that sent hello.
+fn Rig.client(mut r: Rig) -> Connection needs {
+    std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.core.HidTransport,
+    oc.engine.TextRenderer, oc.core.SleepClock,
+} fails { std.sys.IoError } {
+    let c = raw_client(r)?
+    let _hello = try { r.ask(mut c, "{'id':1,'method':'hello','params':{'version':1}}")? }
+    move c
+}
+
 test "control protocol v1 handshake, errors, reads, mutations, undo/redo, and redaction" {
     provide { std.sys.Host } {
-        let td = std.r#test.TempDir.with_prefix("oc-ctl-p-")?
+        let td = short_dir()?
         defer drop_td_c(move td)
         let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-
         provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
-            let link = oc.core.Link.new()
-            let pd = oc.engine.ProfilesDir.new(td.path())
-            let desc = oc.core.descriptors()[0]
-            let icon_tsv = "category\tmedia\tMedia\nicon\tmic\tmedia\taudio\t<path d=\"M12 2v20\"/>\n"
-            let icons = oc.engine.IconSet.parse(icon_tsv)
-            let eng = oc.engine.Engine.new(move link, move pd, desc, oc.engine.IconSet.parse(icon_tsv), [])
-            let mirror = Mirror.new()
-            mirror.drain_from(mut eng)
+            let r = Rig.new(td.path())?
+            defer r.close()
+            let c = raw_client(r)?
+            defer c.close()
 
-            // Reject request before hello and close.
-            let (r0, h0, c0) = dispatch_request_line(mut mirror, mut eng, "{\"id\":1,\"method\":\"state\",\"params\":{}}", false, icons, "/Users/demo")
-            assert r0.contains("hello_required")
-            assert !h0 && c0
+            // A request before hello is refused, and the connection stays.
+            let early = r.call(mut c, "state", "{}")?
+            assert text_at(early, "error.code") == "hello_required"
+            assert text_at(early, "error.text") == "Send hello before a request."
 
-            // Reject wrong protocol version and close.
-            let (r1, h1, c1) = dispatch_request_line(mut mirror, mut eng, "{\"id\":1,\"method\":\"hello\",\"params\":{\"version\":99}}", false, icons, "/Users/demo")
-            assert r1.contains("version_mismatch")
-            assert !h1 && c1
+            // Hello ignores a member that it does not know.
+            let hello = r.call(mut c, "hello", "{'version':1,'later':true}")?
+            assert at_path(hello, "result.version").as_i64() == .Some(1)
+            assert text_at(hello, "result.app_version") == "9.8.7"
+            assert at_path(hello, "id").as_i64() == .Some(7)
 
-            // Valid hello succeeds.
-            let (r2, h2, c2) = dispatch_request_line(mut mirror, mut eng, "{\"id\":1,\"method\":\"hello\",\"params\":{\"version\":1}}", false, icons, "/Users/demo")
-            assert r2.contains("\"result\"")
-            assert h2 && !c2
+            let unknown = r.call(mut c, "bogus", "{}")?
+            assert text_at(unknown, "error.code") == "unknown_method"
+            assert text_at(unknown, "error.text") == "The control method does not exist."
+            let broken = r.ask(mut c, "{bad")?
+            assert text_at(broken, "error.code") == "invalid_request"
+            assert text_at(broken, "error.text") == "The request must be one JSON object."
+            assert at_path(broken, "id").is_null()
+            for params in ["{'extra':1}", "[]", "null"] {
+                assert r.refusal(mut c, "state", params)? == "invalid_request: The request id or parameters are not correct."
+            }
 
-            // Unknown method leaves connection open.
-            let (r3, _, c3) = dispatch_request_line(mut mirror, mut eng, "{\"id\":2,\"method\":\"bogus\",\"params\":{}}", true, icons, "/Users/demo")
-            assert r3.contains("unknown_method")
-            assert !c3
+            let state = r.call(mut c, "state", "{}")?
+            for key in ["layout", "kinds", "profiles", "pages", "content", "device_settings", "history", "connection"] {
+                assert !at_path(state, "result.${key}").is_null()
+            }
+            assert !state.encode().contains("pixels")
+            let icons = r.call(mut c, "icons", "{'search':'mic'}")?
+            assert text_at(icons, "result.icons.0") == "mic"
+            assert text_at(icons, "result.set") == "Lucide"
+            assert text_at(icons, "result.version") == oc.engine.ICON_SET_VERSION
 
-            // Invalid JSON.
-            let (r4, _, c4) = dispatch_request_line(mut mirror, mut eng, "{bad", true, icons, "/Users/demo")
-            assert r4.contains("invalid_request")
-            assert !c4
+            // An empty history has its own code, and undo needs its profile.
+            let profile = r.mirror.active_profile.clone()
+            assert r.refusal(mut c, "undo", "{'profile':'${profile}'}")? == "nothing_to_undo: There is no step to undo."
+            assert r.refusal(mut c, "redo", "{'profile':'${profile}'}")? == "nothing_to_redo: There is no step to do again."
+            assert r.refusal(mut c, "undo", "{}")?.starts_with("invalid_request: ")
 
-            // Reads return valid JSON with zero image bytes.
-            let (st_r, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":3,\"method\":\"state\",\"params\":{}}", true, icons, "/Users/demo")
-            assert st_r.contains("\"layout\"") && st_r.contains("\"profiles\"") && st_r.contains("\"connection\"")
-            let (ic_r, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":4,\"method\":\"icons\",\"params\":{\"search\":\"mic\"}}", true, icons, "/Users/demo")
-            assert ic_r.contains("\"mic\"")
+            // One request is one step, and its answer names the place.
+            let page = text_at(r.call(mut c, "pages", "{}")?, "result.location.page")
+            let target = "'target':{'profile':'${profile}','page':'${page}','folder':null}"
+            let label = r.call(mut c, "set_label", "{${target},'surface':{'kind':'key_face','number':1},'label':'Mute'}")?
+            assert text_at(label, "result.profile") == profile && text_at(label, "result.page") == page
+            assert at_path(label, "result.folder").is_null()
+            assert r.call(mut c, "content", "{}")?.encode().contains("\"Mute\"")
+            let undone = r.call(mut c, "undo", "{'profile':'${profile}'}")?
+            assert text_at(undone, "result.page") == page
+            assert !r.call(mut c, "content", "{}")?.encode().contains("\"Mute\"")
+            let redone = r.call(mut c, "redo", "{'profile':'${profile}'}")?
+            assert text_at(redone, "result.page") == page
+            assert r.call(mut c, "content", "{}")?.encode().contains("\"Mute\"")
 
-            // Undo when empty returns nothing_to_undo.
-            let (ur, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":5,\"method\":\"undo\",\"params\":{}}", true, icons, "/Users/demo")
-            assert ur.contains("nothing_to_undo")
+            // The window gets the events that a request made.
+            let news = r.mirror.take_news()
+            assert news.len() > 0u64 && r.mirror.news.is_empty()
 
-            // Redo when empty returns nothing_to_redo.
-            let (rr, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":6,\"method\":\"redo\",\"params\":{}}", true, icons, "/Users/demo")
-            assert rr.contains("nothing_to_redo")
-
-            // Set label on active page/profile, then undo & redo.
-            let prof_id = mirror.active_profile.clone()
-            let page_id = mirror.active_page_hex() ?? ""
-            let set_lbl = "{\"id\":7,\"method\":\"set_label\",\"params\":{\"target\":{\"profile\":\"${prof_id}\",\"page\":\"${page_id}\",\"folder\":null},\"surface\":{\"kind\":\"key_face\",\"number\":1},\"label\":\"Mute\"}}"
-            let (sl_r, _, _) = dispatch_request_line(mut mirror, mut eng, set_lbl, true, icons, "/Users/demo")
-            assert sl_r.contains("\"result\"")
-            let (ct_r, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":8,\"method\":\"content\",\"params\":{}}", true, icons, "/Users/demo")
-            assert ct_r.contains("\"Mute\"")
-
-            let (ur2, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":9,\"method\":\"undo\",\"params\":{}}", true, icons, "/Users/demo")
-            assert ur2.contains("\"result\"")
-            let (rr2, _, _) = dispatch_request_line(mut mirror, mut eng, "{\"id\":10,\"method\":\"redo\",\"params\":{}}", true, icons, "/Users/demo")
-            assert rr2.contains("\"result\"")
-
-            // Home redaction helper.
-            assert redact_home_text("/Users/demo/Docs/x.png", "/Users/demo") == "~/Docs/x.png"
-            assert redact_home_text("/Users/demo2/x.png", "/Users/demo") == "/Users/demo2/x.png"
-
-            let _ = eng.finish()
+            assert hide_home("/Users/demo/Docs/x.png", "/Users/demo") == "~/Docs/x.png"
+            assert hide_home("/users/DEMO/x.png", "/Users/demo/") == "~/x.png"
+            assert hide_home("/Users/demo", "/Users/demo") == "~"
+            assert hide_home("/Users/demo2/x.png", "/Users/demo") == "/Users/demo2/x.png"
+            let nested = match j_parse(js("{'/Users/demo/a':['/Users/demo/b',{'c':'/Users/demo2'}]}")) { .Ok(v) => v, .Err(_) => std.json.Value.Null }
+            assert hide_home_in(nested, "/Users/demo").encode() == js("{'~/a':['~/b',{'c':'/Users/demo2'}]}")
         }
     }
 }
 
-test "ctl CLI parsing, help, skill install, and MCP protocol offline" {
+test "an idle client and a slow client do not hold the loop or another client" {
     provide { std.sys.Host } {
-        let td = std.r#test.TempDir.with_prefix("oc-ctl-sk-")?
+        let td = short_dir()?
         defer drop_td_c(move td)
-        let skill = std.sys.Fs.read_text("assets/skill.md")?
-        let missing_sock = std.path.join(td.path(), "no-such.sock")
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu_c(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu_c(move clk_mu)
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+            let r = Rig.new(td.path())?
+            defer r.close()
+            let idle = r.client()?
+            defer idle.close()
+            let partial = r.client()?
+            defer partial.close()
+            // A part of a line only.
+            let half = std.bytes.of_str(js("{'id':2,'method':'conn"))
+            let _sent = std.sys.Net.send_from(partial.fd, std.bytes.Bytes.from_vec(move half), 0u64)?
+            // A client that reads nothing, with an answer that does not fit in the socket.
+            let slow = r.client()?
+            defer slow.close()
+            slow.write_line(js("{'id':3,'method':'kinds','params':{}}"))?
+            slow.write_line(js("{'id':4,'method':'kinds','params':{}}"))?
 
-        // ctl help & skill & skill --install
-        let (c_h, out_h, _) = run_ctl(["--help"], missing_sock, skill)
-        assert c_h == EXIT_DONE && out_h.contains("surface set-label")
-
-        let (c_s, out_s, _) = run_ctl(["skill"], missing_sock, skill)
-        assert c_s == EXIT_DONE && out_s.contains("opencraft")
-
-        let (c_i, out_i, _) = run_ctl(["skill", "--install", td.path()], missing_sock, skill)
-        assert c_i == EXIT_DONE
-        let installed = std.path.join(std.path.join(td.path(), "opencraft"), "SKILL.md")
-        assert out_i.contains(installed)
-        assert oc.engine.fs_exists(installed)
-
-        // Flag parsing supports both --flag value and --flag=value.
-        let .Ok(flags) = parse_cli_flags(["--profile", "default", "--label=Mute", "--on"]) else {
-            assert false; return
+            let other = r.client()?
+            defer other.close()
+            assert at_path(r.call(mut other, "connection", "{}")?, "result.connected").as_bool() == .Some(false)
+            assert !r.tick()
+            let rest = std.bytes.of_str(js("ection','params':{}}\n{'id':5,'method':'layout','params':{}}\n"))
+            let _more = std.sys.Net.send_from(partial.fd, std.bytes.Bytes.from_vec(move rest), 0u64)?
+            assert r.tick()
+            assert received(mut partial).contains("\"connected\"")
+            // Each request has its own answer, in order.
+            assert received(mut partial).contains("\"surfaces\"")
+            assert at_path(r.call(mut idle, "connection", "{}")?, "id").as_i64() == .Some(7)
+            // The answer of the slow client still waits.
+            assert r.server.longest_wait_ms(r.now_ns) == 2u64
         }
-        assert flags.len() == 3u64
-        assert flags[0] == ("profile", "default")
-        assert flags[1] == ("label", "Mute")
-        assert flags[2] == ("on", "true")
-
-        // MCP initialize (legacy 2025-11-25).
-        let .Some(init_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", missing_sock, skill) else {
-            assert false; return
-        }
-        assert init_r.contains(MCP_LEGACY) && init_r.contains(MCP_SERVER_NAME)
-
-        // MCP server/discover (modern 2026-07-28).
-        let .Some(disc_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server/discover\",\"params\":{}}", missing_sock, skill) else {
-            assert false; return
-        }
-        assert disc_r.contains(MCP_MODERN)
-
-        // MCP notification produces no response.
-        assert handle_mcp_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", missing_sock, skill).is_none()
-
-        // MCP tools/list exposes all 4 tools.
-        let .Some(tl_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}", missing_sock, skill) else {
-            assert false; return
-        }
-        assert tl_r.contains(TOOL_READ) && tl_r.contains(TOOL_CHANGE) && tl_r.contains(TOOL_REMOVE) && tl_r.contains(TOOL_HELP)
-
-        // MCP opencraft_help works offline.
-        let .Some(hlp_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"opencraft_help\",\"arguments\":{\"command\":\"surface set-label\"}}}", missing_sock, skill) else {
-            assert false; return
-        }
-        assert hlp_r.contains("Set or clear the label") && hlp_r.contains("\"isError\":false")
-
-        // MCP read when OpenCraft is not running returns isError: true gracefully.
-        let .Some(err_r) = handle_mcp_line("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"opencraft_read\",\"arguments\":{\"command\":\"state\"}}}", missing_sock, skill) else {
-            assert false; return
-        }
-        assert err_r.contains("\"isError\":true")
-
-        // MCP config snippets.
-        assert match mcp_config_snippet("claude") { .Ok(s) => s.contains("mcpServers"), .Err(_) => false }
-        assert match mcp_config_snippet("codex") { .Ok(s) => s.contains("mcp_servers"), .Err(_) => false }
     }
 }
 
-test "unix socket pair end-to-end hello, read, and framing" {
+test "the control socket closes a client that breaks a limit" {
     provide { std.sys.Host } {
-        let (server_fd, client_fd) = std.sys.Unix.pair()?
-        defer { let _ = try { std.sys.Net.close(move client_fd)? } }
-        defer { let _ = try { std.sys.Net.close(move server_fd)? } }
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu_c(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu_c(move clk_mu)
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+            let r = Rig.new(td.path())?
+            defer r.close()
+            // A wrong version has its text, and then the connection ends.
+            let old = raw_client(r)?
+            defer old.close()
+            let answer = r.call(mut old, "hello", "{'version':99}")?
+            assert text_at(answer, "error.code") == "version_mismatch"
+            assert text_at(answer, "error.text") == "The client uses protocol version 99. OpenCraft uses version 1."
+            assert is_ended(mut old)
 
-        write_line_fd(client_fd, "{\"id\":1,\"method\":\"hello\",\"params\":{\"version\":1}}")?
-        let .Some(got) = read_line_fd(server_fd, MAX_LINE)? else { assert false; return }
-        assert got.contains("\"hello\"")
+            // A client with hello stays, and a client with no hello ends after 10 seconds.
+            let known = r.client()?
+            defer known.close()
+            let silent = raw_client(r)?
+            defer silent.close()
+            let _first = r.tick()
+            r.now_ns += 9u64 * SECOND_NS
+            let _early = r.tick()
+            assert r.server.clients.len_linear() == 2u64
+            r.now_ns += SECOND_NS
+            let _late = r.tick()
+            assert r.server.clients.len_linear() == 1u64
+            assert r.server.longest_wait_ms(r.now_ns) == 10u64
+            assert r.server.longest_wait_ms(r.now_ns + 2u64 * SECOND_NS) == 100u64
+            assert is_ended(mut silent)
+
+            // A line with no end.
+            let long = r.client()?
+            defer long.close()
+            let noise = std.bytes.Bytes.new()
+            noise.resize(MAX_LINE + 2u64, 120u8)
+            let sent = 0u64
+            for _ in 0u64..4096u64 {
+                if sent >= noise.len() { break }
+                let taken: Option<u64> = try { std.sys.Net.send_from(long.fd, noise, sent)? }
+                sent += taken ?? 0u64
+                let _more = r.tick()
+            }
+            let _done = r.tick()
+            let refused = received(mut long)
+            assert refused.contains("line_too_long") && refused.contains("The request line is too long.")
+            assert is_ended(mut long)
+
+            // The answer to number 17 is `busy`.
+            let kept = Vec.new_linear<Connection>()
+            defer Vec.drain_with(move kept, |move c: Connection| c.close())
+            let many = Vec.new_linear<Connection>()
+            for _ in 0u64..15u64 {
+                match try { r.client()? } { .Ok(one) => many.push_linear(move one), .Err(_) => {} }
+            }
+            let is_full = r.server.clients.len_linear() == 16u64
+            Vec.drain_with(std.mem.replace(mut kept, move many), |move c: Connection| c.close())
+            assert is_full
+            let extra = raw_client(r)?
+            defer extra.close()
+            let _full = r.tick()
+            let busy = received(mut extra)
+            assert busy.contains("\"busy\"")
+            assert busy.contains("OpenCraft has the largest number of control connections. Close one, and try again.")
+            assert is_ended(mut extra)
+            // A closed connection makes room.
+            Vec.drain_with(std.mem.replace(mut kept, Vec.new_linear<Connection>()), |move c: Connection| c.close())
+            let _gone = r.tick()
+            let next = r.client()?
+            defer next.close()
+            assert text_at(r.call(mut next, "connection", "{'a':1}")?, "error.code") == "invalid_request"
+        }
+    }
+}
+
+test "a client that does not read its answer is closed after the write limit" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu_c(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu_c(move clk_mu)
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+            let r = Rig.new(td.path())?
+            defer r.close()
+            let c = r.client()?
+            defer c.close()
+            for _ in 0u64..40u64 { c.write_line(js("{'id':3,'method':'kinds','params':{}}"))? }
+            for _ in 0u64..8u64 { let _some = r.tick() }
+            r.now_ns += 9u64 * SECOND_NS
+            let _early = r.tick()
+            assert r.server.clients.len_linear() == 1u64
+            r.now_ns += 2u64 * SECOND_NS
+            let _late = r.tick()
+            assert r.server.clients.len_linear() == 0u64
+        }
+    }
+}
+
+test "the socket has the mode 0600, and a file that is not a socket stays" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let path = std.path.join(td.path(), SOCKET_FILE_NAME)
+        std.sys.write_text(path, "keep")?
+        match ControlServer.start(path, TEST_HOME, "1") {
+            .Ok(server) => {
+                server.stop()
+                assert false
+            },
+            .Err(why) => assert why == "The control socket path is not a socket",
+        }
+        assert std.sys.Fs.read_text(path)? == "keep"
+        std.sys.Fs.remove(path)?
+        // The socket of an application that stopped without its cleanup.
+        let stale = std.sys.Unix.listen_with_mode(path, 1, 0o600u32)?
+        std.sys.Net.close_quiet(move stale)
+        match ControlServer.start(path, TEST_HOME, "1") {
+            .Ok(server) => {
+                let stat = try { std.sys.Fs.lstat(path)? }
+                server.stop()
+                assert match stat { .Ok(st) => st.mode & 0o777u16 == 0o600u16, .Err(_) => false }
+            },
+            .Err(_) => assert false,
+        }
+        assert !oc.engine.fs_exists(path)
+        match ControlServer.start(path, "/", "1") {
+            .Ok(server) => {
+                server.stop()
+                assert false
+            },
+            .Err(why) => assert why == "OpenCraft cannot find the home directory",
+        }
+        assert is_allowed_user(.Some(501u32), .Some(501u32))
+        assert !is_allowed_user(.Some(502u32), .Some(501u32))
+        assert !is_allowed_user(.None, .None)
+        assert success_line(9u64, j_text("X".repeat(MAX_RESPONSE)), TEST_HOME).contains("The response is too large. Read one part of the state.")
+    }
+}
+
+test "choices come from the kind, and a kind that does not answer has a limit" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu_c(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu_c(move clk_mu)
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+            let r = Rig.new(td.path())?
+            defer r.close()
+            let c = r.client()?
+            defer c.close()
+            let other = r.client()?
+            defer other.close()
+            let fixed = r.call(mut c, "choices", "{'action':{'kind':'opencraft.volume'},'field':'operation'}")?
+            assert text_at(fixed, "result.1.value") == "down" && text_at(fixed, "result.1.label") == "Down"
+            assert r.refusal(mut c, "choices", "{'action':{'kind':'opencraft.volume'},'field':'step'}")? == "invalid_params: The field has no choices."
+            assert r.refusal(mut c, "choices", "{'action':{'kind':'nothing'},'field':'step'}")? == "invalid_params: The kind or field does not exist."
+
+            let ask = js("{'id':21,'method':'choices','params':{'action':{'kind':'opencraft.play-sound'},'field':'device'}}")
+            c.write_line(ask)?
+            let _asked = r.tick()
+            let asked_id = 0u64
+            loop {
+                match r.requests.try_recv() {
+                    .Ok(.Choices { id, field, .. }) => {
+                        assert field == "device"
+                        asked_id = id
+                    },
+                    .Ok(_) => {},
+                    .Err(_) => break,
+                }
+            }
+            assert asked_id != 0u64
+            // Another client has its answer while the first one waits.
+            assert !at_path(r.call(mut other, "layout", "{}")?, "result.name").is_null()
+            r.eng.handler_message(.Choices { id: asked_id, options: [oc.engine.ChoiceOption { value: "usb", label: "USB" }] })
+            take_engine_events(mut r.mirror, mut r.eng)
+            assert r.tick()
+            let answer = received(mut c)
+            assert answer.contains(js("'id':21")) && answer.contains(js("'value':'usb'"))
+            assert r.mirror.choices.is_empty()
+
+            c.write_line(ask)?
+            let _again = r.tick()
+            r.now_ns += 5u64 * SECOND_NS
+            assert r.tick()
+            let late = received(mut c)
+            assert late.contains("\"timeout\"") && late.contains("The engine response did not arrive in time.")
+            assert r.mirror.choices.is_empty()
+        }
+    }
+}
+
+test "reads and changes find the pages of a profile that is not active" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu_c(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu_c(move clk_mu)
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+            let r = Rig.new(td.path())?
+            defer r.close()
+            let c = r.client()?
+            defer c.close()
+            let first = r.mirror.active_profile.clone()
+            let key1 = "'surface':{'kind':'key_face','number':1}"
+
+            // The answers have the new things.
+            let made = r.call(mut c, "add_profile", "{'name':'Second'}")?
+            let second = text_at(made, "result.profile")
+            let page1 = text_at(made, "result.page")
+            assert second != first && page1.len() == 16u64
+            let page2 = text_at(r.call(mut c, "add_page", "{'profile':'${second}'}")?, "result.page")
+            let page3 = text_at(r.call(mut c, "duplicate_page", "{'target':{'profile':'${second}','page':'${page2}'}}")?, "result.page")
+            assert page2 != page1 && page3 != page2 && page3 != page1
+            let folder = text_at(r.call(mut c, "add_folder", "{'profile':'${second}','name':'Tools'}")?, "result.folder")
+            let folder2 = text_at(r.call(mut c, "add_folder", "{'profile':'${second}'}")?, "result.folder")
+            assert folder.len() == 16u64 && folder2 != folder
+            assert at_path(r.call(mut c, "select_profile", "{'profile':'${first}'}")?, "error").is_null()
+
+            // The reads do not select the profile.
+            let pages = r.call(mut c, "pages", "{'profile':'${second}'}")?
+            assert text_at(pages, "result.profile") == second && at_path(pages, "result.location").is_null()
+            assert text_at(pages, "result.pages.1.id") == page2 && text_at(pages, "result.pages.2.id") == page3
+            assert text_at(pages, "result.first") == page1
+            assert text_at(r.call(mut c, "folders", "{'profile':'${second}'}")?, "result.0.name") == "Tools"
+            let there = r.call(mut c, "content", "{'target':{'profile':'${second}','page':'${page3}','folder':'${folder}'}}")?
+            assert text_at(there, "result.location.page") == page3 && text_at(there, "result.location.open.0") == folder
+            assert text_at(r.call(mut c, "history", "{'profile':'${second}'}")?, "result.undo") != ""
+            assert text_at(r.call(mut c, "profiles", "{}")?, "result.active") == first
+            let listed = r.call(mut c, "profiles", "{}")?
+            for i in [0u64, 1u64] {
+                if text_at(listed, "result.profiles.${i}.id") == second {
+                    assert text_at(listed, "result.profiles.${i}.pages.2.id") == page3
+                    assert text_at(listed, "result.profiles.${i}.first_page") == page1
+                }
+            }
+
+            // The page has its number in its own profile.
+            let label = r.call(mut c, "set_label", "{'target':{'profile':'${second}','page':'${page3}'},${key1},'label':'Third'}")?
+            assert text_at(label, "result.page") == page3
+            assert text_at(r.call(mut c, "profiles", "{}")?, "result.active") == second
+            assert text_at(r.call(mut c, "pages", "{}")?, "result.location.page") == page3
+            assert text_at(r.call(mut c, "content", "{}")?, "result.surfaces.1.label") == "Third" ||
+                r.call(mut c, "content", "{}")?.encode().contains("\"Third\"")
+
+            // A place that does not exist changes nothing.
+            assert at_path(r.call(mut c, "select_profile", "{'profile':'${first}'}")?, "error").is_null()
+            for pair in [
+                ("{'profile':'${second}','page':'ffffffffffffffff'}", "The page does not exist."),
+                ("{'profile':'nothing','page':'${page3}'}", "The profile does not exist."),
+                ("{'profile':'${second}','page':'${page3}','folder':'zz'}", "The folder identity is not correct."),
+            ] {
+                assert r.refusal(mut c, "set_label", "{'target':${pair.0},${key1},'label':'x'}")? == "invalid_params: ${pair.1}"
+            }
+            assert r.refusal(mut c, "content", "{'target':{'profile':'${second}','page':'zz'}}")? == "engine_problem: The page identity is not correct."
+            assert r.refusal(mut c, "content", "{'target':{'profile':'${second}','page':'ffffffffffffffff'}}")? == "engine_problem: The requested page or folder does not exist."
+            for method in ["pages", "folders", "history"] {
+                assert r.refusal(mut c, method, "{'profile':'nothing'}")? == "invalid_params: The profile does not exist."
+            }
+            assert text_at(r.call(mut c, "profiles", "{}")?, "result.active") == first
+
+            // The places in a list count from 1.
+            let last = "{'target':{'profile':'${second}','page':'${page3}'},'to':"
+            assert r.refusal(mut c, "move_page", "${last}4}")? == "invalid_params: The number of the place is from 1 to 3: the list has 3 places."
+            assert r.refusal(mut c, "move_page", "${last}0}")? == "invalid_params: The number of the place is from 1 to 3: the list has 3 places."
+            assert at_path(r.call(mut c, "move_page", "${last}1}")?, "error").is_null()
+            assert text_at(r.call(mut c, "pages", "{'profile':'${second}'}")?, "result.pages.0.id") == page3
+            let moved = "{'profile':'${second}','folder':'${folder2}','to':"
+            assert r.refusal(mut c, "move_folder", "${moved}0}")? == "invalid_params: The number of the place is from 1: 1 is the first."
+            assert at_path(r.call(mut c, "move_folder", "${moved}1}")?, "error").is_null()
+            assert text_at(r.call(mut c, "folders", "{'profile':'${second}'}")?, "result.0.id") == folder2
+        }
+    }
+}
+
+test "surface, page, profile and device requests set, read and reset each part" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu_c(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu_c(move clk_mu)
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+            let r = Rig.new(td.path())?
+            defer r.close()
+            let c = r.client()?
+            defer c.close()
+            let profile = r.mirror.active_profile.clone()
+            let page = text_at(r.call(mut c, "pages", "{}")?, "result.location.page")
+            let place = "'target':{'profile':'${profile}','page':'${page}'}"
+            let face = "${place},'surface':{'kind':'key_face','number':1}"
+            // The position of the surface in the content.
+            let content = r.call(mut c, "content", "{}")?
+            let at = ""
+            for i in 0u64..at_path(content, "result.surfaces").len() {
+                let one = "result.surfaces.${i}"
+                if text_at(content, "${one}.id.kind") == "key_face" && at_path(content, "${one}.id.number").as_i64() == .Some(1) { at = one }
+            }
+
+            let style = "{'font':'Menlo','position':'top','size':30,'color':'#ff8800','bold':false,'italic':true,'underline':true}"
+            assert at_path(r.call(mut c, "set_label_style", "{${face},'style':${style}}")?, "error").is_null()
+            let shown = r.call(mut c, "content", "{}")?
+            assert text_at(shown, "${at}.label_style.font") == "Menlo"
+            assert text_at(shown, "${at}.label_style.position") == "top"
+            assert at_path(shown, "${at}.label_style.size").as_i64() == .Some(30)
+            assert text_at(shown, "${at}.label_style.color").lower() == "#ff8800"
+            assert at_path(shown, "${at}.label_style.bold").as_bool() == .Some(false)
+            assert at_path(shown, "${at}.label_style.italic").as_bool() == .Some(true)
+            assert at_path(shown, "${at}.label_style.underline").as_bool() == .Some(true)
+            assert text_at(r.call(mut c, "history", "{}")?, "result.undo") == "Set Title Style"
+            assert r.refusal(mut c, "set_label_style", "{${face},'style':{'size':20,'bold':true,'font':' '}}")? == "invalid_params: the font family is empty"
+
+            // A profile style shows where the surface has no own style.
+            let own = "{'profile':'${profile}','style':{'font':'system','position':'auto','size':24,'color':'auto','bold':false}}"
+            assert at_path(r.call(mut c, "set_profile_default_label_style", own)?, "error").is_null()
+            let listed = r.call(mut c, "profiles", "{}")?
+            assert text_at(listed, "result.profiles.0.default_label_style.font") == "system"
+            assert text_at(listed, "result.profiles.0.default_label_style.position") == "auto"
+            assert text_at(listed, "result.profiles.0.default_label_style.color") == "auto"
+            assert at_path(listed, "result.profiles.0.default_label_style.size").as_i64() == .Some(24)
+            assert at_path(listed, "result.profiles.0.default_label_style.italic").is_null()
+            assert at_path(r.call(mut c, "set_label_style", "{${face},'style':null}")?, "error").is_null()
+            let plain_style = r.call(mut c, "content", "{}")?
+            assert at_path(plain_style, "${at}.label_style.size").as_i64() == .Some(24)
+            assert at_path(plain_style, "${at}.label_style.font").is_null()
+
+            assert at_path(r.call(mut c, "set_color", "{${face},'color':'#336699'}")?, "error").is_null()
+            assert at_path(r.call(mut c, "set_icon", "{${face},'icon':{'name':'mic','color':'#ff0000'}}")?, "error").is_null()
+            assert at_path(r.call(mut c, "set_label", "{${face},'on':true,'label':'Lit'}")?, "error").is_null()
+            let faces = r.call(mut c, "content", "{}")?
+            assert text_at(faces, "${at}.color") == "#336699" && text_at(faces, "${at}.icon.name") == "mic"
+            assert text_at(faces, "${at}.on.label") == "Lit" && at_path(faces, "${at}.label").is_null()
+            assert r.refusal(mut c, "set_color", "{${face},'color':'red'}")? == "invalid_params: The colour is not correct."
+            assert r.refusal(mut c, "set_image", "{${face},'path':'key.png'}")? == "invalid_params: A file path must be absolute."
+            assert r.refusal(mut c, "set_label", "{${place},'surface':{'kind':'key_face','number':99},'label':'x'}")? == "invalid_params: The surface does not exist."
+
+            // The background of the page.
+            let ground = r.call(mut c, "set_background", "{${place},'background':{'type':'color','color':'#102030'}}")?
+            assert text_at(ground, "result.page") == page
+            assert text_at(r.call(mut c, "content", "{}")?, "result.background.color") == "#102030"
+            assert r.refusal(mut c, "set_background", "{${place},'background':{'type':'image','path':'a.png','fit':'fit'}}")? == "invalid_params: A file path must be absolute."
+            assert r.refusal(mut c, "set_background", "{${place},'background':{'type':'image','path':'/a.png'}}")?.starts_with("invalid_request: ")
+            assert at_path(r.call(mut c, "set_background", "{${place},'background':null}")?, "error").is_null()
+            assert at_path(r.call(mut c, "content", "{}")?, "result.background").is_null()
+
+            // The settings that belong to no profile name no place.
+            let link = "{'profile':'${profile}','link':{'bundle_id':'com.apple.Safari','name':'Safari'}}"
+            assert text_at(r.call(mut c, "link_application", link)?, "result.profile") == profile
+            assert text_at(r.call(mut c, "profiles", "{}")?, "result.profiles.0.applications.0.name") == "Safari"
+            assert r.refusal(mut c, "link_application", "{'profile':'${profile}','bundle_id':'x'}")?.starts_with("invalid_request: ")
+            let follow = r.call(mut c, "set_follow_front_application", "{'follow':true}")?
+            assert at_path(follow, "result").is_object() && at_path(follow, "result.profile").is_null()
+            assert at_path(r.call(mut c, "profiles", "{}")?, "result.follow_front_application").as_bool() == .Some(true)
+            assert r.refusal(mut c, "set_follow_front_application", "{}")?.starts_with("invalid_request: ")
+            let device = "{'brightness':35,'screen_off_minutes':7,'haptic':false,'knob_lights':{'mode':'colors','brightness':40,'colors':['#ff0000','#00ff00','#0000ff','#ffffff']}}"
+            assert at_path(r.call(mut c, "set_device_settings", device)?, "error").is_null()
+            let settings = r.call(mut c, "device_settings", "{}")?
+            assert at_path(settings, "result.brightness").as_i64() == .Some(35)
+            assert at_path(settings, "result.screen_off_minutes").as_i64() == .Some(7)
+            assert text_at(settings, "result.knob_lights.mode") == "colors"
+            assert text_at(settings, "result.knob_lights.colors.1").lower() == "#00ff00"
+            assert r.refusal(mut c, "set_device_settings", "{'brightness':300}")?.starts_with("invalid_request: ")
+
+            // A folder opens and closes at the active location only.
+            let folder = text_at(r.call(mut c, "add_folder", "{'profile':'${profile}','id':'00000000000000a1','name':'Tools'}")?, "result.folder")
+            assert folder == "00000000000000a1"
+            let inside = "{'target':{'profile':'${profile}','page':'${page}','folder':'${folder}'}}"
+            assert text_at(r.call(mut c, "pages", "{}")?, "result.location.open.0") == folder
+            assert at_path(r.call(mut c, "close_folder", inside)?, "error").is_null()
+            assert r.refusal(mut c, "close_folder", inside)? == "invalid_params: The folder is not open."
+            assert text_at(r.call(mut c, "open_folder", "{${place},'folder':'${folder}'}")?, "result.folder") == folder
+            assert text_at(r.call(mut c, "pages", "{}")?, "result.location.open.0") == folder
+            assert at_path(r.call(mut c, "close_folder", inside)?, "error").is_null()
+            assert at_path(r.call(mut c, "pages", "{}")?, "result.location.open").len() == 0u64
+        }
+    }
+}
+
+test "a binding needs a known kind, shown fields and values that the kind accepts" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let hid_mu = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu_c(move hid_mu)
+        let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu_c(move clk_mu)
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+            let r = Rig.new(td.path())?
+            defer r.close()
+            let c = r.client()?
+            defer c.close()
+            let profile = r.mirror.active_profile.clone()
+            let page = text_at(r.call(mut c, "pages", "{}")?, "result.location.page")
+            let place = "'target':{'profile':'${profile}','page':'${page}'}"
+            let key = "${place},'control':{'kind':'key','number':1},'gesture':'press'"
+            let hidden = "is not shown for these settings. Read `shown_when` in `kinds`."
+            for pair in [
+                ("{'kind':'hotkey'}", "The action kind \"hotkey\" does not exist."),
+                ("{'kind':'opencraft.volume','settings':{'b':1}}", "The action kind \"opencraft.volume\" has no setting \"b\"."),
+                ("{'kind':'opencraft.volume','settings':{'step':26}}", "The setting \"step\" of \"opencraft.volume\": the value must be a number from 1 to 25."),
+                ("{'kind':'opencraft.volume','settings':{'operation':'loud'}}", "The setting \"operation\" of \"opencraft.volume\": the value must be one of: up, down, mute."),
+                ("{'kind':'opencraft.volume','settings':{'operation':'mute','step':5}}", "The setting \"step\" of \"opencraft.volume\" ${hidden}"),
+                ("{'kind':'opencraft.volume','settings':{'step':1.5}}", "The setting \"step\" is not correct: it is not a whole number."),
+                ("{'kind':'opencraft.volume','settings':{'step':null}}", "The setting \"step\" is not correct: it is null."),
+                ("{'kind':'opencraft.hotkey','settings':{'hotkey':'cmd+bogus'}}", "The setting \"hotkey\" of \"opencraft.hotkey\": the value must be a hotkey, for example shift+cmd+4."),
+                ("{'kind':'opencraft.profile','settings':{'profile':'none'}}", "The setting \"profile\" of \"opencraft.profile\": the value must be the identity of a profile, not \"none\"."),
+                ("{'kind':'opencraft.open-folder','settings':{'folder':'00000000000000ff'}}", "The setting \"folder\" of \"opencraft.open-folder\": the value must be the identity of a folder, not \"00000000000000ff\"."),
+                ("{'kind':'opencraft.play-sound','settings':{'file':1}}", "The setting \"file\" of \"opencraft.play-sound\": the value must be a file path as text."),
+                ("{'kind':'opencraft.sequence','settings':{'actions':[{'kind':'opencraft.volume','settings':{'delay_before_ms':10001}}]}}", "The setting \"actions\" of \"opencraft.sequence\": The setting \"delay_before_ms\" must be a number from 0 to 10000."),
+                ("{'kind':'opencraft.sequence','settings':{'actions':[{'kind':'nope'}]}}", "The setting \"actions\" of \"opencraft.sequence\": The action kind \"nope\" does not exist."),
+                ("{'kind':'opencraft.toggle','settings':{'on':'x'}}", "The setting \"on\" of \"opencraft.toggle\": the value must be an action with a kind and settings."),
+                ("{'kind':'opencraft.knob-functions','settings':{'functions':[]}}", "The action kind \"opencraft.knob-functions\" is for a knob only."),
+            ] {
+                assert r.refusal(mut c, "set_binding", "{${key},'action':${pair.0}}")? == "invalid_params: ${pair.1}"
+            }
+            assert r.refusal(mut c, "set_binding", "{${place},'control':{'kind':'key','number':1},'gesture':'turn_left','action':null}")? ==
+                "invalid_params: A control of this kind cannot make this gesture."
+            assert r.refusal(mut c, "set_binding", "{${place},'control':{'kind':'key','number':99},'gesture':'press','action':null}")? ==
+                "invalid_params: The control does not exist."
+            assert r.refusal(mut c, "set_binding", "{${key},'action':{'kind':'opencraft.volume','extra':1}}")?.starts_with("invalid_request: ")
+            assert at_path(r.call(mut c, "history", "{}")?, "result.undo").is_null()
+
+            // The largest delay is correct, and the kind that needs the release makes a long
+            // press inert.
+            let steps = "{'kind':'opencraft.sequence','settings':{'actions':[{'kind':'opencraft.volume','settings':{'operation':'mute','delay_before_ms':10000}}]}}"
+            assert at_path(r.call(mut c, "set_binding", "{${key},'action':${steps}}")?, "error").is_null()
+            assert at_path(r.call(mut c, "set_binding", "{${key},'action':{'kind':'opencraft.hold-hotkey','settings':{'hotkey':'cmd+c'}}}")?, "error").is_null()
+            let long = "${place},'control':{'kind':'key','number':1},'gesture':'long_press'"
+            assert at_path(r.call(mut c, "set_binding", "{${long},'action':{'kind':'opencraft.volume'}}")?, "error").is_null()
+            let bindings = at_path(r.call(mut c, "content", "{}")?, "result.bindings")
+            assert bindings.len() == 2u64
+            for i in [0u64, 1u64] {
+                let is_long = text_at(bindings, "${i}.gesture") == "long_press"
+                assert text_at(bindings, "${i}.inert_by") == (if is_long { "press" } else { "" })
+                assert at_path(bindings, "${i}.available").as_bool() == .Some(true)
+                assert text_at(bindings, "${i}.page") == page
+            }
+
+            // The multi-function knob has both nested actions, also a check of each.
+            let knob = "${place},'control':{'kind':'knob','number':1},'gesture':'turn_left'"
+            let turn = "{'kind':'opencraft.knob-functions','settings':{'functions':[{'left':{'kind':'opencraft.volume','settings':{'operation':'down'}},'right':{'kind':'RIGHT'}}]}}"
+            assert r.refusal(mut c, "set_binding", "{${knob},'action':${turn}}")?.ends_with("The action kind \"RIGHT\" does not exist.")
+            assert at_path(r.call(mut c, "set_binding", "{${knob},'action':${turn.replace("RIGHT", "opencraft.volume")}}")?, "error").is_null()
+
+            // The copy, the move, and the removal of a control.
+            assert at_path(r.call(mut c, "copy_control", "{${place},'control':{'kind':'key','number':1}}")?, "error").is_null()
+            assert at_path(r.call(mut c, "paste_control", "{${place},'control':{'kind':'key','number':2}}")?, "error").is_null()
+            assert at_path(r.call(mut c, "content", "{}")?, "result.bindings").len() == 5u64
+            assert at_path(r.call(mut c, "clear_control", "{${place},'control':{'kind':'key','number':1}}")?, "error").is_null()
+            assert at_path(r.call(mut c, "move_control", "{${place},'from':{'kind':'key','number':2},'to':{'kind':'key','number':3}}")?, "error").is_null()
+            assert at_path(r.call(mut c, "content", "{}")?, "result.bindings").len() == 3u64
+        }
     }
 }

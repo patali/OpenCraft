@@ -3,6 +3,7 @@
 namespace oc.app
 
 pub const APP_VERSION: str = "0.8.0"
+priv const LOCK_FILE_NAME: str = "opencraft.lock"
 /// Name of the executable in the application bundle.
 priv const PROCESS_NAME: str = "opencraft"
 /// Requests to the actions that can wait: a new profile sends one for each of its bindings.
@@ -21,6 +22,10 @@ priv fn out_write(text: str) needs { std.sys.Stdio } {
 
 priv fn out_line(text: str) needs { std.sys.Stdio } {
     out_write("${text}\n")
+}
+
+priv fn err_write(text: str) needs { std.sys.Stdio } {
+    let _r: Option<()> = try { std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))? }
 }
 
 priv fn err_line(text: str) needs { std.sys.Stdio } {
@@ -114,64 +119,79 @@ priv fn resolve_profiles_dir(home: str) -> str needs { std.sys.Env } {
     "profiles"
 }
 
-priv fn read_stdin_line(mut pending: Vec<u8>) -> Option<str> needs { std.sys.Stdio } {
+/// The next line of the standard input, without its newline. `None` at the end.
+priv fn read_stdin_line(mut pending: std.bytes.Bytes) -> Option<Vec<u8>> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let searched = 0u64
     loop {
-        for i in 0u64..pending.len() {
-            if pending[i] == 10u8 {
-                let line = std.text.from_utf8_lossy(pending[0u64..i])
-                let rest: Vec<u8> = []
-                for j in (i + 1u64)..pending.len() { rest.push(pending[j]) }
-                pending = move rest
-                return .Some(move line)
+        while searched < pending.len() {
+            if pending.byte(searched) == 10u8 {
+                let line = pending.view_range(0u64, searched).to_vec()
+                pending.consume(searched + 1u64)
+                return .Some(line)
             }
+            searched += 1u64
         }
-        let chunk = std.bytes.Bytes.new()
-        let n_opt: Option<u64> = try { std.sys.Stdio.read_in(mut chunk)? }
-        let n = n_opt ?? 0u64
-        if n == 0u64 {
+        if std.sys.Stdio.read_in(mut pending)? == 0u64 {
             if pending.is_empty() { return .None }
-            let line = std.text.from_utf8_lossy(pending.view_of())
+            let line = pending.view_of().to_vec()
             pending.clear()
-            return .Some(move line)
-        }
-        let view_b = chunk.view_of()
-        for i in 0u64..std.num.min(n, view_b.len()) {
-            pending.push(view_b[i])
+            return .Some(line)
         }
     }
 }
 
-priv fn run_mcp_cli(args: [str], sock_path: str, skill_text: str) -> u8 needs { std.sys.Stdio, std.sys.Unix, std.sys.Net } {
-    if args.len() >= 2u64 && args[0u64] == "--config" {
-        match oc.control.mcp_config_snippet(args[1u64]) {
-            .Ok(snippet) => {
-                out_line(snippet)
-                return 0u8
-            },
-            .Err(err) => {
-                err_line("opencraft mcp: ${err}")
-                return 2u8
-            },
-        }
+/// What `opencraft ctl` and `opencraft mcp` need to know about this computer.
+priv fn control_context(config_dir: str, home: str, assets_dir: str, answer_limit_s: Option<u64>) -> oc.control.ControlContext
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, oc.sys.Native }
+{
+    let current_dir = try { std.sys.cwd()? }
+    oc.control.ControlContext {
+        socket_path: "${config_dir}/${oc.control.SOCKET_FILE_NAME}",
+        is_running: oc.sys.lock_holder_pid("${config_dir}/${LOCK_FILE_NAME}", PROCESS_NAME) is .Some(_),
+        app_version: APP_VERSION,
+        home: home.clone(),
+        current_dir: match current_dir { .Ok(dir) => .Some(dir), .Err(_) => .None },
+        skill_text: load_skill_text(assets_dir),
+        is_pretty: std.sys.Stdio.is_tty(1),
+        answer_limit_s,
     }
-    if args.len() >= 1u64 && (args[0u64] == "--help" || args[0u64] == "-h") {
-        out_line("opencraft mcp [--config claude|codex|cursor]")
-        return 0u8
+}
+
+/// Serve the Model Context Protocol until the standard input closes. The standard output has only
+/// the protocol.
+priv fn run_mcp(args: [str], config_dir: str, home: str, assets_dir: str) -> u8
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.sys.Native }
+{
+    match oc.control.mcp_start(args, oc.sys.executable_path() ?? "opencraft") {
+        .Text(text) => {
+            out_write(text)
+            return oc.control.EXIT_DONE
+        },
+        .Problem(text) => {
+            err_write(text)
+            return oc.control.EXIT_ARGUMENTS
+        },
+        .Serve => {},
     }
-    let pending: Vec<u8> = []
+    let ctx = control_context(config_dir, home, assets_dir, .Some(oc.control.MCP_ANSWER_LIMIT_S))
+    let session = oc.control.McpSession.new()
+    let pending = std.bytes.Bytes.new()
     loop {
-        match read_stdin_line(mut pending) {
-            .Some(line) => {
-                let trimmed = line.trim()
-                if trimmed.is_empty() { continue }
-                if oc.control.handle_mcp_line(trimmed, sock_path, skill_text) is .Some(resp) {
-                    out_line(resp)
-                }
+        let line = match try { read_stdin_line(mut pending)? } {
+            .Ok(.Some(l)) => l,
+            .Ok(.None) => return oc.control.EXIT_DONE,
+            .Err(e) => {
+                err_line("OpenCraft cannot read the standard input: ${e}.")
+                return oc.control.EXIT_REFUSED
             },
-            .None => break,
         }
+        // OpenCraft can start and stop while this server runs.
+        ctx.is_running = oc.sys.lock_holder_pid("${config_dir}/${LOCK_FILE_NAME}", PROCESS_NAME) is .Some(_)
+        let reply = session.line(line, ctx)
+        if reply.note is .Some(note) { err_line(note) }
+        let .Some(answer) = reply.answer else { continue }
+        if try { std.sys.Stdio.write_out("${answer}\n")? } is .Err(_) { return oc.control.EXIT_REFUSED }
     }
-    0u8
 }
 
 priv fn upload_painted(mut sh: ui.Window, move img: image.Image) -> u32 needs { ui.WindowHost, oc.sys.Native } {
@@ -458,7 +478,7 @@ priv fn run_gui_app(
     std.tasks.Tasks,
 } {
     // Enforce single-instance lock (Architecture Rule 1).
-    let lock_path = "${config_dir}/opencraft.lock"
+    let lock_path = "${config_dir}/${LOCK_FILE_NAME}"
     let mk_res: Option<()> = try { std.sys.Fs.make_dir_all(config_dir)? }
     let _ = mk_res
     oc.sys.forward_signals()
@@ -490,6 +510,10 @@ priv fn run_gui_app(
     if login {
         log("OpenCraft --login: Accessibility permission: ${if oc.actions.SystemHost.can_send_keys() { "given" } else { "not given" }}")
     }
+    let sock_path = "${config_dir}/${oc.control.SOCKET_FILE_NAME}"
+    if oc.control.remove_old_socket(sock_path) is .Err(why) {
+        log("OpenCraft cannot remove the old control socket: ${why}.")
+    }
 
     let (shell_cfg, cfg_prob) = load_shell_settings(config_dir)
     let show_win = opens_window(login, shell_cfg)
@@ -498,7 +522,6 @@ priv fn run_gui_app(
     } else if !show_win {
         log("OpenCraft opens no window: the option to show the window at start is off.")
     }
-    let sock_path = "${config_dir}/${oc.control.SOCKET_FILE_NAME}"
 
     let pdir = oc.engine.ProfilesDir.new(profiles_dir.clone())
     let is_first_start = !pdir.has_profiles()
@@ -570,6 +593,9 @@ priv fn run_gui_app(
     defer oc.sys.shell_stop()
     let shown = show_win
     let hid_wake = sh.watch_fd(oc.hid.wake_fd())
+    // Wakes the loop when a program connects to the control socket.
+    let control_wake: Option<ui.FdWake> = .None
+    let is_control_watched = false
     let watch_until_ns = 0u64
     let (traced_device, traced_frame) = (false, false)
 
@@ -726,6 +752,16 @@ priv fn run_gui_app(
             watch_until_ns = now_ns + GESTURE_WATCH_NS
             if hid_wake is .Some(w) { let _armed = w.rearm() }
         }
+        if app.control.is_some() != is_control_watched {
+            is_control_watched = !is_control_watched
+            let next: Option<ui.FdWake> = match app.control {
+                .Some(server) => sh.watch_fd(server.wake_fd()),
+                .None => .None,
+            }
+            if std.mem.replace(mut control_wake, move next) is .Some(old) { old.close() }
+        } else if control_wake is .Some(w) {
+            let _armed = w.rearm()
+        }
         let wait_ms: u64 = if dirty || app.dirty || !app.state.pending_commands.is_empty() {
             0u64
         } else if active || !app.state.highlights.is_empty() || now_ns < watch_until_ns {
@@ -735,6 +771,7 @@ priv fn run_gui_app(
         } else {
             250u64
         }
+        if app.control is .Some(server) { wait_ms = std.num.min(wait_ms, server.longest_wait_ms(now_ns)) }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
         std.hot.box_put<LiveApp>(live, move app)
         oc.sys.live_begin(LiveSymbols.live_tick_sym(), live)
@@ -761,6 +798,7 @@ priv fn run_gui_app(
         if !alive { break }
     }
     if move hid_wake is .Some(w) { w.close() }
+    if move control_wake is .Some(w) { w.close() }
 
     log(LOG_QUIT)
     std.hot.box_put<LiveApp>(live, move app)
@@ -772,6 +810,7 @@ priv fn run_gui_app(
 pub fn main() -> u8 {
     provide {
         std.sys.Host,
+        std.sys.FsSys,
         oc.hid.Native,
         oc.hid.HidTransport.Live,
         oc.hid.SleepClock.Live,
@@ -953,6 +992,8 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
 priv fn run_cli_or_app() -> u8 needs {
     std.sys.Random,
     std.sys.Fs,
+    std.sys.FsSys,
+    std.sys.Poll,
     std.sys.Env,
     std.sys.Clock,
     std.sys.Stdio,
@@ -975,7 +1016,6 @@ priv fn run_cli_or_app() -> u8 needs {
     let home = env_home()
     let profiles_dir = resolve_profiles_dir(home)
     let config_dir = shell_config_dir(profiles_dir)
-    let sock_path = "${config_dir}/${oc.control.SOCKET_FILE_NAME}"
     let assets_dir = find_assets_dir(oc.sys.executable_path())
 
     // Dispatch `--headless-render` BEFORE taking any lock or touching hardware.
@@ -989,17 +1029,16 @@ priv fn run_cli_or_app() -> u8 needs {
     if args.len() >= 1u64 && args[0u64] == "ctl" {
         let sub: Vec<str> = []
         for i in 1u64..args.len() { sub.push(args[i].clone()) }
-        let skill_text = load_skill_text(assets_dir)
-        let (code, out, err) = oc.control.run_ctl(sub, sock_path, skill_text)
-        if !out.is_empty() { out_write(out) }
-        if !err.is_empty() { err_line(err) }
-        return code.to_u8()
+        let ctx = control_context(config_dir, home, assets_dir, .None)
+        let (code, out, err) = oc.control.run_ctl(ctx, sub)
+        out_write(out)
+        err_write(err)
+        return code
     }
     if args.len() >= 1u64 && args[0u64] == "mcp" {
         let sub: Vec<str> = []
         for i in 1u64..args.len() { sub.push(args[i].clone()) }
-        let skill_text = load_skill_text(assets_dir)
-        return run_mcp_cli(sub, sock_path, skill_text)
+        return run_mcp(sub, config_dir, home, assets_dir)
     }
 
     match start_of(args) {

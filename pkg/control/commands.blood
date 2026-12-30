@@ -1,0 +1,600 @@
+/// The one list of the commands of `opencraft ctl` (decision 0040, section 4).
+///
+/// The parser, the help, and the MCP server read this list. Each request of the control protocol
+/// has exactly one command, except `hello`. A value that the user does not give is not in the
+/// request: for a request that sets a value or removes it, no value means remove.
+namespace oc.control
+
+/// The kind of the value of an argument.
+@derive(Copy, Eq)
+priv enum ArgKind {
+    Text,
+    /// A whole number.
+    Int,
+    Bool,
+    Json,
+    /// A file path. A relative path is relative to the current directory.
+    Path,
+    /// A surface of the layout, as `kind:number`.
+    Surface,
+    /// A control of the layout, as `kind:number`.
+    Control,
+    /// Text values with a comma between them.
+    List,
+    /// `KEY=VALUE`, can be given more than once. The value is JSON if it is JSON, and text if it
+    /// is not.
+    Setting,
+}
+
+priv struct CommandArg {
+    flag: str,
+    /// The place in the parameters of the request: names with a point between them.
+    path: str,
+    kind: ArgKind,
+    is_required: bool,
+    /// The value when the parent object is in the request and this argument is not.
+    fill: Option<str>,
+    help: str,
+}
+
+/// What a command does to the data of OpenCraft. The MCP server makes one tool for each class.
+@derive(Copy, Eq)
+priv enum CommandClass {
+    Read,
+    /// The command adds or changes data.
+    Change,
+    /// The purpose of the command is to remove data, or to write a file in place of a file.
+    Remove,
+}
+
+struct CtlCommand {
+    name: str,
+    class: CommandClass,
+    method: str,
+    help: str,
+    /// A whole command line that is correct.
+    example: str,
+    args: Vec<CommandArg>,
+}
+
+/// The read request whose result is the start of the parameters: the arguments then change only
+/// the values that the user gives.
+fn CtlCommand.base(c: CtlCommand) -> Option<str> {
+    if c.method == "set_device_settings" { .Some("device_settings") } else { .None }
+}
+
+priv fn optional_arg(flag: str, path: str, kind: ArgKind, help: str) -> CommandArg {
+    CommandArg { flag: flag.clone(), path: path.clone(), kind, is_required: false, fill: .None, help: help.clone() }
+}
+
+priv fn needed_arg(flag: str, path: str, kind: ArgKind, help: str) -> CommandArg {
+    let out = optional_arg(flag, path, kind, help)
+    out.is_required = true
+    out
+}
+
+priv fn filled_arg(flag: str, path: str, kind: ArgKind, value: str, help: str) -> CommandArg {
+    let out = optional_arg(flag, path, kind, help)
+    out.fill = .Some(value.clone())
+    out
+}
+
+priv fn ctl_command(class: CommandClass, name: str, method: str, help: str, example: str, groups: Vec<Vec<CommandArg>>) -> CtlCommand {
+    let args: Vec<CommandArg> = []
+    for group in groups { for a in group { args.push(a.clone()) } }
+    CtlCommand { name: name.clone(), class, method: method.clone(), help: help.clone(), example: example.clone(), args: move args }
+}
+
+priv fn find_command(name: str) -> Option<CtlCommand> {
+    for c in all_commands() { if c.name == name { return .Some(c.clone()) } }
+    .None
+}
+
+priv fn profile_args() -> Vec<CommandArg> {
+    [
+        needed_arg("profile", "profile", .Text, "The identity of the profile (see `profile list`)."),
+    ]
+}
+
+/// A read about one profile. No profile means the active profile.
+priv fn optional_profile_args() -> Vec<CommandArg> {
+    [
+        optional_arg("profile", "profile", .Text, "The identity of the profile (see `profile list`). Default: the active profile."),
+    ]
+}
+
+priv fn page_target_args() -> Vec<CommandArg> {
+    [
+        needed_arg("profile", "target.profile", .Text, "The identity of the profile (see `profile list`)."),
+        needed_arg("page", "target.page", .Text, "The identity of the page: 16 hexadecimal digits (see `page list`)."),
+    ]
+}
+
+priv fn target_args() -> Vec<CommandArg> {
+    [
+        needed_arg("profile", "target.profile", .Text, "The identity of the profile (see `profile list`)."),
+        needed_arg("page", "target.page", .Text, "The identity of the page: 16 hexadecimal digits (see `page list`)."),
+        optional_arg("folder", "target.folder", .Text, "The identity of the folder, if the location is inside a folder."),
+    ]
+}
+
+/// The target of a close: the open folder is a part of the location.
+priv fn close_target_args() -> Vec<CommandArg> {
+    [
+        needed_arg("profile", "target.profile", .Text, "The identity of the profile (see `profile list`)."),
+        needed_arg("page", "target.page", .Text, "The identity of the page: 16 hexadecimal digits (see `page list`)."),
+        needed_arg("folder", "target.folder", .Text, "The identity of the open folder (see `folder list`)."),
+    ]
+}
+
+/// `open folder` has its own flag for the folder to open.
+priv fn open_target_args() -> Vec<CommandArg> {
+    [
+        needed_arg("profile", "target.profile", .Text, "The identity of the profile."),
+        needed_arg("page", "target.page", .Text, "The identity of the page."),
+        optional_arg("inside", "target.folder", .Text, "The identity of the open folder in which the folder opens, if there is one."),
+        needed_arg("folder", "folder", .Text, "The identity of the folder to open."),
+    ]
+}
+
+priv fn folder_args() -> Vec<CommandArg> {
+    [
+        needed_arg("profile", "profile", .Text, "The identity of the profile."),
+        needed_arg("folder", "folder", .Text, "The identity of the folder (see `folder list`)."),
+    ]
+}
+
+priv fn surface_args() -> Vec<CommandArg> {
+    [
+        needed_arg("surface", "surface", .Surface, "The surface, as `kind:number`: `key_face`, `bar_panel`, or `background`. See `layout`."),
+        optional_arg("on", "on", .Bool, "`true` to change the On face, or `false` for the base face."),
+    ]
+}
+
+priv fn control_args() -> Vec<CommandArg> {
+    [
+        needed_arg("control", "control", .Control, "The control, as `kind:number`: `key`, `knob`, `bar_panel`, or `touch_bar`. See `layout`."),
+    ]
+}
+
+priv fn gesture_args() -> Vec<CommandArg> {
+    [
+        needed_arg("gesture", "gesture", .Text, "The gesture, for example `press`, `long_press`, `double_press`, or `turn_left`. `layout` lists the gestures of each control."),
+    ]
+}
+
+priv fn action_args() -> Vec<CommandArg> {
+    [
+        optional_arg("action", "action", .Json, "The action as JSON: {\"kind\": \"...\", \"settings\": {...}}. See `kinds`."),
+        optional_arg("action-kind", "action.kind", .Text, "The kind of the action, in full as `kinds` gives it, for example `opencraft.hotkey`. Use it in place of --action."),
+        optional_arg("setting", "action.settings", .Setting, "A setting of the action, as KEY=VALUE. Give a text that is a number, `true`, `false`, `null`, or starts with a quotation mark, a bracket, or a brace as a JSON string. Can be given more than once."),
+    ]
+}
+
+priv fn choice_action_args() -> Vec<CommandArg> {
+    [
+        needed_arg("action-kind", "action.kind", .Text, "The kind of the action, in full as `kinds` gives it, for example `opencraft.hotkey`."),
+        optional_arg("setting", "action.settings", .Setting, "A setting of the action, as KEY=VALUE. Give a text that is a number, `true`, `false`, `null`, or starts with a quotation mark, a bracket, or a brace as a JSON string. Can be given more than once."),
+        needed_arg("field", "field", .Text, "The key of the field whose choices to read. See `kinds`."),
+    ]
+}
+
+priv fn name_args() -> Vec<CommandArg> {
+    [
+        needed_arg("name", "name", .Text, "The new name."),
+    ]
+}
+
+priv fn place_args() -> Vec<CommandArg> {
+    [
+        needed_arg("to", "to", .Int, "The number of the place in the list, from 1: 1 is the first."),
+    ]
+}
+
+priv fn color_args() -> Vec<CommandArg> {
+    [
+        optional_arg("color", "color", .Text, "A colour, for example `#ff8800`. Leave it out to remove the colour."),
+    ]
+}
+
+priv fn folder_name_args() -> Vec<CommandArg> {
+    [
+        optional_arg("name", "name", .Text, "The name. Leave it out for the default name."),
+        optional_arg("copy-of", "copy_of", .Text, "The identity of a folder to copy. Leave it out for an empty folder."),
+    ]
+}
+
+priv fn all_commands() -> Vec<CtlCommand> {
+    [
+        ctl_command(
+            .Read, "state", "state",
+            "Read all state in one result: the layout, the kinds, the profiles, the pages, the content of the active page, the device settings, the history, and the connection.",
+            "opencraft ctl state",
+            [],
+        ),
+        ctl_command(
+            .Read, "layout", "layout",
+            "Read the layout of the device model: the surfaces, the controls, and the gestures of each control.",
+            "opencraft ctl layout",
+            [],
+        ),
+        ctl_command(
+            .Read, "kinds", "kinds",
+            "Read the kinds of action, with their fields, their help, and their status.",
+            "opencraft ctl kinds",
+            [],
+        ),
+        ctl_command(
+            .Read, "icons", "icons",
+            "Read the names of the icons for a surface: the set `Lucide`, its version, and the name of each icon. A search gives the icons whose name or tag agrees with the text, the best first.",
+            "opencraft ctl icons --search mic",
+            [[
+                    optional_arg("search", "search", .Text, "Text that the name or a tag of an icon has, for example `mic` or `arrow right`. Leave it out for each icon."),
+                ]],
+        ),
+        ctl_command(
+            .Read, "choices", "choices",
+            "Read the choices of one field of an action, for example the sound devices.",
+            "opencraft ctl choices --action-kind opencraft.play-sound --field device",
+            [choice_action_args()],
+        ),
+        ctl_command(
+            .Read, "content", "content",
+            "Read the surfaces and the bindings of a location. With no argument: the active location. A location that is not active is read, and not selected.",
+            "opencraft ctl content --profile work --page 0123456789abcdef",
+            [[
+                    optional_arg("profile", "target.profile", .Text, "The identity of the profile."),
+                    optional_arg("page", "target.page", .Text, "The identity of the page."),
+                    optional_arg("folder", "target.folder", .Text, "The identity of the folder, if there is one."),
+                ]],
+        ),
+        ctl_command(
+            .Read, "device settings", "device_settings",
+            "Read the settings of the device: the brightness, the screen-off time, the haptic feedback, and the knob lights.",
+            "opencraft ctl device settings",
+            [],
+        ),
+        ctl_command(
+            .Read, "history", "history",
+            "Read the names of the next undo and the next redo. With no `--profile`: the active profile. A profile that is not active keeps its history: it cannot change while the profile is not active.",
+            "opencraft ctl history",
+            [optional_profile_args()],
+        ),
+        ctl_command(
+            .Read, "connection", "connection",
+            "Read the state of the device connection: connected or not, and the firmware.",
+            "opencraft ctl connection",
+            [],
+        ),
+        ctl_command(
+            .Read, "profile list", "profiles",
+            "Read the profiles with their pages, their application links, and which profile is active and default.",
+            "opencraft ctl profile list",
+            [],
+        ),
+        ctl_command(
+            .Change, "profile add", "add_profile",
+            "Add a profile, empty or as a copy of a profile. The result has the identity of the new profile and of its first page.",
+            "opencraft ctl profile add --name Work",
+            [[
+                    needed_arg("name", "name", .Text, "The name of the new profile."),
+                    optional_arg("copy-of", "copy_of", .Text, "The identity of a profile to copy."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "profile rename", "rename_profile",
+            "Rename a profile.",
+            "opencraft ctl profile rename --profile work --name Office",
+            [profile_args(), name_args()],
+        ),
+        ctl_command(
+            .Remove, "profile remove", "remove_profile",
+            "Remove a profile with all its pages. There is no undo: OpenCraft moves the profile to the folder `removed` in the profiles folder.",
+            "opencraft ctl profile remove --profile work",
+            [profile_args()],
+        ),
+        ctl_command(
+            .Change, "profile select", "select_profile",
+            "Make a profile the active profile. The device then shows it.",
+            "opencraft ctl profile select --profile work",
+            [profile_args()],
+        ),
+        ctl_command(
+            .Change, "profile set-color", "set_profile_color",
+            "Set the colour of a profile, or remove it.",
+            "opencraft ctl profile set-color --profile work --color '#ff8800'",
+            [profile_args(), color_args()],
+        ),
+        ctl_command(
+            .Change, "profile set-title-style", "set_profile_default_label_style",
+            "Set the default title style of a profile. Leave out all values to make each part the engine default.",
+            "opencraft ctl profile set-title-style --profile work --font 'Avenir Next' --size 24 --bold false",
+            [profile_args(), [
+                    optional_arg("font", "style.font", .Text, "A family of an installed font, or `system`. Leave it out for the system font."),
+                    optional_arg("position", "style.position", .Text, "`auto`, `top`, `middle`, `bottom`, or `hidden`. Leave it out for the automatic position."),
+                    optional_arg("size", "style.size", .Int, "The size of the font, in pixels, from 10 to 80. Leave it out for 20."),
+                    optional_arg("color", "style.color", .Text, "A colour as `#RRGGBB`, or `auto`. Leave it out for the automatic colour."),
+                    optional_arg("bold", "style.bold", .Bool, "`true` or `false`. Leave it out for bold."),
+                    optional_arg("italic", "style.italic", .Bool, "`true` or `false`. Leave it out for upright."),
+                    optional_arg("underline", "style.underline", .Bool, "`true` or `false`. Leave it out for no underline."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "profile set-default", "set_default_profile",
+            "Make a profile the default profile.",
+            "opencraft ctl profile set-default --profile work",
+            [profile_args()],
+        ),
+        ctl_command(
+            .Change, "profile link-app", "link_application",
+            "Link an application to a profile. The profile then becomes active when the application is in front, if the automatic switch is on.",
+            "opencraft ctl profile link-app --profile work --bundle-id com.apple.Safari --name Safari",
+            [profile_args(), [
+                    needed_arg("bundle-id", "link.bundle_id", .Text, "The bundle identifier of the application."),
+                    needed_arg("name", "link.name", .Text, "The name of the application."),
+                ]],
+        ),
+        ctl_command(
+            .Remove, "profile unlink-app", "unlink_application",
+            "Remove the link of an application from a profile.",
+            "opencraft ctl profile unlink-app --profile work --bundle-id com.apple.Safari",
+            [profile_args(), [
+                    needed_arg("bundle-id", "bundle_id", .Text, "The bundle identifier of the application."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "profile follow", "set_follow_front_application",
+            "Turn the automatic switch of the profile to the front application on or off.",
+            "opencraft ctl profile follow --follow true",
+            [[
+                    needed_arg("follow", "follow", .Bool, "`true` or `false`."),
+                ]],
+        ),
+        ctl_command(
+            .Remove, "profile export", "export_profile",
+            "Write a profile with its images to a file.",
+            "opencraft ctl profile export --profile work --path /tmp/work.opencraft",
+            [profile_args(), [
+                    needed_arg("path", "path", .Path, "The file to write."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "profile import", "import_profile",
+            "Read a profile from a file. The result has the identity of the new profile and of its first page.",
+            "opencraft ctl profile import --path /tmp/work.opencraft",
+            [[
+                    needed_arg("path", "path", .Path, "The file to read."),
+                ]],
+        ),
+        ctl_command(
+            .Read, "page list", "pages",
+            "Read the pages of a profile with their identities, its folders, and the first page. With no `--profile`: the active profile, with its active location. A profile that is not active has no active location (`location` is null).",
+            "opencraft ctl page list --profile work",
+            [optional_profile_args()],
+        ),
+        ctl_command(
+            .Change, "page add", "add_page",
+            "Add an empty page at the end of a profile. The result has the identity of the new page.",
+            "opencraft ctl page add --profile work",
+            [profile_args()],
+        ),
+        ctl_command(
+            .Change, "page duplicate", "duplicate_page",
+            "Add a copy of a page after it. The result has the identity of the new page.",
+            "opencraft ctl page duplicate --profile work --page 0123456789abcdef",
+            [page_target_args()],
+        ),
+        ctl_command(
+            .Change, "page rename", "rename_page",
+            "Rename a page.",
+            "opencraft ctl page rename --profile work --page 0123456789abcdef --name Music",
+            [page_target_args(), name_args()],
+        ),
+        ctl_command(
+            .Change, "page move", "move_page",
+            "Move a page to a place in the list of the pages. Page 1 is the first page.",
+            "opencraft ctl page move --profile work --page 0123456789abcdef --to 1",
+            [page_target_args(), place_args()],
+        ),
+        ctl_command(
+            .Remove, "page remove", "remove_page",
+            "Remove a page.",
+            "opencraft ctl page remove --profile work --page 0123456789abcdef",
+            [page_target_args()],
+        ),
+        ctl_command(
+            .Change, "page select", "select_page",
+            "Make a page the active page. The device then shows it.",
+            "opencraft ctl page select --profile work --page 0123456789abcdef",
+            [page_target_args()],
+        ),
+        ctl_command(
+            .Change, "page set-first", "set_first_page",
+            "Make a page the first page of its profile: the page that the device shows when the profile becomes active.",
+            "opencraft ctl page set-first --profile work --page 0123456789abcdef",
+            [page_target_args()],
+        ),
+        ctl_command(
+            .Change, "page set-background", "set_background",
+            "Set the background of a page: a colour or an image. Leave out all values to remove the background.",
+            "opencraft ctl page set-background --profile work --page 0123456789abcdef --color '#102030'",
+            [page_target_args(), [
+                    optional_arg("color", "background.color", .Text, "A colour, for example `#102030`."),
+                    optional_arg("image", "background.path", .Path, "An image file."),
+                    optional_arg("fit", "background.fit", .Text, "`fill` or `fit`, for an image. The default is `fill`."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "page set-background-fit", "set_background_fit",
+            "Set how the background image of a page fits the display.",
+            "opencraft ctl page set-background-fit --profile work --page 0123456789abcdef --fit fit",
+            [page_target_args(), [
+                    needed_arg("fit", "fit", .Text, "`fill` or `fit`."),
+                ]],
+        ),
+        ctl_command(
+            .Read, "folder list", "folders",
+            "Read the folders of a profile. With no `--profile`: the active profile.",
+            "opencraft ctl folder list --profile work",
+            [optional_profile_args()],
+        ),
+        ctl_command(
+            .Change, "folder add", "add_folder",
+            "Add a folder to a profile, empty or as a copy of a folder. The result has the identity of the new folder.",
+            "opencraft ctl folder add --profile work --name Tools",
+            [profile_args(), folder_name_args(), [
+                    optional_arg("id", "id", .Text, "The identity of the new folder: 16 hexadecimal digits. Leave it out for a new identity."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "folder rename", "rename_folder",
+            "Rename a folder.",
+            "opencraft ctl folder rename --profile work --folder 0123456789abcdef --name Tools",
+            [folder_args(), name_args()],
+        ),
+        ctl_command(
+            .Change, "folder move", "move_folder",
+            "Move a folder to a place in the list of the folders. Folder 1 is the first folder.",
+            "opencraft ctl folder move --profile work --folder 0123456789abcdef --to 1",
+            [folder_args(), place_args()],
+        ),
+        ctl_command(
+            .Remove, "folder remove", "remove_folder",
+            "Remove a folder.",
+            "opencraft ctl folder remove --profile work --folder 0123456789abcdef",
+            [folder_args()],
+        ),
+        ctl_command(
+            .Change, "folder open", "open_folder",
+            "Open a folder on a page. The device then shows the folder.",
+            "opencraft ctl folder open --profile work --page 0123456789abcdef --folder fedcba9876543210",
+            [open_target_args()],
+        ),
+        ctl_command(
+            .Change, "folder close", "close_folder",
+            "Close the folder that is open at the location. The folder must be the last open folder of the active location. The device then shows the page or the folder below it.",
+            "opencraft ctl folder close --profile work --page 0123456789abcdef --folder fedcba9876543210",
+            [close_target_args()],
+        ),
+        ctl_command(
+            .Change, "surface set-label", "set_label",
+            "Set the text of a surface, or remove it.",
+            "opencraft ctl surface set-label --profile work --page 0123456789abcdef --surface key_face:1 --label Mute",
+            [target_args(), surface_args(), [
+                    optional_arg("label", "label", .Text, "The text. Leave it out to remove the text."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "surface set-label-style", "set_label_style",
+            "Set the style of the text of a surface. Leave out all values for the default style.",
+            "opencraft ctl surface set-label-style --profile work --page 0123456789abcdef --surface key_face:1 --position top --size 16",
+            [target_args(), surface_args(), [
+                    optional_arg("font", "style.font", .Text, "A family of an installed font, or `system`. Leave it out to inherit the default title style."),
+                    optional_arg("position", "style.position", .Text, "`top`, `middle`, `bottom`, or `hidden`. Leave it out for the automatic position."),
+                    filled_arg("size", "style.size", .Int, "20", "The size of the font, in pixels. The default is 20."),
+                    optional_arg("color", "style.color", .Text, "A colour. Leave it out for black or white."),
+                    filled_arg("bold", "style.bold", .Bool, "true", "`true` or `false`. The default is `true`."),
+                    filled_arg("italic", "style.italic", .Bool, "false", "`true` or `false`. The default is `false`."),
+                    filled_arg("underline", "style.underline", .Bool, "false", "`true` or `false`. The default is `false`."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "surface set-color", "set_color",
+            "Set the fill colour of a surface, or remove it.",
+            "opencraft ctl surface set-color --profile work --page 0123456789abcdef --surface key_face:1 --color '#336699'",
+            [target_args(), surface_args(), color_args()],
+        ),
+        ctl_command(
+            .Change, "surface set-image", "set_image",
+            "Set the image of a surface from a file, or remove it.",
+            "opencraft ctl surface set-image --profile work --page 0123456789abcdef --surface key_face:1 --path /tmp/key.png",
+            [target_args(), surface_args(), [
+                    optional_arg("path", "path", .Path, "The image file. Leave it out to remove the image."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "surface set-icon", "set_icon",
+            "Set the icon of a surface, or remove it. The name is a name of the icons that `icons` reads, for example `mic`.",
+            "opencraft ctl surface set-icon --profile work --page 0123456789abcdef --surface key_face:1 --icon-name mic",
+            [target_args(), surface_args(), [
+                    optional_arg("icon-name", "icon.name", .Text, "The name of an icon (see `icons`). Leave it out to remove the icon."),
+                    optional_arg("icon-color", "icon.color", .Text, "The colour of the icon, as six hexadecimal digits with `#` in front: `#ff8800`. Leave it out for the colour of the text."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "surface set-image-crop", "set_image_crop",
+            "Zoom and move the image of a surface in its area, or reset the crop. Leave out each value to reset the crop.",
+            "opencraft ctl surface set-image-crop --profile work --page 0123456789abcdef --surface key_face:1 --zoom 200 --offset-x -500",
+            [target_args(), surface_args(), [
+                    optional_arg("zoom", "zoom", .Int, "The zoom in percent, from 100 to 400. 100 is the fit. Leave it out for 100."),
+                    optional_arg("offset-x", "offset_x", .Int, "The pan on the x axis, in per mille of the overflow, from -1000 to 1000. A positive value shows more of the left of the image. Leave it out for 0."),
+                    optional_arg("offset-y", "offset_y", .Int, "The pan on the y axis, in per mille of the overflow, from -1000 to 1000. A positive value shows more of the top of the image. Leave it out for 0."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "binding set", "set_binding",
+            "Set the action of a gesture of a control, or remove it. A person must push the key: a client cannot run an action.",
+            "opencraft ctl binding set --profile work --page 0123456789abcdef --control key:1 --gesture press --action-kind opencraft.hotkey --setting hotkey=cmd+c",
+            [target_args(), control_args(), gesture_args(), action_args()],
+        ),
+        ctl_command(
+            .Change, "control copy", "copy_control",
+            "Copy a control with its surface and its bindings.",
+            "opencraft ctl control copy --profile work --page 0123456789abcdef --control key:1",
+            [target_args(), control_args()],
+        ),
+        ctl_command(
+            .Change, "control paste", "paste_control",
+            "Paste the copied control onto a control.",
+            "opencraft ctl control paste --profile work --page 0123456789abcdef --control key:2",
+            [target_args(), control_args()],
+        ),
+        ctl_command(
+            .Remove, "control clear", "clear_control",
+            "Remove the surface and the bindings of a control.",
+            "opencraft ctl control clear --profile work --page 0123456789abcdef --control key:2",
+            [target_args(), control_args()],
+        ),
+        ctl_command(
+            .Change, "control copy-to-all-pages", "copy_to_all_pages",
+            "Copy a control to the same place on all other pages of the profile.",
+            "opencraft ctl control copy-to-all-pages --profile work --page 0123456789abcdef --control key:1",
+            [target_args(), control_args()],
+        ),
+        ctl_command(
+            .Change, "control move", "move_control",
+            "Move a control onto another control of the same kind: it moves to an empty control, or swaps with an occupied control. One undo restores both.",
+            "opencraft ctl control move --profile work --page 0123456789abcdef --from key:1 --to key:2",
+            [target_args(), [
+                    needed_arg("from", "from", .Control, "The control that moves, as `kind:number`, for example `key:1`."),
+                ], [
+                    needed_arg("to", "to", .Control, "The destination control of the same kind, as `kind:number`."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "device set-settings", "set_device_settings",
+            "Set the settings of the device. A value that you leave out keeps its value.",
+            "opencraft ctl device set-settings --brightness 60 --knob-mode off",
+            [[
+                    optional_arg("brightness", "brightness", .Int, "The brightness, in percent."),
+                    optional_arg("screen-off-minutes", "screen_off_minutes", .Int, "Minutes until the screen turns off. 0 means never."),
+                    optional_arg("haptic", "haptic", .Bool, "`true` or `false`."),
+                    optional_arg("knob-mode", "knob_lights.mode", .Text, "`effect`, `colors`, or `off`."),
+                    optional_arg("knob-brightness", "knob_lights.brightness", .Int, "The brightness of the knob lights."),
+                    optional_arg("knob-colors", "knob_lights.colors", .List, "The colours of the knob lights, with a comma between them."),
+                ]],
+        ),
+        ctl_command(
+            .Change, "undo", "undo",
+            "Undo the last change of a profile. The profile must be the active profile. The result gives the place of the reversed change. With no step, the error is `nothing_to_undo`.",
+            "opencraft ctl undo --profile work",
+            [profile_args()],
+        ),
+        ctl_command(
+            .Change, "redo", "redo",
+            "Redo the last undone change of a profile. The profile must be the active profile. The result gives the place of the change. With no undone change, the error is `nothing_to_redo`.",
+            "opencraft ctl redo --profile work",
+            [profile_args()],
+        ),
+    ]
+}

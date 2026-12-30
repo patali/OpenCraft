@@ -1,360 +1,347 @@
+/// The MCP server `opencraft mcp` (decision 0040, section 6). It is a client of the control socket,
+/// as `opencraft ctl` is.
+///
+/// The protocol is JSON-RPC, one message on one line. The server supports two revisions of the
+/// specification: `2026-07-28`, in which each request has its version in `_meta`, and `2025-11-25`,
+/// which starts with `initialize`.
 namespace oc.control
 
-pub const MCP_MODERN: str = "2026-07-28"
-pub const MCP_LEGACY: str = "2025-11-25"
-pub const MCP_SERVER_NAME: str = "opencraft"
-pub const MCP_SERVER_VERSION: str = "0.7.0"
+/// The longest time that the MCP server waits for an answer of OpenCraft.
+pub const MCP_ANSWER_LIMIT_S: u64 = 60u64
 
-pub const TOOL_READ: str = "opencraft_read"
-pub const TOOL_CHANGE: str = "opencraft_change"
-pub const TOOL_REMOVE: str = "opencraft_remove"
-pub const TOOL_HELP: str = "opencraft_help"
+priv const MODERN: str = "2026-07-28"
+priv const LEGACY: str = "2025-11-25"
+priv const SERVER_NAME: str = "opencraft"
+priv const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const CAPABILITIES_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+priv const SERVER_KEY: str = "io.modelcontextprotocol/serverInfo"
+/// The tools do not change while the process runs. A client can keep them for an hour.
+priv const TTL_MS: i64 = 3_600_000
 
-pub const JSONRPC_PARSE_ERROR: i64 = -32700
-pub const JSONRPC_INVALID_REQUEST: i64 = -32600
-pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601
-pub const JSONRPC_INVALID_PARAMS: i64 = -32602
+/// Short on purpose: a client can cut the instructions, and `opencraft_help` gives the complete
+/// skill.
+priv const INSTRUCTIONS: str = r#"OpenCraft operates a StreamDock controller. `opencraft_read`, `opencraft_change`, and `opencraft_remove` read, change, and remove the data of the OpenCraft that runs now: its profiles, pages, folders, surfaces, bindings, actions, device settings, and history. The user sees each change at once on the device and in the window.
 
-pub const MCP_INSTRUCTIONS: str =
-    "OpenCraft operates a StreamDock controller. Use opencraft_read, opencraft_change, and opencraft_remove to inspect and edit the running OpenCraft. Call opencraft_help first for the skill text or arguments for one command."
+Rules that prevent damage:
+- A change with `page` moves the device: it makes the profile active and shows the page. When you are done, go home: `profile select`, `page select`, and `folder open` for each open folder of your home.
+- Ask the user before a command of `opencraft_remove`. It removes data, or it writes a file in place of a file. `profile remove` moves the profile to the folder `removed`, and no undo brings it back.
+- Read the identities from `profile list`, `page list`, and `folder list`. Never guess them.
+- You cannot run an action. A person must push the key.
+- OpenCraft must run, and the setting "Allow control by other programs" must be on.
 
-priv fn write_class_tool(mut w: std.json.Writer, name: str, title: str, intro: str, cls: CommandClass) {
-    let cmds = all_commands()
-    let desc = "${intro}\n\nCommands:"
-    let enum_vals: Vec<str> = []
-    for c in cmds {
-        if c.class == cls {
-            enum_vals.push(c.name.clone())
-            desc.push(" `${c.name}`")
+Call `opencraft_help` with no `command` first: it gives the complete skill, with the rules, the terms, an example, and the commands. Call it with a `command` for the arguments and an example of that command."#
+
+priv const PARSE_ERROR: i64 = -32700
+priv const INVALID_REQUEST: i64 = -32600
+priv const METHOD_NOT_FOUND: i64 = -32601
+priv const INVALID_PARAMS: i64 = -32602
+priv const UNSUPPORTED_VERSION: i64 = -32022
+
+/// What the arguments of `opencraft mcp` ask for.
+pub enum McpStart {
+    Serve,
+    /// Write this text and stop.
+    Text(str),
+    /// The arguments are not correct.
+    Problem(str),
+}
+
+/// Read the arguments after `mcp`. `executable` is the full path of this program.
+pub fn mcp_start(arguments: [str], executable: str) -> McpStart {
+    if arguments.is_empty() { return .Serve }
+    let first = arguments[0].clone()
+    if arguments.len() == 1u64 {
+        if first == "--help" || first == "-h" { return .Text(mcp_help()) }
+        if first == "--config" { return mcp_config("", executable) }
+        if first.starts_with("--config=") { return mcp_config(first[9u64..first.len()], executable) }
+    }
+    if arguments.len() == 2u64 && first == "--config" { return mcp_config(arguments[1], executable) }
+    .Problem("The argument ${first} is not correct. `opencraft mcp` takes no argument, or --config, or --help.\nSee `opencraft mcp --help`.\n")
+}
+
+priv fn mcp_help() -> str {
+    r#"opencraft mcp
+
+Serve the tools of the Model Context Protocol on the standard input and the
+standard output, for an agent. The server is a client of the control socket:
+OpenCraft must run, and the setting "Allow control by other programs" must be
+on. It takes no lock, starts no engine, and opens no device.
+
+The server has the tools opencraft_read, opencraft_change,
+opencraft_remove, and opencraft_help. The instructions of the server give
+the first rules; opencraft_help with no command gives the complete skill
+for an agent.
+
+Arguments:
+  --config [AGENT]  Write the line that installs the server in an agent:
+                    `claude` for Claude Code, `codex` for the Codex CLI, or no
+                    agent for a JSON block that other clients use. It changes
+                    no file.
+  --help            Write this text.
+
+Example:
+  opencraft mcp --config claude
+"#
+}
+
+/// The installation text for an agent.
+priv fn mcp_config(agent: str, executable: str) -> McpStart {
+    match agent {
+        "claude" => .Text("claude mcp add --scope user opencraft -- ${shell_word(executable)} mcp\n"),
+        "codex" => .Text("codex mcp add opencraft -- ${shell_word(executable)} mcp\n"),
+        "" => {
+            let server = Members.new()
+            server.text("command", executable)
+            server.put("args", j_texts(["mcp"]))
+            let servers = Members.new()
+            servers.put("opencraft", server.done())
+            let out = Members.new()
+            out.put("mcpServers", servers.done())
+            .Text("${pretty_json(out.done())}\n")
+        },
+        _ => .Problem("OpenCraft does not know the agent ${quoted(agent)}. Give `claude`, `codex`, or no agent.\nSee `opencraft mcp --help`.\n"),
+    }
+}
+
+/// A path as one word of a shell.
+priv fn shell_word(path: str) -> str {
+    let is_plain = !path.is_empty()
+    for i in 0u64..path.len() {
+        let b = path.byte(i)
+        let is_letter = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        if !is_letter && !"/._-+:,=@%".contains(path[i..(i + 1u64)]) { is_plain = false }
+        if !is_plain { break }
+    }
+    if is_plain { path.clone() } else { "'${path.replace("'", "'\\''")}'" }
+}
+
+/// The format of the requests of one client.
+pub struct McpSession {
+    /// The client sent `initialize`: it uses the revision `2025-11-25`.
+    is_legacy: bool,
+}
+
+pub fn McpSession.new() -> McpSession { McpSession { is_legacy: false } }
+
+/// What the server writes for one line: an answer for the standard output, or a note for a person
+/// on the standard error.
+pub struct McpReply {
+    pub answer: Option<str>,
+    pub note: Option<str>,
+}
+
+priv fn mcp_silence() -> McpReply { McpReply { answer: .None, note: .None } }
+
+priv fn mcp_reply(v: std.json.Value) -> McpReply { McpReply { answer: .Some(v.encode()), note: .None } }
+
+priv fn mcp_error(id: Option<std.json.Value>, code: i64, text: str) -> std.json.Value {
+    let error = Members.new()
+    error.number("code", code)
+    error.text("message", text)
+    mcp_message(id, "error", error.done())
+}
+
+priv fn mcp_message(id: Option<std.json.Value>, key: str, move value: std.json.Value) -> std.json.Value {
+    let out = Members.new()
+    out.text("jsonrpc", "2.0")
+    out.put("id", match id { .Some(v) => v.clone(), .None => .Null })
+    out.put(key, move value)
+    out.done()
+}
+
+/// Take one line, without its newline.
+pub fn McpSession.line(mut s: McpSession, line: [u8], ctx: ControlContext) -> McpReply
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll }
+{
+    let text = match try { std.text.from_utf8_slice(line)?.clone() } {
+        .Ok(t) => t,
+        .Err(_) => return mcp_reply(mcp_error(.None, PARSE_ERROR, "The message is not UTF-8 text, and a message of MCP is JSON text.")),
+    }
+    if text.trim().is_empty() { return mcp_silence() }
+    let message = match j_parse(text) {
+        .Ok(v) => v,
+        .Err(why) => return mcp_reply(mcp_error(.None, PARSE_ERROR, "The message is not JSON: ${why}.")),
+    }
+    if !message.is_object() { return mcp_reply(mcp_error(.None, INVALID_REQUEST, "A message must be a JSON object.")) }
+    let id: Option<std.json.Value> = match message.get_view("id") { .Some(v) => .Some(v.to_owned()), .None => .None }
+    let .Some(method_value) = message.get_view("method") else {
+        return McpReply {
+            answer: .None,
+            note: .Some("OpenCraft received a response, but OpenCraft sent no request. OpenCraft sends no answer to a response."),
         }
     }
-    w.begin_object()
-    w.field_str("name", name)
-    w.field_str("title", title)
-    w.field_str("description", desc)
-    w.key("inputSchema")
-    w.begin_object()
-    w.field_str("type", "object")
-    w.key("properties")
-    w.begin_object()
-    w.key("command")
-    w.begin_object()
-    w.field_str("type", "string")
-    w.key("enum")
-    w.begin_array()
-    for ev in enum_vals { w.str(ev) }
-    w.end_array()
-    w.end_object()
-    w.key("args")
-    w.begin_object()
-    w.field_str("type", "object")
-    w.end_object()
-    w.end_object()
-    w.key("required")
-    w.begin_array()
-    w.str("command")
-    w.end_array()
-    w.field_bool("additionalProperties", false)
-    w.end_object()
-    w.key("annotations")
-    w.begin_object()
-    w.field_bool("readOnlyHint", cls == .Read)
-    w.field_bool("destructiveHint", cls == .Remove)
-    w.field_bool("idempotentHint", cls == .Read)
-    w.field_bool("openWorldHint", false)
-    w.end_object()
-    w.end_object()
+    if j_text_at(message, "jsonrpc") != .Some("2.0") {
+        return mcp_reply(mcp_error(id, INVALID_REQUEST, "A message of JSON-RPC 2.0 has \"jsonrpc\": \"2.0\"."))
+    }
+    let .Some(method) = method_value.as_str() else {
+        return mcp_reply(mcp_error(id, INVALID_REQUEST, "The method of a request must be a text."))
+    }
+    let params: std.json.Value = match message.get_view("params") {
+        .Some(v) => v.to_owned(),
+        .None => Members.new().done(),
+    }
+    if !params.is_object() { return mcp_reply(mcp_error(id, INVALID_REQUEST, "The params of a request must be an object.")) }
+    // A receiver must not answer a notification.
+    let .Some(id_value) = id else { return mcp_silence() }
+    if !id_value.is_str() && id_value.as_i64() is .None && id_value.as_u64() is .None {
+        return mcp_reply(mcp_error(id, INVALID_REQUEST, "The id of a request must be a text or a whole number, not null and not a fraction."))
+    }
+    mcp_reply(s.answer(method, params, id, ctx))
 }
 
-/// Generate the 4 MCP tool definitions directly from `all_commands()`.
-pub fn mcp_tools_list_json() -> str {
-    let w = std.json.Writer.new()
-    w.begin_array()
-    write_class_tool(
-        mut w, TOOL_READ, "Read the state of OpenCraft",
-        "Read the state of a running OpenCraft without changing anything.", .Read,
-    )
-    write_class_tool(
-        mut w, TOOL_CHANGE, "Change OpenCraft",
-        "Add or update profiles, pages, folders, surfaces, bindings, or device settings.", .Change,
-    )
-    write_class_tool(
-        mut w, TOOL_REMOVE, "Remove data, or write a profile to a file",
-        "Remove data or replace a file. Ask the user before calling.", .Remove,
-    )
-    w.begin_object()
-    w.field_str("name", TOOL_HELP)
-    w.field_str("title", "Read the help of OpenCraft")
-    w.field_str("description", "Return the skill text or the help of one command. Works offline.")
-    w.key("inputSchema")
-    w.begin_object()
-    w.field_str("type", "object")
-    w.key("properties")
-    w.begin_object()
-    w.key("command")
-    w.begin_object()
-    w.field_str("type", "string")
-    w.end_object()
-    w.end_object()
-    w.field_bool("additionalProperties", false)
-    w.end_object()
-    w.key("annotations")
-    w.begin_object()
-    w.field_bool("readOnlyHint", true)
-    w.field_bool("openWorldHint", false)
-    w.end_object()
-    w.end_object()
-    w.end_array()
-    w.finish()
-}
-
-priv fn mcp_error(id_raw: str, code: i64, message: str) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("jsonrpc", "2.0")
-    w.key("error")
-    w.begin_object()
-    w.field_i64("code", code)
-    w.field_str("message", message)
-    w.end_object()
-    w.end_object()
-    let body = w.finish()
-    "{\"id\":${id_raw},${body[1..body.len()]}"
-}
-
-priv fn mcp_ok(id_raw: str, result_json: str) -> str {
-    "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":${result_json}}"
-}
-
-priv fn tool_text_result(text: str, is_error: bool) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.key("content")
-    w.begin_array()
-    w.begin_object()
-    w.field_str("type", "text")
-    w.field_str("text", text)
-    w.end_object()
-    w.end_array()
-    w.field_bool("isError", is_error)
-    w.end_object()
-    w.finish()
-}
-
-priv fn json_args_to_flags(spec: CommandSpec, args_val: std.json.Value) -> Result<Vec<(str, str)>, str> {
-    let out: Vec<(str, str)> = []
-    let encoded = args_val.encode()
-    let cur = std.json.Cursor.new(std.bytes.of_str(encoded))
-    let r: Result<(), std.json.Bad> = try {
-        loop {
-            match cur.next_field()? {
-                .None => break,
-                .Some(f) => {
-                    let key = f.key_str()?
-                    let raw = std.text.from_utf8_lossy(f.value.raw()?)
-                    let fv = std.json.Value.parse(raw)?
-                    let arg_opt: Option<ArgSpec> = for a in spec.args {
-                        if a.flag == key { break .Some(a.clone()) }
-                    } else {
-                        .None
-                    }
-                    let .Some(arg) = arg_opt else {
-                        return .Err("`${spec.name}` has no argument `${key}`")
-                    }
-                    if arg.kind == .Setting {
-                        let sc = std.json.Cursor.new(std.bytes.of_str(fv.encode()))
-                        loop {
-                            match sc.next_field()? {
-                                .None => break,
-                                .Some(sf) => {
-                                    let sk = sf.key_str()?
-                                    let sv = std.text.from_utf8_lossy(sf.value.raw()?)
-                                    out.push(("setting", "${sk}=${sv}"))
-                                },
-                            }
-                        }
-                    } else if fv.is_str() {
-                        out.push((key, fv.as_str() ?? ""))
-                    } else if fv.is_bool() {
-                        out.push((key, if fv.as_bool() ?? false { "true" } else { "false" }))
-                    } else if fv.is_number() {
-                        out.push((key, "${fv.as_i64() ?? 0}"))
-                    } else {
-                        out.push((key, fv.encode()))
-                    }
-                },
-            }
-        }
-    }
-    match move r {
-        .Ok(()) => .Ok(move out),
-        .Err(bad) => .Err("invalid args JSON: ${bad.format()}"),
-    }
-}
-
-/// Handle one JSON-RPC 2.0 line for `opencraft mcp`.
-/// Returns `None` for notifications (no response required).
-pub fn handle_mcp_line(
-    line: str,
-    sock_path: str,
-    skill_text: str,
-) -> Option<str> needs { std.sys.Unix, std.sys.Net } {
-    let parsed_res = try { std.json.Value.parse(line)? }
-    let msg = match move parsed_res {
-        .Ok(v) => move v,
-        .Err(bad) => return .Some(mcp_error("null", JSONRPC_PARSE_ERROR, "parse error: ${bad.format()}")),
-    }
-    if !msg.is_object() {
-        return .Some(mcp_error("null", JSONRPC_INVALID_REQUEST, "message must be a JSON object"))
-    }
-    let id_raw_opt: Option<str> = match msg.get_view("id") {
-        .Some(iv) => .Some(iv.encode()),
-        .None => Option.None,
-    }
-    let method_opt: Option<str> = match msg.get_view("method") {
-        .Some(mv) => mv.as_str(),
-        .None => .None,
-    }
-    let .Some(method) = method_opt else {
-        let id_raw = id_raw_opt ?? "null"
-        return .Some(mcp_error(id_raw, JSONRPC_INVALID_REQUEST, "missing method"))
-    }
-
-    // Notifications have no id and produce no reply.
-    let .Some(id_raw) = id_raw_opt else {
-        return .None
-    }
-
-    if method == "ping" {
-        return .Some(mcp_ok(id_raw, "{}"))
-    }
-
+fn McpSession.answer(mut s: McpSession, method: str, params: std.json.Value, id: Option<std.json.Value>, ctx: ControlContext) -> std.json.Value
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll }
+{
+    // The server takes the format of the requests from how the client opens.
     if method == "initialize" {
-        let w = std.json.Writer.new()
-        w.begin_object()
-        w.field_str("protocolVersion", MCP_LEGACY)
-        w.key("capabilities")
-        w.begin_object()
-        w.key("tools")
-        w.begin_object()
-        w.end_object()
-        w.end_object()
-        w.key("serverInfo")
-        w.begin_object()
-        w.field_str("name", MCP_SERVER_NAME)
-        w.field_str("version", MCP_SERVER_VERSION)
-        w.end_object()
-        w.field_str("instructions", MCP_INSTRUCTIONS)
-        w.end_object()
-        return .Some(mcp_ok(id_raw, w.finish()))
+        s.is_legacy = true
+        let out = Members.new()
+        out.text("protocolVersion", LEGACY)
+        out.put("capabilities", mcp_capabilities())
+        out.put("serverInfo", mcp_server_info(ctx))
+        out.text("instructions", INSTRUCTIONS)
+        return mcp_message(id, "result", out.done())
     }
-
-    if method == "server/discover" {
-        let w = std.json.Writer.new()
-        w.begin_object()
-        w.key("protocolVersions")
-        w.begin_array()
-        w.str(MCP_MODERN)
-        w.str(MCP_LEGACY)
-        w.end_array()
-        w.key("serverInfo")
-        w.begin_object()
-        w.field_str("name", MCP_SERVER_NAME)
-        w.field_str("version", MCP_SERVER_VERSION)
-        w.end_object()
-        w.field_str("instructions", MCP_INSTRUCTIONS)
-        w.end_object()
-        return .Some(mcp_ok(id_raw, w.finish()))
-    }
-
-    if method == "tools/list" {
-        return .Some(mcp_ok(id_raw, "{\"tools\":${mcp_tools_list_json()}}"))
-    }
-
-    if method == "tools/call" {
-        let .Some(params) = msg.get_view("params") else {
-            return .Some(mcp_error(id_raw, JSONRPC_INVALID_PARAMS, "missing params"))
+    let empty = Members.new().done()
+    let meta = match params.get_view("_meta") { .Some(v) => v.to_owned(), .None => empty.clone() }
+    if j_text_at(meta, VERSION_KEY) is .Some(version) {
+        if version != MODERN { return unsupported_version(id, version) }
+        let is_capable = match meta.get_view(CAPABILITIES_KEY) { .Some(v) => v.is_object(), .None => false }
+        if !is_capable {
+            return mcp_error(id, INVALID_PARAMS, "The request has no _meta.${CAPABILITIES_KEY} object. A request of ${MODERN} must have _meta.${VERSION_KEY} and _meta.${CAPABILITIES_KEY}.")
         }
-        let tool_opt: Option<str> = match params.get_view("name") {
-            .Some(nv) => nv.as_str(),
-            .None => .None,
-        }
-        let .Some(tool_name) = tool_opt else {
-            return .Some(mcp_error(id_raw, JSONRPC_INVALID_PARAMS, "missing tool name"))
-        }
-        let args_raw: str = match params.get_view("arguments") {
-            .Some(av) if av.is_object() => av.encode(),
-            _ => "{}",
-        }
-        let args_val: std.json.Value = match (try { std.json.Value.parse(args_raw)? }) {
-            .Ok(v) => move v,
-            .Err(_) => return .Some(mcp_error(id_raw, JSONRPC_INVALID_PARAMS, "invalid arguments")),
-        }
-
-        if tool_name == TOOL_HELP {
-            let cmd_name: Option<str> = match args_val.get_view("command") {
-                .Some(cv) => cv.as_str(),
-                .None => .None,
-            }
-            return match cmd_name {
-                .None => .Some(mcp_ok(id_raw, tool_text_result(skill_text, false))),
-                .Some(cn) => match find_command(cn) {
-                    .Some(spec) => .Some(mcp_ok(id_raw, tool_text_result(command_help(spec), false))),
-                    .None => .Some(mcp_ok(id_raw, tool_text_result("Unknown command \"${cn}\".", true))),
-                },
-            }
-        }
-
-        let want_class: CommandClass = if tool_name == TOOL_READ { .Read }
-            else if tool_name == TOOL_CHANGE { .Change }
-            else if tool_name == TOOL_REMOVE { .Remove }
-            else {
-                return .Some(mcp_error(id_raw, JSONRPC_INVALID_PARAMS, "unknown tool \"${tool_name}\""))
-            }
-        let cmd_opt: Option<str> = match args_val.get_view("command") {
-            .Some(cv) => cv.as_str(),
-            .None => .None,
-        }
-        let .Some(cmd_name) = cmd_opt else {
-            return .Some(mcp_ok(id_raw, tool_text_result("missing command", true)))
-        }
-        let .Some(spec) = find_command(cmd_name) else {
-            return .Some(mcp_ok(id_raw, tool_text_result("unknown command \"${cmd_name}\"", true)))
-        }
-        if spec.class != want_class {
-            return .Some(mcp_ok(id_raw, tool_text_result("command \"${cmd_name}\" belongs to a different tool", true)))
-        }
-        let sub_raw: str = match args_val.get_view("args") {
-            .Some(sv) if sv.is_object() => sv.encode(),
-            _ => "{}",
-        }
-        let sub_args: std.json.Value = match (try { std.json.Value.parse(sub_raw)? }) {
-            .Ok(v) => move v,
-            .Err(_) => return .Some(mcp_ok(id_raw, tool_text_result("invalid args", true))),
-        }
-        let flags = match json_args_to_flags(spec, sub_args) {
-            .Ok(f) => move f,
-            .Err(msg) => return .Some(mcp_ok(id_raw, tool_text_result(msg, true))),
-        }
-        let params_json = match build_params_json(spec, flags) {
-            .Ok(p) => move p,
-            .Err(msg) => return .Some(mcp_ok(id_raw, tool_text_result(msg, true))),
-        }
-        return match send_socket_request(sock_path, spec.method, params_json) {
-            .Ok(res_json) => .Some(mcp_ok(id_raw, tool_text_result(res_json, false))),
-            .Err((_, text)) => .Some(mcp_ok(id_raw, tool_text_result(text, true))),
+        return match method {
+            "server/discover" => {
+                let out = Members.new()
+                out.put("supportedVersions", j_texts([MODERN]))
+                out.put("capabilities", mcp_capabilities())
+                out.text("instructions", INSTRUCTIONS)
+                modern_result(id, cached(out.done()), ctx)
+            },
+            "tools/list" => {
+                let out = Members.new()
+                out.put("tools", tool_list())
+                modern_result(id, cached(out.done()), ctx)
+            },
+            "tools/call" => match call_tool(params, ctx) {
+                .Ok(result) => modern_result(id, result, ctx),
+                .Err(why) => mcp_error(id, INVALID_PARAMS, why),
+            },
+            _ => mcp_error(id, METHOD_NOT_FOUND, "`${method}` is not a method of MCP ${MODERN} that OpenCraft has."),
         }
     }
-
-    .Some(mcp_error(id_raw, JSONRPC_METHOD_NOT_FOUND, "method \"${method}\" not found"))
+    // The revision of 2025-11-25 permits a ping before the answer to `initialize`.
+    if method == "ping" { return mcp_message(id, "result", empty) }
+    if s.is_legacy {
+        return match method {
+            "tools/list" => {
+                let out = Members.new()
+                out.put("tools", tool_list())
+                mcp_message(id, "result", out.done())
+            },
+            "tools/call" => match call_tool(params, ctx) {
+                .Ok(result) => mcp_message(id, "result", result),
+                .Err(why) => mcp_error(id, INVALID_PARAMS, why),
+            },
+            _ => mcp_error(id, METHOD_NOT_FOUND, "`${method}` is not a method of MCP ${LEGACY} that OpenCraft has."),
+        }
+    }
+    mcp_error(id, INVALID_PARAMS, "The request has no _meta.${VERSION_KEY}, and the client did not send initialize. A client of ${MODERN} gives _meta.${VERSION_KEY} and _meta.${CAPABILITIES_KEY} in each request. A client of ${LEGACY} sends initialize first.")
 }
 
-pub fn mcp_config_snippet(agent: str) -> Result<str, str> {
-    if agent.is_empty() || agent == "claude" || agent == "cursor" {
-        .Ok("{\n  \"mcpServers\": {\n    \"opencraft\": {\n      \"command\": \"opencraft\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n")
-    } else if agent == "codex" {
-        .Ok("[mcp_servers.opencraft]\ncommand = \"opencraft\"\nargs = [\"mcp\"]\n")
-    } else {
-        .Err("unknown agent \"${agent}\" (supported: claude, cursor, codex)")
+priv fn mcp_capabilities() -> std.json.Value {
+    let out = Members.new()
+    out.put("tools", Members.new().done())
+    out.done()
+}
+
+priv fn mcp_server_info(ctx: ControlContext) -> std.json.Value {
+    let out = Members.new()
+    out.text("name", SERVER_NAME)
+    out.text("version", ctx.app_version)
+    out.done()
+}
+
+priv fn cached(v: std.json.Value) -> std.json.Value {
+    j_with(j_with(v.clone(), "ttlMs", j_number(TTL_MS)), "cacheScope", j_text("public"))
+}
+
+priv fn modern_result(id: Option<std.json.Value>, result: std.json.Value, ctx: ControlContext) -> std.json.Value {
+    let meta = Members.new()
+    meta.put(SERVER_KEY, mcp_server_info(ctx))
+    mcp_message(id, "result", j_with(j_with(result.clone(), "resultType", j_text("complete")), "_meta", meta.done()))
+}
+
+priv fn unsupported_version(id: Option<std.json.Value>, requested: str) -> std.json.Value {
+    let data = Members.new()
+    data.put("supported", j_texts([MODERN, LEGACY]))
+    data.text("requested", requested)
+    let error = Members.new()
+    error.number("code", UNSUPPORTED_VERSION)
+    error.text("message", "Unsupported protocol version")
+    error.put("data", data.done())
+    mcp_message(id, "error", error.done())
+}
+
+priv fn tool_result(text: str, is_error: bool) -> std.json.Value {
+    let part = Members.new()
+    part.text("type", "text")
+    part.text("text", text)
+    let out = Members.new()
+    out.put("content", j_list([part.done()]))
+    out.flag("isError", is_error)
+    out.done()
+}
+
+priv fn tool_failure(text: str) -> Result<std.json.Value, str> { .Ok(tool_result(text, true)) }
+
+/// Run one tool. The error is for a request that is malformed or names an unknown tool. A wrong
+/// argument, and a problem of OpenCraft, is a tool result that the model can read.
+priv fn call_tool(params: std.json.Value, ctx: ControlContext) -> Result<std.json.Value, str>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll }
+{
+    let .Some(name) = j_text_at(params, "name") else { return .Err("The request of tools/call has no name of a tool.") }
+    let empty = Members.new().done()
+    let given = match params.get_view("arguments") { .Some(v) => v.to_owned(), .None => empty.clone() }
+    if !given.is_object() { return .Err("The arguments of a tool must be an object.") }
+    let is_help = name == HELP_TOOL
+    if !is_help && name != READ_TOOL && name != CHANGE_TOOL && name != REMOVE_TOOL {
+        return .Err("OpenCraft has no tool `${name}`.")
+    }
+    for key in j_keys(given) {
+        if key == "command" || (key == "args" && !is_help) { continue }
+        return tool_failure(if is_help {
+            "The argument `${key}` of ${HELP_TOOL} is not correct. ${HELP_TOOL} has only the argument `command`."
+        } else {
+            "The argument `${key}` of ${name} is not correct. Put the arguments of the command in `args`."
+        })
+    }
+    let .Some(command_value) = given.get_view("command") else {
+        return if is_help { .Ok(tool_result(ctx.skill_text, false)) } else { tool_failure("The request of ${name} has no command.") }
+    }
+    let .Some(command_name) = command_value.as_str() else {
+        return tool_failure("The argument `command` of ${name} must be a text.")
+    }
+    let args = match given.get_view("args") { .Some(v) => v.to_owned(), .None => empty.clone() }
+    if !args.is_object() { return tool_failure("The argument `args` of ${name} must be an object.") }
+    let .Some(command) = find_command(command_name) else {
+        return tool_failure("`${command_name}` is not a command. See `opencraft ctl --help`.")
+    }
+    if is_help { return .Ok(tool_result(command_help(command), false)) }
+    let tool = tool_of(command.class)
+    if name != tool {
+        return tool_failure(match command.class {
+            .Read => "`${command.name}` is a read. Use ${tool} for it.",
+            .Change => "`${command.name}` is a change. Use ${tool} for it.",
+            .Remove => "`${command.name}` removes data or writes a file. Use ${tool} for it.",
+        })
+    }
+    let flags = match tool_flags(command, args) {
+        .Ok(list) => list,
+        .Err(why) => return tool_failure(arguments_failure(command, why).text),
+    }
+    match perform(ctx, command, flags) {
+        .Ok(result) => .Ok(tool_result(pretty_json(result), false)),
+        .Err(why) => tool_failure(why.text),
     }
 }

@@ -615,7 +615,7 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             }
         },
         .ToggleAllowControl => {
-            s.shell.allow_control = !s.shell.allow_control
+            s.shell.allow_control = !(s.shell.allow_control && s.is_control_open)
             s.shell_dirty = true
             s.control_toggle_dirty = true
         },
