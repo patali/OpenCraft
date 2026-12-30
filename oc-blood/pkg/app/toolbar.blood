@@ -43,8 +43,8 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
             p.neutral_tint.to_ui()
         }),
         hover_bg: .Some(p.hover_icon.to_ui()),
-        border: .Some(if dev_selected { p.accent_line.to_ui() } else { p.glass_rim_ink.to_ui() }),
-        border_w: WIDTH_BORDER,
+        border: .Some(if dev_selected { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
+        border_w: if dev_selected { WIDTH_BORDER } else { 0.0 },
         corners: .Capsule,
         pad: ui.Insets.xy(SPACE_10, SPACE_2),
     })

@@ -245,6 +245,7 @@ static void on_device_removed(void *ctx, IOReturn result, void *sender) {
     oc_hid_handle_t *h = (oc_hid_handle_t *)ctx;
     pthread_mutex_lock(&h->mu);
     h->disconnected = 1;
+    if (h->run_loop) CFRunLoopStop(h->run_loop);
     pthread_cond_broadcast(&h->cv);
     pthread_mutex_unlock(&h->mu);
 }
@@ -274,7 +275,7 @@ static void *run_loop_thread(void *arg) {
         int stop = h->closing || h->disconnected;
         pthread_mutex_unlock(&h->mu);
         if (stop) break;
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 60.0, false);
     }
 
     IOHIDDeviceRegisterInputReportCallback(h->device, h->input_buf, sizeof(h->input_buf), NULL, NULL);

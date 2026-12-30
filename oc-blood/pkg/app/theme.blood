@@ -152,6 +152,20 @@ pub struct Palette {
     knob_pip_dark: TokenColor,
     patch_recess: TokenColor,
     hairline_grid: TokenColor,
+    surface_dock: TokenColor,
+    surface_tile: TokenColor,
+    surface_tile_hover: TokenColor,
+    surface_field: TokenColor,
+    rim_whisper: TokenColor,
+    oled_sheen_top: TokenColor,
+    oled_sheen_bot: TokenColor,
+    spotlight_center: TokenColor,
+    spotlight_edge: TokenColor,
+    knob_cone_dark: TokenColor,
+    knob_cone_mid: TokenColor,
+    knob_cone_hi: TokenColor,
+    knob_collar: TokenColor,
+    knob_bevel_rim: TokenColor,
     glass_knob_tint_rgb: u32,
 }
 
@@ -267,6 +281,20 @@ pub fn dark_palette() -> Palette {
         knob_pip_dark: c(0x14161bu32),
         patch_recess: c(0x111216u32),
         hairline_grid: ca(0xffffffu32, 0.05),
+        surface_dock: c(0x16181du32),
+        surface_tile: c(0x21242bu32),
+        surface_tile_hover: c(0x2b2f38u32),
+        surface_field: c(0x111317u32),
+        rim_whisper: ca(0xffffffu32, 0.06),
+        oled_sheen_top: ca(0xffffffu32, 0.14),
+        oled_sheen_bot: ca(0xffffffu32, 0.0),
+        spotlight_center: ca(0x2a2f3bu32, 0.56),
+        spotlight_edge: ca(0x0c0d10u32, 0.0),
+        knob_cone_dark: c(0x181b22u32),
+        knob_cone_mid: c(0x3a404cu32),
+        knob_cone_hi: c(0x828b9eu32),
+        knob_collar: c(0x0c0e12u32),
+        knob_bevel_rim: ca(0xffffffu32, 0.30),
         glass_knob_tint_rgb: 0x10131au32,
     }
 }
@@ -383,6 +411,20 @@ pub fn light_palette() -> Palette {
         knob_pip_dark: c(0x14161bu32),
         patch_recess: c(0xedf0f4u32),
         hairline_grid: ca(0x000000u32, 0.06),
+        surface_dock: c(0xf7f8fau32),
+        surface_tile: c(0xebedf2u32),
+        surface_tile_hover: c(0xe1e4ecu32),
+        surface_field: c(0xffffffu32),
+        rim_whisper: ca(0x000000u32, 0.06),
+        oled_sheen_top: ca(0xffffffu32, 0.15),
+        oled_sheen_bot: ca(0xffffffu32, 0.0),
+        spotlight_center: ca(0xffffffu32, 0.78),
+        spotlight_edge: ca(0xdbe1ecu32, 0.0),
+        knob_cone_dark: c(0x20242du32),
+        knob_cone_mid: c(0x464d5cu32),
+        knob_cone_hi: c(0x949db0u32),
+        knob_collar: c(0x12151bu32),
+        knob_bevel_rim: ca(0xffffffu32, 0.36),
         glass_knob_tint_rgb: 0xeef1f7u32,
     }
 }
@@ -457,6 +499,16 @@ pub fn knob_metal_gradient(p: Palette) -> ui.Gradient {
         to: p.knob_metal_bottom.to_ui(),
         vertical: true,
         rim_alpha: 0.30,
+    }
+}
+
+/// Subtle top-down backlit glass reflection sheen over OLED keycaps.
+pub fn oled_sheen_gradient(p: Palette) -> ui.Gradient {
+    ui.Gradient {
+        from: p.oled_sheen_top.to_ui(),
+        to: p.oled_sheen_bot.to_ui(),
+        vertical: true,
+        rim_alpha: 0.0,
     }
 }
 
@@ -576,7 +628,7 @@ pub const FLOAT_MARGIN: f32 = 14.0
 pub const FLOAT_GAP: f32 = 14.0
 pub const TRAFFIC_LIGHT_SAFE_LEFT: f32 = 76.0
 pub const STUDIO_OUTER_PAD: f32 = 14.0
-pub const STUDIO_GAP: f32 = 14.0
+pub const STUDIO_GAP: f32 = 12.0
 pub const PILL_BAR_HEIGHT: f32 = 42.0
 pub const PILL_CLUSTER_HEIGHT: f32 = 36.0
 pub const DOCK_HEIGHT: f32 = 40.0
@@ -590,13 +642,13 @@ pub const KNOB_PIP_SIZE: f32 = 6.0
 pub const CANVAS_ROW_WIDE: f32 = 660.0
 pub const CANVAS_ROW_STUDIO: f32 = 588.0
 pub const CANVAS_ROW_COMPACT: f32 = 448.0
-pub const CANVAS_ROW_CONSOLE: f32 = 500.0
-pub const CANVAS_ROW_SHOWCASE: f32 = 620.0
-pub const BENTO_DOCK_HEIGHT: f32 = 248.0
-pub const KNOB_ARC_BOX: f32 = 74.0
-pub const KNOB_ALUMINUM_SIZE: f32 = 48.0
-pub const KEY_BENTO_PREVIEW: f32 = 74.0
-pub const DEVICE_PLINTH_LIP: f32 = 10.0
+pub const CANVAS_ROW_CONSOLE: f32 = 420.0
+pub const CANVAS_ROW_SHOWCASE: f32 = 560.0
+pub const BENTO_DOCK_HEIGHT: f32 = 232.0
+pub const KNOB_ARC_BOX: f32 = 64.0
+pub const KNOB_ALUMINUM_SIZE: f32 = 42.0
+pub const KEY_BENTO_PREVIEW: f32 = 72.0
+pub const DEVICE_PLINTH_LIP: f32 = 12.0
 pub const KEY_PLINTH_LIP: f32 = 3.0
 pub const WIDTH_PROFILE_SWITCHER: f32 = 460.0
 pub const SWATCH_COLUMNS: u64 = 6u64
@@ -678,10 +730,10 @@ pub const INSPECTOR_WIDTH: f32 = 364.0
 pub const INSPECTOR_MIN: f32 = 320.0
 pub const INSPECTOR_MAX: f32 = 480.0
 pub const CANVAS_MIN: f32 = 480.0
-pub const WINDOW_WIDTH: f32 = 1440.0
-pub const WINDOW_HEIGHT: f32 = 900.0
-pub const WINDOW_MIN_WIDTH: f32 = 1080.0
-pub const WINDOW_MIN_HEIGHT: f32 = 700.0
+pub const WINDOW_WIDTH: f32 = 1180.0
+pub const WINDOW_HEIGHT: f32 = 760.0
+pub const WINDOW_MIN_WIDTH: f32 = 980.0
+pub const WINDOW_MIN_HEIGHT: f32 = 680.0
 
 // --- Device drawing geometry (in display pixels, scaled by canvas) -----------
 

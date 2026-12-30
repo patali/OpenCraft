@@ -197,6 +197,8 @@ pub struct ViewState {
     icon_names: Vec<str> = [],
     starters: Vec<StarterOption> = [],
     installed_apps: Vec<InstalledApp> = [],
+    apps_loaded: bool = false,
+    surfaces_dirty: bool = false,
     first_start_selected: u64 = 0u64,
 
     // Commands produced by `update` to be executed on the live engine loop.
@@ -582,6 +584,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
                     })
                 },
             }
+            s.surfaces_dirty = true
         },
         .Background(background) => {
             s.background = .Some(move background)

@@ -149,9 +149,8 @@ priv fn draw_action_form(
                                 for ti in 0u64..slen {
                                     let skind = step_list[ti]
                                     let row_st = v.style(ui.Style {
-                                        bg: .Some(p.bg_field.to_ui()),
-                                        border: .Some(p.glass_rim_ink.to_ui()),
-                                        border_w: WIDTH_BORDER,
+                                        bg: .Some(p.surface_tile.to_ui()),
+                                        border_w: 0.0,
                                         radius: RADIUS_CONTROL,
                                         corners: .Squircle,
                                         pad: ui.Insets.xy(SPACE_8, SPACE_2),
@@ -232,16 +231,19 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
     })
     let face_st = v.style(ui.Style {
         bg: .Some(p.device_display.to_ui()),
-        border: .Some(p.device_bezel_rim.to_ui()),
-        border_w: 1.0,
+        border: .Some(p.rim_whisper.to_ui()),
+        border_w: 0.5,
         radius: RADIUS_GLASS_CARD,
         corners: .Squircle,
         clip_children: true,
     })
+    let sheen_st = v.style(ui.Style {
+        bg: .Some(p.oled_sheen_bot.to_ui()),
+        gradient: .Some(oled_sheen_gradient(p)),
+    })
     let biu_track = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
+        bg: .Some(p.surface_field.to_ui()),
+        border_w: 0.0,
         corners: .Capsule,
         pad: ui.Insets.all(SPACE_2),
     })
@@ -256,20 +258,21 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
 
         if s.selected_surface is .Some(_) {
             v.row("face_main", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
-                // Raised 3D keycap preview matching the hardware twin
+                // Raised 3D keycap preview matching the hardware twin with OLED glass sheen
                 v.col("prev_skirt", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW + 4.0 }, style: skirt_st }) { mut v =>
                     v.on_click(.OpenIconPicker)
-                    v.col("prev_face", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW }, align: .Center, justify: .Center, style: face_st }) { mut v =>
+                    v.stack("prev_face", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW }, align: .Center, justify: .Center, style: face_st }) { mut v =>
                         match preview_tex {
                             .Some(tid) => v.image("pimg", ui.Size { w: KEY_BENTO_PREVIEW, h: KEY_BENTO_PREVIEW }, ui.ImageId { raw: tid }),
                             .None => oc_symbol(mut v, "psym", "square.grid.2x2", SYMBOL_BOX_XL, SYMBOL_SIZE_XL, 1u8, p.device_key_empty_icon.to_ui()),
                         }
+                        v.rect("psheen", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW * 0.44 }, style: sheen_st })
                     }
                 }
-                // Title + 2x6 compact swatch matrix
+                // Title + 2x6 compact circular swatch matrix
                 v.col("face_fields", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
                     oc_field(mut v, p, "face_title", "Key title", cur_title, |move t| Msg.SetFaceTitle { text: move t })
-                    oc_swatch_matrix(mut v, p, "fill_sw", FILL_COLOURS, SWATCH_COLUMNS, 20.0, |hex| Msg.SetFaceFill { hex })
+                    oc_swatch_matrix(mut v, p, "fill_sw", FILL_COLOURS, SWATCH_COLUMNS, 18.0, |hex| Msg.SetFaceFill { hex })
                 }
             }
             v.row("face_tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -307,19 +310,15 @@ priv fn draw_bento_patch_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
         .None => if gs.len() > 0u64 { gs[0u64] } else { .Press },
     }
     let track_st = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
+        bg: .Some(p.surface_field.to_ui()),
+        border_w: 0.0,
         corners: .Capsule,
         pad: ui.Insets.all(SPACE_2),
     })
     let patch_st = v.style(ui.Style {
-        bg: .Some(p.patch_recess.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
-        radius: RADIUS_GLASS_CARD,
-        corners: .Squircle,
-        pad: ui.Insets.all(SPACE_10),
+        bg: .Some(p.transparent.to_ui()),
+        border_w: 0.0,
+        pad: ui.Insets.xy(SPACE_2, SPACE_4),
     })
 
     let bid = s.active_binding_id(cid, active_g)
@@ -433,7 +432,7 @@ priv fn draw_bento_library_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
                 oc_field(mut v, p, "lib_search", "Filter…", s.library_query, |move t| Msg.SetLibraryQuery { text: move t })
             }
         }
-        v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_6 }) { mut v =>
+        v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_4 }) { mut v =>
             if matches.is_empty() {
                 oc_empty_state(mut v, p, "lib_empty", "No matching actions.")
             } else {
@@ -445,20 +444,19 @@ priv fn draw_bento_library_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
                             if pos >= matches.len() { break }
                             let kd = s.kinds[matches[pos]]
                             let pad_st = v.style(ui.Style {
-                                bg: .Some(p.bg_field.to_ui()),
-                                hover_bg: .Some(p.hover_control.to_ui()),
-                                border: .Some(p.glass_rim_ink.to_ui()),
-                                border_w: WIDTH_BORDER,
+                                bg: .Some(p.surface_tile.to_ui()),
+                                hover_bg: .Some(p.surface_tile_hover.to_ui()),
+                                border_w: 0.0,
                                 radius: RADIUS_CARD,
                                 corners: .Squircle,
-                                pad: ui.Insets.xy(SPACE_8, SPACE_6),
+                                pad: ui.Insets.xy(SPACE_8, SPACE_4),
                             })
                             let tile_st = v.style(ui.Style {
                                 bg: .Some(kind_tile_color(p, kd.group)),
                                 radius: RADIUS_SEGMENT,
                                 corners: .Squircle,
                             })
-                            v.row("kp_${pos}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_ROW - SPACE_2 }, gap: SPACE_8, align: .Center, style: pad_st }) { mut v =>
+                            v.row("kp_${pos}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_ROW - SPACE_6 }, gap: SPACE_8, align: .Center, style: pad_st }) { mut v =>
                                 if target_ctl is .Some(cid) {
                                     v.on_click(.AssignAction { control: cid, gesture: target_gesture, kind: kd.kind.clone() })
                                 }
@@ -481,9 +479,8 @@ priv fn draw_bento_page_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
     let head_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
     let idx = s.location.page
     let track_st = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
+        bg: .Some(p.surface_field.to_ui()),
+        border_w: 0.0,
         corners: .Capsule,
         pad: ui.Insets.all(SPACE_2),
     })
@@ -541,9 +538,8 @@ priv fn draw_bento_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
     let head_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
     let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
     let track_st = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
+        bg: .Some(p.surface_field.to_ui()),
+        border_w: 0.0,
         corners: .Capsule,
         pad: ui.Insets.all(SPACE_2),
     })
@@ -677,9 +673,8 @@ priv fn selected_coord_badge(s: ViewState) -> Option<str> {
 pub fn draw_bento_dock(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
     let hdr_st = text_style(mut v, p.text_tertiary.to_ui(), font_section())
     let scope_track = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
+        bg: .Some(p.surface_field.to_ui()),
+        border_w: 0.0,
         corners: .Capsule,
         pad: ui.Insets.all(SPACE_2),
     })
@@ -701,8 +696,7 @@ pub fn draw_bento_dock(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Them
                 if selected_coord_badge(s) is .Some(coord) {
                     let coord_st = v.style(ui.Style {
                         bg: .Some(p.accent_tint.to_ui()),
-                        border: .Some(p.accent_line.to_ui()),
-                        border_w: WIDTH_BORDER,
+                        border_w: 0.0,
                         corners: .Capsule,
                         pad: ui.Insets.xy(SPACE_8, SPACE_2),
                     })

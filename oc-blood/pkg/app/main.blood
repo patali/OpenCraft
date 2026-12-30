@@ -175,30 +175,38 @@ priv fn run_mcp_cli(args: [str], sock_path: str, skill_text: str) -> u8 needs { 
 }
 
 priv fn upload_dirty_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
-    for i in 0u64..s.surfaces.len() {
-        if !s.surfaces[i].dirty { continue }
-        let w = s.surfaces[i].state.image.w.to_u64()
-        let h = s.surfaces[i].state.image.h.to_u64()
-        let prev_id = match s.surfaces[i].texture {
-            .Some(slot) => ui.ImageId { raw: slot.id },
-            .None => ui.ImageId.none(),
-        }
-        if w > 0u64 && h > 0u64 {
-            let next_id = sh.replace_image(prev_id, s.surfaces[i].state.image.pixels.view_of(), w, h)
-            let next_ver = match s.surfaces[i].texture {
-                .Some(slot) => slot.version + 1u64,
-                .None => 1u64,
+    if !s.surfaces_dirty && !s.bg_dirty { return }
+    if s.surfaces_dirty {
+        s.surfaces_dirty = false
+        for i in 0u64..s.surfaces.len() {
+            if !s.surfaces[i].dirty { continue }
+            let w = s.surfaces[i].state.image.w.to_u64()
+            let h = s.surfaces[i].state.image.h.to_u64()
+            let prev_id = match s.surfaces[i].texture {
+                .Some(slot) => ui.ImageId { raw: slot.id },
+                .None => ui.ImageId.none(),
             }
-            if next_id.raw != 0u32 {
-                s.surfaces[i].texture = .Some(TextureSlot {
-                    id: next_id.raw,
-                    w: w.to_u32(),
-                    h: h.to_u32(),
-                    version: next_ver,
-                })
+            if w > 0u64 && h > 0u64 {
+                let next_id = sh.replace_image(prev_id, s.surfaces[i].state.image.pixels.view_of(), w, h)
+                let next_ver = match s.surfaces[i].texture {
+                    .Some(slot) => slot.version + 1u64,
+                    .None => 1u64,
+                }
+                if next_id.raw != 0u32 {
+                    s.surfaces[i].texture = .Some(TextureSlot {
+                        id: next_id.raw,
+                        w: w.to_u32(),
+                        h: h.to_u32(),
+                        version: next_ver,
+                    })
+                }
             }
+            // Free CPU RGBA buffer immediately after GPU upload.
+            let _dropped = std.mem.replace(mut s.surfaces[i].state.image.pixels, [])
+            s.surfaces[i].state.image.w = 0u32
+            s.surfaces[i].state.image.h = 0u32
+            s.surfaces[i].dirty = false
         }
-        s.surfaces[i].dirty = false
     }
     if s.bg_dirty {
         s.bg_dirty = false
@@ -206,27 +214,49 @@ priv fn upload_dirty_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.Wi
             .Some(slot) => ui.ImageId { raw: slot.id },
             .None => ui.ImageId.none(),
         }
+        let had_bg_image = false
+        let saved_bg: Option<oc.engine.Background> = .None
         match s.background {
-            .Some(bs) => match bs.image {
-                .Some(img) => {
-                    let bw = img.w.to_u64()
-                    let bh = img.h.to_u64()
-                    if bw > 0u64 && bh > 0u64 {
-                        let next_bg = sh.replace_image(prev_bg, img.pixels.view_of(), bw, bh)
-                        if next_bg.raw != 0u32 {
-                            s.bg_texture = .Some(TextureSlot { id: next_bg.raw, w: bw.to_u32(), h: bh.to_u32(), version: 1u64 })
+            .Some(bs) => {
+                saved_bg = bs.background.clone()
+                match bs.image {
+                    .Some(img) => {
+                        had_bg_image = true
+                        let bw = img.w.to_u64()
+                        let bh = img.h.to_u64()
+                        if bw > 0u64 && bh > 0u64 {
+                            let next_bg = sh.replace_image(prev_bg, img.pixels.view_of(), bw, bh)
+                            if next_bg.raw != 0u32 {
+                                s.bg_texture = .Some(TextureSlot { id: next_bg.raw, w: bw.to_u32(), h: bh.to_u32(), version: 1u64 })
+                            }
                         }
-                    }
-                },
-                .None => {
-                    if prev_bg.raw != 0u32 { sh.release_image(prev_bg) }
-                    s.bg_texture = .None
-                },
+                    },
+                    .None => {
+                        if prev_bg.raw != 0u32 { sh.release_image(prev_bg) }
+                        s.bg_texture = .None
+                    },
+                }
             },
             .None => {
                 if prev_bg.raw != 0u32 { sh.release_image(prev_bg) }
                 s.bg_texture = .None
             },
+        }
+        if had_bg_image {
+            s.background = .Some(oc.engine.BackgroundState {
+                background: move saved_bg,
+                image: .None,
+            })
+        }
+    }
+}
+
+priv fn release_icon_thumbs(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
+    if s.icon_thumbs.is_empty() { return }
+    let slots = std.mem.replace(mut s.icon_thumbs, [])
+    for slot in slots {
+        if slot.tex_id != 0u32 {
+            sh.release_image(ui.ImageId { raw: slot.tex_id })
         }
     }
 }
@@ -397,13 +427,13 @@ priv fn run_gui_app(
     let show_win = opens_window(login, shell_cfg)
     let sock_path = "${config_dir}/${oc.control.SOCKET_FILE_NAME}"
 
+    let pdir = oc.engine.ProfilesDir.new(profiles_dir.clone())
+    let is_first_start = !pdir.has_profiles()
+
     let icons = load_icon_set(assets_dir)
     let icon_names: Vec<str> = []
     for ic in icons.icons { icon_names.push(ic.name.clone()) }
-    let starters = load_starters(assets_dir)
-    let installed_apps = scan_installed_apps(home)
-    let pdir = oc.engine.ProfilesDir.new(profiles_dir.clone())
-    let is_first_start = !pdir.has_profiles()
+    let starters: Vec<StarterOption> = if is_first_start { load_starters(assets_dir) } else { [] }
 
     // Action handler channel connecting engine to in-process ActionDispatcher.
     let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
@@ -416,8 +446,9 @@ priv fn run_gui_app(
         let _stopped = try { link.stop()? }
     }
     let default_model = oc.core.descriptors()[0u64]
-    let eng = oc.engine.Engine.new(move link, move pdir, default_model, icons.clone(), [move port])
+    let eng = oc.engine.Engine.new(move link, move pdir, default_model, move icons, [move port])
     let mirror = oc.control.Mirror.new()
+    let picker_icons: Option<oc.engine.IconSet> = .None
 
     let sys_dark = oc.sys.system_is_dark()
     let exe_path = oc.sys.executable_path()
@@ -442,7 +473,8 @@ priv fn run_gui_app(
     state.control_socket_path = sock_path.clone()
     state.icon_names = move icon_names
     state.starters = move starters
-    state.installed_apps = move installed_apps
+    // Studio Patchbay replaces the legacy sidebar by default (still toggleable via Cmd+B).
+    state.shell.panes.sidebar_visible = false
     state.start_at_login = login_enabled
     state.login_read_only = login_ro
     if is_first_start { state.modal = .FirstStart }
@@ -480,7 +512,8 @@ priv fn run_gui_app(
     defer sh.close()
     defer close_listener(move listener, sock_path)
     let _min = sh.set_min_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
-    let _gl = sh.set_glass(glass_knobs_for(state.theme_mode))
+    // Opaque studio canvas covers the full window; skip redundant NSGlassEffectView/NSVisualEffectView textures.
+    let _gl = sh.set_glass(ui.GlassKnobs.off())
     let _f1 = sh.font(1u8, "", 5u8)
     let _f2 = sh.font(2u8, "", 6u8)
     if !show_win {
@@ -491,6 +524,7 @@ priv fn run_gui_app(
     let last_mode = state.theme_mode
     let last_front: Option<str> = .None
     let last_front_ns: u64 = 0u64
+    let last_tick_ns: u64 = 0u64
     let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.new<ui.engine.HostEvent>()
     for _ in 0u64..32u64 {
@@ -519,10 +553,13 @@ priv fn run_gui_app(
                 .Err(_) => break,
             }
         }
-        let tick_replies = dispatcher.tick(now_ns)
-        for rep in move tick_replies {
-            eng.handler_message(move rep)
-            dirty = true
+        if dirty || now_ns >= last_tick_ns + 250_000_000u64 {
+            last_tick_ns = now_ns
+            let tick_replies = dispatcher.tick(now_ns)
+            for rep in move tick_replies {
+                eng.handler_message(move rep)
+                dirty = true
+            }
         }
 
         // 3. Execute UI-queued engine commands.
@@ -536,8 +573,8 @@ priv fn run_gui_app(
             }
         }
 
-        // 4. Poll frontmost macOS app every 250 ms for profile auto-switching.
-        if now_ns >= last_front_ns + 250_000_000u64 {
+        // 4. Poll frontmost macOS app every 1000 ms only when auto-switching is active.
+        if state.follow_front && now_ns >= last_front_ns + 1_000_000_000u64 {
             last_front_ns = now_ns
             let cur_front = oc.sys.front_application_bundle_id()
             if cur_front != last_front {
@@ -565,10 +602,33 @@ priv fn run_gui_app(
                 close_listener(move prev, sock_path)
             }
         }
+        // Lazy-load optional catalogs only while their modal/socket is active.
+        if state.modal != .FirstStart && !state.starters.is_empty() {
+            state.starters.clear()
+        }
+        if state.modal == .ApplicationPicker && !state.apps_loaded {
+            state.installed_apps = scan_installed_apps(home)
+            state.apps_loaded = true
+            dirty = true
+        }
+        let need_picker_icons = state.modal == .IconPicker || state.shell.allow_control
+        if need_picker_icons && picker_icons is .None {
+            picker_icons = .Some(load_icon_set(assets_dir))
+        } else if !need_picker_icons && picker_icons is .Some(_) {
+            picker_icons = .None
+        }
+
         if listener is .Some(lfd) {
             let acc_opt: Option<std.os.Fd> = try { std.sys.Net.accept_nonblocking(lfd)? }
             if move acc_opt is .Some(client_fd) {
-                oc.control.serve_one_connection(move client_fd, mut mirror, mut eng, icons, home)
+                match picker_icons {
+                    .Some(pic) => {
+                        oc.control.serve_one_connection(move client_fd, mut mirror, mut eng, pic, home)
+                    },
+                    .None => {
+                        let _closed = try { std.sys.Net.close(move client_fd)?; true } catch { std.sys.IoError { .. } => false }
+                    },
+                }
                 if drain_engine_events(mut eng, mut mirror, mut state, now_ns) {
                     dirty = true
                 }
@@ -653,7 +713,7 @@ priv fn run_gui_app(
         if state.theme_mode != last_mode {
             last_mode = state.theme_mode
             let _th = sh.set_theme(ui_theme_of(last_mode))
-            let _gl = sh.set_glass(glass_knobs_for(last_mode))
+            let _gl = sh.set_glass(ui.GlassKnobs.off())
             dirty = true
         }
         if state.expire_highlights(now_ns) {
@@ -662,8 +722,14 @@ priv fn run_gui_app(
 
         // 7. Upload dirty surface/background/icon-picker textures and present GPU frame.
         upload_dirty_textures(mut state, mut sh)
-        if upload_visible_icon_thumbs(mut state, icons, mut sh) {
-            dirty = true
+        if state.modal == .IconPicker {
+            if picker_icons is .Some(pic) {
+                if upload_visible_icon_thumbs(mut state, pic, mut sh) {
+                    dirty = true
+                }
+            }
+        } else {
+            release_icon_thumbs(mut state, mut sh)
         }
         if dirty { scene.invalidate() }
         let kind = scene.step_host_with(state, mut sh, draw)
@@ -672,9 +738,16 @@ priv fn run_gui_app(
             let _p = sh.present(mut scene, kind, active)
         }
 
-        // 8. Poll window events (16 ms wait keeps idle CPU negligible).
+        // 8. Adaptive idle poll interval (wakes immediately on OS input events).
+        let wait_ms: u64 = if active || !state.highlights.is_empty() {
+            16u64
+        } else if !no_device && state.connected {
+            100u64
+        } else {
+            500u64
+        }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
-        let alive = sh.poll_inputs_with(16u64, mut into, mut scene, mut state, ui.OutlineText {}, draw, update)
+        let alive = sh.poll_inputs_with(wait_ms, mut into, mut scene, mut state, ui.OutlineText {}, draw, update)
         if !alive { break }
     }
 
@@ -726,13 +799,13 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let icons = load_icon_set(assets_dir)
     let icon_names: Vec<str> = []
     for ic in icons.icons { icon_names.push(ic.name.clone()) }
-    let starters = load_starters(assets_dir)
 
     // Use an isolated temporary profiles directory so user profiles are never touched.
     let tmp_profiles = "/tmp/oc-blood-headless-profiles"
     let _mk: Option<()> = try { std.sys.Fs.make_dir_all(tmp_profiles)? }
     let pdir = oc.engine.ProfilesDir.new(tmp_profiles)
     let had_profiles = pdir.has_profiles()
+    let starters: Vec<StarterOption> = if !had_profiles || modal_arg == "first-start" { load_starters(assets_dir) } else { [] }
 
     let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
     defer std.sync.Channel.release(move req_ch)
@@ -741,7 +814,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let link = oc.core.Link.new()
     let _stopped = try { link.stop()? }
     let default_model = oc.core.descriptors()[0u64]
-    let eng = oc.engine.Engine.new(move link, move pdir, default_model, icons.clone(), [move port])
+    let eng = oc.engine.Engine.new(move link, move pdir, default_model, move icons, [move port])
     let mirror = oc.control.Mirror.new()
 
     let state = ViewState.new()
@@ -751,6 +824,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     state.icon_names = move icon_names
     state.starters = move starters
     state.first_start_selected = 1u64
+    state.apps_loaded = true
     state.installed_apps = [
         InstalledApp { name: "Finder", bundle_id: "com.apple.finder", path: "/System/Library/CoreServices/Finder.app" },
         InstalledApp { name: "Safari", bundle_id: "com.apple.Safari", path: "/Applications/Safari.app" },
@@ -852,13 +926,16 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
         return 2u8
     }
     defer sh.close()
-    let _gl = sh.set_glass(glass_knobs_for(mode))
+    let _gl = sh.set_glass(ui.GlassKnobs.off())
     let _f1 = sh.font(1u8, "", 5u8)
     let _f2 = sh.font(2u8, "", 6u8)
 
     let scene = ui.Scene.new<Msg>(WINDOW_WIDTH, WINDOW_HEIGHT)
     upload_dirty_textures(mut state, mut sh)
-    let _it = upload_visible_icon_thumbs(mut state, icons, mut sh)
+    if modal_arg == "icons" {
+        let pic = load_icon_set(assets_dir)
+        let _it = upload_visible_icon_thumbs(mut state, pic, mut sh)
+    }
 
     let k1 = scene.step_host_with(state, mut sh, draw)
     let _p1 = sh.present_offscreen(mut scene, k1, scene.wants_frame())

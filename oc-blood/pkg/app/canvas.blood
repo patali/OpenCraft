@@ -73,14 +73,14 @@ priv fn draw_surface_slot(
     } else if is_lit {
         p.input_glow.to_ui()
     } else {
-        p.device_surface_border.to_ui()
+        p.transparent.to_ui()
     }
-    let border_w = if is_lit || is_selected || is_drop { 2.0 } else { WIDTH_BORDER }
+    let border_w = if is_lit || is_selected || is_drop { 2.0 } else { 0.0 }
     let socket_pad: f32 = if is_selected || is_lit || is_drop { SPACE_3 } else { SPACE_2 }
     let face_w = sw - socket_pad * 2.0
     let face_h = sh - socket_pad * 2.0 - KEY_PLINTH_LIP
 
-    // Recessed key socket with safety-orange halo when selected/lit
+    // Recessed key socket: borderless dark well, glowing safety-orange halo only when active
     let socket_st = v.style(ui.Style {
         bg: .Some(if is_drop { p.accent_tint_drop.to_ui() } else { p.device_key_well.to_ui() }),
         border: .Some(border_c),
@@ -91,7 +91,7 @@ priv fn draw_surface_slot(
         pad: ui.Insets.all(socket_pad),
         shadow_blur: if is_selected || is_lit { SPACE_16 } else { 0.0 },
         shadow_dy: 0.0,
-        shadow_alpha: if is_selected || is_lit { 0.50 } else { 0.0 },
+        shadow_alpha: if is_selected || is_lit { 0.55 } else { 0.0 },
     })
     // Raised 3D physical keycap skirt extruded downward
     let skirt_st = v.style(ui.Style {
@@ -101,16 +101,20 @@ priv fn draw_surface_slot(
         pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: KEY_PLINTH_LIP, specified: true },
         shadow_blur: SPACE_6,
         shadow_dy: SPACE_2,
-        shadow_alpha: 0.55,
+        shadow_alpha: 0.60,
     })
-    // Top OLED keycap face
+    // Top OLED keycap face with subtle edge sheen
     let face_st = v.style(ui.Style {
         bg: .Some(p.device_display.to_ui()),
-        border: .Some(p.device_bezel_rim.to_ui()),
-        border_w: 0.75,
+        border: .Some(p.rim_whisper.to_ui()),
+        border_w: 0.5,
         radius: inner_radius,
         corners: .Squircle,
         clip_children: true,
+    })
+    let sheen_st = v.style(ui.Style {
+        bg: .Some(p.oled_sheen_bot.to_ui()),
+        gradient: .Some(oled_sheen_gradient(p)),
     })
 
     v.stack("sf_${sl.id.kind.name()}_${sl.id.number}", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, style: socket_st }) { mut v =>
@@ -129,7 +133,7 @@ priv fn draw_surface_slot(
             })
         }
         v.col("cap_skirt", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, style: skirt_st }) { mut v =>
-            v.col("cap_face", ui.Box { w: .Fixed { pt: face_w }, h: .Fixed { pt: face_h }, align: .Center, justify: .Center, style: face_st }) { mut v =>
+            v.stack("cap_face", ui.Box { w: .Fixed { pt: face_w }, h: .Fixed { pt: face_h }, align: .Center, justify: .Center, style: face_st }) { mut v =>
                 match find_surface_texture(s, sl.id) {
                     .Some(tex) => {
                         v.image("img", ui.Size { w: face_w, h: face_h }, ui.ImageId { raw: tex.id })
@@ -138,6 +142,7 @@ priv fn draw_surface_slot(
                         oc_symbol(mut v, "plus", "plus", SYMBOL_BOX_LG, SYMBOL_SIZE_LG, 1u8, p.device_key_empty_icon.to_ui())
                     },
                 }
+                v.rect("sheen", ui.Box { w: .Fixed { pt: face_w }, h: .Fixed { pt: face_h * 0.44 }, style: sheen_st })
             }
         }
     }
@@ -158,8 +163,20 @@ priv fn knob_arc_lit_color(s: ViewState, p: Palette, knob_index: u64, selected: 
     (0u64, p.accent_line.to_ui())
 }
 
-/// Brushed silver-aluminum 3D rotary encoder surrounded by a 21-segment circular LED arc meter
-/// rendered natively via `v.canvas_static`, aligned pixel-for-pixel beneath its bar panel.
+priv fn cone_spoke_ink(p: Palette, ang: f32) -> ui.Color {
+    // Two opposing anisotropic lobes mimic lathe-turned brushed gunmetal under a studio lamp.
+    let wave = (std.f32.cos(2.0 * (ang + 0.72)) + 1.0) * 0.5
+    if wave >= 0.5 {
+        let t = (wave - 0.5) * 2.0
+        ui.Color.over_srgb(p.knob_cone_mid.to_ui(), p.knob_cone_hi.to_ui(), t)
+    } else {
+        let t = wave * 2.0
+        ui.Color.over_srgb(p.knob_cone_dark.to_ui(), p.knob_cone_mid.to_ui(), t)
+    }
+}
+
+/// Lathe-turned brushed-gunmetal 3D rotary encoder surrounded by a 21-segment circular LED arc meter
+/// rendered natively via `v.canvas_static` (Gouraud conical fan + bevel rim + 12-o'clock pip).
 priv fn draw_knob_control(
     mut v: ui.View<Msg>,
     s: ViewState,
@@ -173,22 +190,26 @@ priv fn draw_knob_control(
     let is_lit = s.is_highlighted(cl.id) || s.is_pressed(cl.id)
     let arc_box = KNOB_ARC_BOX * dial_scale
     let metal_diam = KNOB_ALUMINUM_SIZE * dial_scale
+    let collar_diam = metal_diam + 4.0
     let (lit_count, lit_ink) = knob_arc_lit_color(s, p, knob_idx, is_selected, is_lit)
     let off_ink = p.knob_arc_off.to_ui()
 
-    let cap_st = v.style(ui.Style {
-        bg: .Some(p.knob_metal_bottom.to_ui()),
-        gradient: .Some(knob_metal_gradient(p)),
-        border: .Some(if is_selected || is_lit { p.accent_line.to_ui() } else { p.knob_metal_rim.to_ui() }),
-        border_w: if is_selected || is_lit { 1.5 } else { 1.0 },
+    let collar_st = v.style(ui.Style {
+        bg: .Some(p.knob_collar.to_ui()),
         corners: .Circle,
         shadow_blur: SPACE_14,
         shadow_dy: SPACE_4,
-        shadow_alpha: 0.65,
-        pad: ui.Insets.all(SPACE_6),
+        shadow_alpha: 0.72,
+    })
+    let bevel_st = v.style(ui.Style {
+        bg: .Some(p.transparent.to_ui()),
+        border: .Some(if is_selected || is_lit { p.accent_line.to_ui() } else { p.knob_bevel_rim.to_ui() }),
+        border_w: if is_selected || is_lit { 1.5 } else { 1.0 },
+        corners: .Circle,
+        pad: ui.Insets.all(SPACE_4),
     })
     let pip_st = v.style(ui.Style {
-        bg: .Some(if is_selected || is_lit { p.accent_line.to_ui() } else { p.knob_pip_dark.to_ui() }),
+        bg: .Some(if is_selected || is_lit { p.accent_line.to_ui() } else { p.device_knob_dot.to_ui() }),
         corners: .Circle,
     })
     let ch_st = text_style(
@@ -198,14 +219,15 @@ priv fn draw_knob_control(
     )
     let sub_st = text_style(mut v, p.device_text_tertiary.to_ui(), ui.Font { size_pt: 9.5, face: 0u8 })
 
-    v.col("knob_${cl.id.number}", ui.Box { w: .Fixed { pt: col_w }, h: .Hug, gap: SPACE_3, align: .Center }) { mut v =>
+    v.col("knob_${cl.id.number}", ui.Box { w: .Fixed { pt: col_w }, h: .Hug, gap: SPACE_2, align: .Center }) { mut v =>
         v.stack("dial_stack", ui.Box { w: .Fixed { pt: arc_box }, h: .Fixed { pt: arc_box } }) { mut v =>
             v.on_click(.SelectControl { id: cl.id })
+            // Layer 1: 21-tick circular LED arc meter
             v.canvas_static("arc", ui.Size { w: arc_box, h: arc_box }, |mut c| {
                 let cx = arc_box * 0.5
                 let cy = arc_box * 0.5
-                let r_in = arc_box * 0.39
-                let r_out = arc_box * 0.48
+                let r_in = arc_box * 0.40
+                let r_out = arc_box * 0.49
                 let start_ang: f32 = -3.9269908
                 let span_ang: f32 = 4.7123890
                 let ticks: u64 = 21u64
@@ -217,12 +239,34 @@ priv fn draw_knob_control(
                     let p0 = ui.canvas.Pt.new(cx + r_in * ca, cy + r_in * sa)
                     let p1 = ui.canvas.Pt.new(cx + r_out * ca, cy + r_out * sa)
                     let ink = if ti < lit_count { lit_ink } else { off_ink }
-                    c.line(p0, p1, ui.canvas.StrokeStyle { width: 2.2, ink, caps: ui.CAP_ROUND })
+                    c.line(p0, p1, ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND })
                 }
             })
+            // Layer 2: Solid dark encoder collar casting the deep drop shadow
+            v.col("collar_wrap", ui.Box { w: .Fixed { pt: arc_box }, h: .Fixed { pt: arc_box }, align: .Center, justify: .Center }) { mut v =>
+                v.rect("collar", ui.Box { w: .Fixed { pt: collar_diam }, h: .Fixed { pt: collar_diam }, style: collar_st })
+            }
+            // Layer 3: 32-triangle Gouraud anisotropic conical brushed-gunmetal disc
+            v.canvas_static("cone", ui.Size { w: arc_box, h: arc_box }, |mut c| {
+                let cx = arc_box * 0.5
+                let cy = arc_box * 0.5
+                let rad = metal_diam * 0.5
+                let center = ui.canvas.Pt.new(cx, cy)
+                let center_ink = p.knob_cone_mid.to_ui()
+                let segs: u64 = 32u64
+                let two_pi: f32 = 6.2831853
+                for si in 0u64..segs {
+                    let a0 = two_pi * (si.to_f32() / 32.0)
+                    let a1 = two_pi * ((si + 1u64).to_f32() / 32.0)
+                    let p0 = ui.canvas.Pt.new(cx + rad * std.f32.cos(a0), cy + rad * std.f32.sin(a0))
+                    let p1 = ui.canvas.Pt.new(cx + rad * std.f32.cos(a1), cy + rad * std.f32.sin(a1))
+                    c.tri(center, p0, p1, center_ink, cone_spoke_ink(p, a0), cone_spoke_ink(p, a1), 0u32)
+                }
+            })
+            // Layer 4: Precision chamfered bevel rim + 12-o'clock indicator pip
             v.col("cap_wrap", ui.Box { w: .Fixed { pt: arc_box }, h: .Fixed { pt: arc_box }, align: .Center, justify: .Center }) { mut v =>
-                v.col("cap", ui.Box { w: .Fixed { pt: metal_diam }, h: .Fixed { pt: metal_diam }, align: .Center, justify: .Start, style: cap_st }) { mut v =>
-                    v.rect("pip", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: pip_st })
+                v.col("cap", ui.Box { w: .Fixed { pt: metal_diam }, h: .Fixed { pt: metal_diam }, align: .Center, justify: .Start, style: bevel_st }) { mut v =>
+                    v.rect("pip", ui.Box { w: .Fixed { pt: 4.5 }, h: .Fixed { pt: 4.5 }, style: pip_st })
                 }
             }
         }
@@ -238,8 +282,8 @@ priv fn draw_knob_control(
 /// Center stage holding the raised 3D StreamDock N4 Pro chassis framed by subtle crosshairs.
 pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
     let dev_shadow_alpha = match mode {
-        .Dark => 0.72,
-        .Light => 0.36,
+        .Dark => 0.78,
+        .Light => 0.34,
     }
 
     let sb_on = s.shell.panes.sidebar_visible
@@ -251,14 +295,16 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
     } else {
         CANVAS_ROW_CONSOLE
     }
-    let slot_gap: f32 = if target_row_w < 480.0 { SPACE_8 } else { SPACE_10 }
+    let slot_gap: f32 = SPACE_8
     let dial_scale = std.num.clamp(target_row_w / CANVAS_ROW_CONSOLE, 0.88, 1.16)
-    let chassis_px: f32 = if target_row_w < 480.0 { 16.0 } else { 20.0 }
-    let chassis_top: f32 = if target_row_w < 480.0 { 12.0 } else { 16.0 }
-    let chassis_bot: f32 = if target_row_w < 480.0 { 10.0 } else { 14.0 }
-    let frame_w = target_row_w + 136.0
-    let frame_h: f32 = if !dock_on { 560.0 } else { 446.0 }
+    let chassis_px: f32 = if target_row_w < 460.0 { 16.0 } else { 20.0 }
+    let chassis_top: f32 = if target_row_w < 460.0 { 12.0 } else { 14.0 }
+    let chassis_bot: f32 = 10.0
+    let frame_w = target_row_w + 180.0
+    let frame_h: f32 = if !dock_on { 560.0 } else { 426.0 }
     let grid_ink = p.hairline_grid.to_ui()
+    let spot_center = p.spotlight_center.to_ui()
+    let spot_edge = p.spotlight_edge.to_ui()
 
     v.col("canvas", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(SPACE_12, SPACE_2) }) { mut v =>
         match s.layout {
@@ -277,14 +323,14 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     if !already { row_seen.push(sl.y) }
                 }
 
-                // 3D extruded lower plinth skirt
+                // 3D extruded lower plinth skirt with deep grounded studio shadow
                 let skirt_st = v.style(ui.Style {
                     bg: .Some(p.device_skirt.to_ui()),
                     radius: DEVICE_BODY_RADIUS + SPACE_2,
                     corners: .Squircle,
                     pad: ui.Insets { left: 2.0, top: 0.0, right: 2.0, bottom: DEVICE_PLINTH_LIP, specified: true },
-                    shadow_blur: 56.0,
-                    shadow_dy: 26.0,
+                    shadow_blur: 64.0,
+                    shadow_dy: 30.0,
                     shadow_alpha: dev_shadow_alpha,
                 })
                 // Top machined anodized deck plate
@@ -301,8 +347,8 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                 })
                 let disp_st = v.style(ui.Style {
                     bg: .Some(p.device_display.to_ui()),
-                    border: .Some(p.device_surface_border.to_ui()),
-                    border_w: WIDTH_BORDER,
+                    border: .Some(p.rim_whisper.to_ui()),
+                    border_w: 0.5,
                     radius: DEVICE_DISPLAY_RADIUS + SPACE_2,
                     corners: .Squircle,
                     pad: ui.Insets.all(SPACE_8),
@@ -310,11 +356,25 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                 })
 
                 v.stack("drafting_stage", ui.Box { w: .Fixed { pt: frame_w }, h: .Fixed { pt: frame_h } }) { mut v =>
-                    // Architectural registration crosshairs framing the hardware
-                    v.canvas_static("crosshairs", ui.Size { w: frame_w, h: frame_h }, |mut c| {
+                    // Soft radial studio spotlight pool + delicate corner crosshairs
+                    v.canvas_static("spotlight_stage", ui.Size { w: frame_w, h: frame_h }, |mut c| {
+                        let cx = frame_w * 0.5
+                        let cy = frame_h * 0.48
+                        let rx = frame_w * 0.49
+                        let ry = frame_h * 0.49
+                        let center = ui.canvas.Pt.new(cx, cy)
+                        let segs: u64 = 32u64
+                        let two_pi: f32 = 6.2831853
+                        for si in 0u64..segs {
+                            let a0 = two_pi * (si.to_f32() / 32.0)
+                            let a1 = two_pi * ((si + 1u64).to_f32() / 32.0)
+                            let p0 = ui.canvas.Pt.new(cx + rx * std.f32.cos(a0), cy + ry * std.f32.sin(a0))
+                            let p1 = ui.canvas.Pt.new(cx + rx * std.f32.cos(a1), cy + ry * std.f32.sin(a1))
+                            c.tri(center, p0, p1, spot_center, spot_edge, spot_edge, 0u32)
+                        }
                         let m: f32 = 20.0
-                        let arm: f32 = 12.0
-                        let st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_ink }
+                        let arm: f32 = 10.0
+                        let st = ui.canvas.StrokeStyle { width: 0.75, ink: grid_ink }
                         let corners: [(f32, f32); 4] = [
                             (m, m),
                             (frame_w - m, m),
@@ -329,7 +389,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
 
                     v.col("device_center", ui.Box { w: .Fixed { pt: frame_w }, h: .Fixed { pt: frame_h }, align: .Center, justify: .Center }) { mut v =>
                         v.col("device_skirt", ui.Box { w: .Hug, h: .Hug, style: skirt_st }) { mut v =>
-                            v.col("device_body", ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center, style: body_st }) { mut v =>
+                            v.col("device_body", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center, style: body_st }) { mut v =>
                                 let disp_inner_h = target_row_w * (layout.display_height.to_f32() / layout.display_width.to_f32())
                                 // Recessed LCD display well (all rows share exact `target_row_w`)
                                 v.stack("display_wrap", ui.Box { w: .Fixed { pt: target_row_w + SPACE_16 }, h: .Hug, align: .Center, justify: .Center, style: disp_st }) { mut v =>

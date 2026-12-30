@@ -38,12 +38,12 @@ pub fn panel_shadow_alpha(mode: ThemeMode) -> f32 {
     }
 }
 
-/// Floating Liquid Glass panel style (detached sidebar, inspector, sheets).
+/// Floating studio dock panel style using calm tonal layering and a whisper rim.
 pub fn oc_floating_panel_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(p.glass_surface.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
+        bg: .Some(p.surface_dock.to_ui()),
+        border: .Some(p.rim_whisper.to_ui()),
+        border_w: 0.75,
         radius: RADIUS_FLOATING_PANEL,
         corners: .Squircle,
         glass: .Surface,
@@ -59,8 +59,8 @@ pub fn oc_floating_panel_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode)
 pub fn oc_glass_pill_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, pad: ui.Insets) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(p.glass_pill.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
+        border: .Some(p.rim_whisper.to_ui()),
+        border_w: 0.75,
         corners: .Capsule,
         glass: .Pill,
         glass_rim: .Some(glass_rim_pill(mode)),
@@ -71,12 +71,12 @@ pub fn oc_glass_pill_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, pad
     })
 }
 
-/// Soft grouped Liquid Glass card inside panels (`Appearance`, `Actions`, `Settings` groups).
+/// Borderless tonal card inside panels (`Appearance`, `Actions`, `Settings` groups).
 pub fn oc_card_style(mut v: ui.View<Msg>, p: Palette, selected: bool) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(if selected { p.accent_tint.to_ui() } else { p.glass_card.to_ui() }),
-        border: .Some(if selected { p.accent_line.to_ui() } else { p.glass_rim_ink.to_ui() }),
-        border_w: WIDTH_BORDER,
+        bg: .Some(if selected { p.accent_tint.to_ui() } else { p.surface_tile.to_ui() }),
+        border: .Some(if selected { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
+        border_w: if selected { WIDTH_BORDER } else { 0.0 },
         radius: RADIUS_GLASS_CARD,
         corners: .Squircle,
         pad: ui.Insets.all(SPACE_12),
@@ -115,16 +115,16 @@ pub fn oc_button(
             p.destructive_tint.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_text.to_ui(),
-            WIDTH_BORDER,
-            p.destructive_line.to_ui(),
+            0.0,
+            p.transparent.to_ui(),
         ),
         .Standard => (
-            p.glass_card.to_ui(),
-            p.hover_control.to_ui(),
+            p.surface_tile.to_ui(),
+            p.surface_tile_hover.to_ui(),
             p.pressed.to_ui(),
             p.text_primary.to_ui(),
-            WIDTH_BORDER,
-            p.glass_rim_ink.to_ui(),
+            0.0,
+            p.transparent.to_ui(),
         ),
     }
     let ink = if enabled { fg } else { p.text_disabled.to_ui() }
@@ -177,16 +177,16 @@ pub fn oc_symbol_label_button(
             p.destructive_tint.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_text.to_ui(),
-            WIDTH_BORDER,
-            p.destructive_line.to_ui(),
+            0.0,
+            p.transparent.to_ui(),
         ),
         .Standard => (
-            p.glass_card.to_ui(),
-            p.hover_control.to_ui(),
+            p.surface_tile.to_ui(),
+            p.surface_tile_hover.to_ui(),
             p.pressed.to_ui(),
             p.text_primary.to_ui(),
-            WIDTH_BORDER,
-            p.glass_rim_ink.to_ui(),
+            0.0,
+            p.transparent.to_ui(),
         ),
     }
     let ink = if enabled { fg } else { p.text_disabled.to_ui() }
@@ -298,8 +298,6 @@ pub fn oc_simulated_pill(mut v: ui.View<Msg>, p: Palette, key: str, text: str) {
     })
     let pill_st = v.style(ui.Style {
         bg: .Some(p.neutral_tint.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
         corners: .Capsule,
         pad: ui.Insets.xy(SPACE_10, SPACE_2),
     })
@@ -409,9 +407,9 @@ pub fn oc_field(
     send: |move str| -> Msg,
 ) {
     let st = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
+        bg: .Some(p.surface_field.to_ui()),
+        border: .Some(p.transparent.to_ui()),
+        border_w: 0.0,
         radius: RADIUS_CARD,
         corners: .Squircle,
         color: .Some(p.text_primary.to_ui()),
@@ -458,22 +456,21 @@ pub fn oc_swatch_matrix(
     on_pick: |u32| -> Msg,
 ) {
     let rows = (swatches.len() + cols - 1u64) / cols
-    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
         for r in 0u64..rows {
-            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
                 let start = r * cols
                 let end = std.num.min(start + cols, swatches.len())
                 for i in start..end {
                     let hex = swatches[i]
                     let sst = v.style(ui.Style {
                         bg: .Some(sample_color(hex)),
-                        border: .Some(p.glass_rim_ink.to_ui()),
-                        hover_border: .Some(p.accent_line.to_ui()),
-                        border_w: WIDTH_BORDER,
-                        radius: RADIUS_CARD,
-                        corners: .Squircle,
+                        border: .Some(p.transparent.to_ui()),
+                        hover_border: .Some(p.glass_rim_strong.to_ui()),
+                        border_w: 0.0,
+                        corners: .Circle,
                     })
-                    v.row("sw_${i}", ui.Box { w: .Fill, h: .Fixed { pt: tile_pt }, style: sst }) { mut v =>
+                    v.row("sw_${i}", ui.Box { w: .Fixed { pt: tile_pt }, h: .Fixed { pt: tile_pt }, style: sst }) { mut v =>
                         v.on_click(on_pick(hex))
                     }
                 }

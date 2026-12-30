@@ -560,6 +560,9 @@ pub fn ActionDispatcher.tick(
     now_ns: u64,
 ) -> Vec<oc.engine.Message> needs { SystemHost, WallClock } {
     let out: Vec<oc.engine.Message> = []
+    if d.timers.is_empty() && d.clocks.is_empty() {
+        return out
+    }
     for i in 0u64..d.timers.len() {
         if d.timers[i].running {
             let elapsed_ns = d.timers[i].accumulated_ns + (if now_ns >= d.timers[i].started_ns { now_ns - d.timers[i].started_ns } else { 0u64 })
