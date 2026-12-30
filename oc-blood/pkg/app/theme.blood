@@ -361,12 +361,12 @@ pub fn light_palette() -> Palette {
         neutral_tint: ca(0x1b1c1fu32, 0.06),
         border_sample_other: c(0x8a8780u32),
         switch_knob_colour: c(0xffffffu32),
-        kind_tile_system: c(0x46484eu32),
-        kind_tile_media: c(0x3b4d63u32),
-        kind_tile_navigation: c(0x2f5a57u32),
-        kind_tile_logic: c(0x7d4536u32),
-        kind_tile_other: c(0x5b4a78u32),
-        kind_tile_unavailable: c(0x4a4c52u32),
+        kind_tile_system: c(0xe6e2dau32),
+        kind_tile_media: c(0xdbe5edu32),
+        kind_tile_navigation: c(0xd8e8e5u32),
+        kind_tile_logic: c(0xf0e0dbu32),
+        kind_tile_other: c(0xe4dff0u32),
+        kind_tile_unavailable: c(0xe5e1d9u32),
         device_body: c(0xd2d4d8u32),
         device_body_border: c(0xb0b4bau32),
         device_display: c(0xc3c6cbu32),
@@ -441,8 +441,8 @@ pub fn light_palette() -> Palette {
         device_plinth_top: c(0xb4b8beu32),
         device_plinth_bottom: c(0x8d929au32),
         device_plinth_rim: ca(0xffffffu32, 0.45),
-        device_touchbar_glass: c(0x1e2228u32),
-        device_touchbar_div: ca(0xffffffu32, 0.14),
+        device_touchbar_glass: c(0xe6e3dcu32),
+        device_touchbar_div: ca(0x1b1c1fu32, 0.14),
         glass_knob_tint_rgb: 0xf2efe9u32,
     }
 }
@@ -672,12 +672,13 @@ pub const CANVAS_ROW_STUDIO: f32 = 588.0
 pub const CANVAS_ROW_COMPACT: f32 = 432.0
 pub const CANVAS_ROW_CONSOLE: f32 = 488.0
 pub const CANVAS_ROW_SHOWCASE: f32 = 600.0
-pub const BENTO_DOCK_HEIGHT: f32 = 208.0
-pub const CHASSIS_BASE_W: f32 = 660.0
-pub const CHASSIS_BASE_H: f32 = 564.0
+pub const BENTO_DOCK_HEIGHT: f32 = 212.0
+pub const BENTO_DOCK_MAX_W: f32 = 980.0
+pub const CHASSIS_BASE_W: f32 = 700.0
+pub const CHASSIS_BASE_H: f32 = 516.0
 pub const KNOB_ARC_BOX: f32 = 90.0
 pub const KNOB_ALUMINUM_SIZE: f32 = 70.0
-pub const KEY_BENTO_PREVIEW: f32 = 74.0
+pub const KEY_BENTO_PREVIEW: f32 = 72.0
 pub const DEVICE_PLINTH_LIP: f32 = 16.0
 pub const KEY_PLINTH_LIP: f32 = 5.5
 pub const WIDTH_PROFILE_SWITCHER: f32 = 460.0

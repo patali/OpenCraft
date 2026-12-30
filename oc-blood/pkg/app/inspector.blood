@@ -221,12 +221,14 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
     }
 
     let keycap_tid = if mode == .Dark { s.tex_keycap_dark } else { s.tex_keycap_light }
-    let pad_x = KEY_BENTO_PREVIEW * 0.075
-    let pad_top = KEY_BENTO_PREVIEW * 0.0675
-    let pad_bot = KEY_BENTO_PREVIEW * 0.1225
-    let face_w = KEY_BENTO_PREVIEW - pad_x * 2.0
-    let face_h = KEY_BENTO_PREVIEW - pad_top - pad_bot
-    let face_r = KEY_BENTO_PREVIEW * 0.11
+    let prev_w = KEY_BENTO_PREVIEW
+    let prev_h = KEY_BENTO_PREVIEW * 0.844
+    let pad_x = prev_w * 0.080
+    let pad_top = prev_h * 0.080
+    let pad_bot = prev_h * 0.135
+    let face_w = prev_w - pad_x * 2.0
+    let face_h = prev_h - pad_top - pad_bot
+    let face_r = prev_h * 0.10
     let preview_inset = ui.Insets { left: pad_x, top: pad_top, right: pad_x, bottom: pad_bot, specified: true }
 
     let face_st = v.style(ui.Style {
@@ -246,7 +248,7 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
         pad: ui.Insets.all(SPACE_2),
     })
 
-    v.col("bento_face", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
+    v.col("bento_face", ui.Box { w: .Fill, h: .Fill, gap: SPACE_6, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("t", "Appearance", hdr_st)
             if s.selected_surface is .Some(_) {
@@ -256,13 +258,13 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
 
         if s.selected_surface is .Some(_) {
             v.row("face_main", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
-                // Sculpted 3D molded keycap preview matching the hardware twin
-                v.stack("prev_3d", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW } }) { mut v =>
+                // Sculpted beveled 3D keycap preview matching the hardware twin
+                v.stack("prev_3d", ui.Box { w: .Fixed { pt: prev_w }, h: .Fixed { pt: prev_h } }) { mut v =>
                     v.on_click(.OpenIconPicker)
                     if keycap_tid != 0u32 {
-                        v.image("pcap3d", ui.Size { w: KEY_BENTO_PREVIEW, h: KEY_BENTO_PREVIEW }, ui.ImageId { raw: keycap_tid })
+                        v.image("pcap3d", ui.Size { w: prev_w, h: prev_h }, ui.ImageId { raw: keycap_tid })
                     }
-                    v.col("prev_in", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW }, pad: preview_inset, align: .Center, justify: .Center }) { mut v =>
+                    v.col("prev_in", ui.Box { w: .Fixed { pt: prev_w }, h: .Fixed { pt: prev_h }, pad: preview_inset, align: .Center, justify: .Center }) { mut v =>
                         v.stack("prev_face", ui.Box { w: .Fixed { pt: face_w }, h: .Fixed { pt: face_h }, align: .Center, justify: .Center, style: face_st }) { mut v =>
                             match preview_tex {
                                 .Some(tid) => v.image("pimg", ui.Size { w: face_w, h: face_h }, ui.ImageId { raw: tid }),
@@ -685,7 +687,7 @@ pub fn draw_bento_dock(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Them
         pad: ui.Insets.all(SPACE_2),
     })
 
-    let dock_pad = ui.Insets.xy(if s.shell.panes.sidebar_visible { 0.0 } else { SPACE_28 }, 0.0)
+    let dock_pad = ui.Insets.xy(if s.shell.panes.sidebar_visible { 0.0 } else { SPACE_32 * 2.0 }, 0.0)
     v.col("bento_dock", ui.Box { w: .Fill, h: .Fixed { pt: BENTO_DOCK_HEIGHT }, gap: SPACE_6, pad: dock_pad }) { mut v =>
         // Compact tray strip above the 3 bento cards
         v.row("dock_bar", ui.Box { w: .Fill, h: .Fixed { pt: SPACE_24 }, align: .Center, justify: .SpaceBetween }) { mut v =>

@@ -1,7 +1,5 @@
-/// Photorealistic 3D CNC StreamDock N4 Pro hardware twin matching Scheme A (Light)
-/// and Scheme B (Dark). All interactive keys, shiny glass Touch Bar, tilted 3D cylinder
-/// encoders with elliptical deck-plane LED arcs, and lower capacitive gesture slot are
-/// locked to the exact `660 x 564` base coordinate grid of `chassis_3d`.
+/// Crisp 2x Retina wide-landscape 3D CNC StreamDock N4 Pro hardware twin matching
+/// Scheme A (Light) and Scheme B (Dark). Locked to the `700 x 516` base grid of `chassis_3d`.
 namespace oc.app
 
 priv fn find_surface_texture(s: ViewState, sid: oc.core.SurfaceId) -> Option<TextureSlot> {
@@ -45,7 +43,7 @@ priv fn pad_two(n: u8) -> str {
     if n < 10u8 { "0${n}" } else { "${n}" }
 }
 
-/// Sculpted 3D molded physical keycap locked to `build_keycap_3d_rgba` plateau bounds.
+/// Sculpted beveled 3D molded physical keycap locked to `build_keycap_3d_rgba` plateau bounds.
 priv fn draw_surface_slot(
     mut v: ui.View<Msg>,
     s: ViewState,
@@ -74,13 +72,13 @@ priv fn draw_surface_slot(
     let keyglow_tid = if mode == .Dark { s.tex_keyglow_dark } else { s.tex_keyglow_light }
     let bevel_tid = s.tex_key_bevel
 
-    // Exact inset matching `d_top = squircle_sdf(px, py + 0.055, 0.85, 0.81, 0.22)` in `build_keycap_3d_rgba`.
-    let pad_x = sw * 0.075
-    let pad_top = sh * 0.0675
-    let pad_bot = sh * 0.1225
+    // Exact inset matching `d_top = squircle_sdf(px, py + 0.055, 0.84, 0.785, 0.18)`.
+    let pad_x = sw * 0.080
+    let pad_top = sh * 0.080
+    let pad_bot = sh * 0.135
     let face_w = sw - pad_x * 2.0
     let face_h = sh - pad_top - pad_bot
-    let face_r = sw * 0.11
+    let face_r = sh * 0.10
 
     let slot_st = v.style(ui.Style {
         bg: .Some(if is_drop { p.accent_tint_drop.to_ui() } else { p.transparent.to_ui() }),
@@ -112,11 +110,11 @@ priv fn draw_surface_slot(
                 .End | .Cancel => .Some(Msg.DragControlEnd),
             })
         }
-        // Layer 1: Sculpted 3D molded keycap shell + grounded tray contact shadow.
+        // Layer 1: Sculpted beveled 3D molded keycap shell + tight grounded contact shadow.
         if keycap_tid != 0u32 {
             v.image("cap3d", ui.Size { w: sw, h: sh }, ui.ImageId { raw: keycap_tid })
         }
-        // Layer 2: Live backlit surface artwork inset cleanly onto the pillowed top plateau.
+        // Layer 2: Crisp 2x Retina artwork inset onto the chamfered top plateau.
         v.col("cap_in", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, pad: inset_box, align: .Center, justify: .Center }) { mut v =>
             v.stack("cap_face", ui.Box { w: .Fixed { pt: face_w }, h: .Fixed { pt: face_h }, align: .Center, justify: .Center, style: face_st }) { mut v =>
                 match find_surface_texture(s, sl.id) {
@@ -132,7 +130,7 @@ priv fn draw_surface_slot(
                 }
             }
         }
-        // Layer 3: Feathered radial selection/press glow hugging the 3D top plateau rim.
+        // Layer 3: Razor-crisp selection/press glow hugging the 3D top plateau rim.
         if (is_selected || is_lit || is_drop) && keyglow_tid != 0u32 {
             v.image("glow", ui.Size { w: sw, h: sh }, ui.ImageId { raw: keyglow_tid })
         }
@@ -154,7 +152,7 @@ priv fn knob_arc_lit_color(s: ViewState, p: Palette, knob_index: u64, selected: 
     (0u64, p.accent_line.to_ui())
 }
 
-/// Continuous shiny sapphire-glass Touch Bar housing 4 completely flat flush keys with hairline dividers.
+/// Continuous shiny glass Touch Bar housing 4 completely flat flush keys (`508 x 54 * s_dev`).
 priv fn draw_glass_touchbar_row(
     mut v: ui.View<Msg>,
     s: ViewState,
@@ -163,16 +161,11 @@ priv fn draw_glass_touchbar_row(
     layout: oc.engine.DeviceLayout,
     row_items: [oc.engine.SurfaceLayout],
     target_row_w: f32,
+    bar_h: f32,
 ) {
     let cnt = row_items.len()
     if cnt == 0u64 { return }
     let seg_w = target_row_w / cnt.to_f32()
-    let ratio = if row_items[0u64].width > 0u16 {
-        row_items[0u64].height.to_f32() / row_items[0u64].width.to_f32()
-    } else {
-        0.6363636
-    }
-    let bar_h = seg_w * ratio
     let glass_r = DEVICE_PANEL_RADIUS + SPACE_2
     let glass_st = v.style(ui.Style {
         bg: .Some(p.device_touchbar_glass.to_ui()),
@@ -188,7 +181,6 @@ priv fn draw_glass_touchbar_row(
     let glass_tid = if mode == .Dark { s.tex_touchbar_dark } else { s.tex_touchbar_light }
 
     v.stack("glass_touchbar", ui.Box { w: .Fixed { pt: target_row_w }, h: .Fixed { pt: bar_h }, style: glass_st }) { mut v =>
-        // Layer 1: 4 completely flat flush segments separated by crisp 1pt vertical hairline dividers.
         v.row("bar_keys", ui.Box { w: .Fixed { pt: target_row_w }, h: .Fixed { pt: bar_h }, gap: 0.0, align: .Center }) { mut v =>
             for bi in 0u64..cnt {
                 let sl = row_items[bi]
@@ -211,7 +203,7 @@ priv fn draw_glass_touchbar_row(
                 })
                 let cell_w = if bi > 0u64 { seg_w - 1.0 } else { seg_w }
                 if bi > 0u64 {
-                    v.rect("div_${bi}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: bar_h * 0.62 }, style: div_st })
+                    v.rect("div_${bi}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: bar_h * 0.60 }, style: div_st })
                 }
                 v.stack("bar_${sl.id.number}", ui.Box { w: .Fixed { pt: cell_w }, h: .Fixed { pt: bar_h }, align: .Center, justify: .Center, style: seg_st }) { mut v =>
                     if cid_opt is .Some(cid) {
@@ -228,14 +220,13 @@ priv fn draw_glass_touchbar_row(
                 }
             }
         }
-        // Layer 2: Continuous glossy glass reflection texture spanning the entire Touch Bar.
         if glass_tid != 0u32 {
             v.image("glass_sheen", ui.Size { w: target_row_w, h: bar_h }, ui.ImageId { raw: glass_tid })
         }
     }
 }
 
-/// Tall tilted 3D spun-aluminum cylinder encoder rising above a perspective elliptical 25-tick LED arc.
+/// Large tilted 3D spun-aluminum cylinder encoder rising above a perspective elliptical 25-tick LED arc.
 priv fn draw_knob_control(
     mut v: ui.View<Msg>,
     s: ViewState,
@@ -248,13 +239,14 @@ priv fn draw_knob_control(
 ) {
     let is_selected = s.scope == .Control && s.selected_control == .Some(cl.id)
     let is_lit = s.is_highlighted(cl.id) || s.is_pressed(cl.id)
-    let arc_w = 104.0 * s_dev
+    let arc_w = 114.0 * s_dev
     let arc_h = 96.0 * s_dev
-    let metal_diam = 86.0 * s_dev
+    let metal_diam = 98.0 * s_dev
     let knob_tid = if mode == .Dark { s.tex_knob_dark } else { s.tex_knob_light }
     let (lit_count, lit_ink) = knob_arc_lit_color(s, p, knob_idx, is_selected, is_lit)
     let glow_ink = p.knob_arc_glow.to_ui()
     let off_ink = p.knob_arc_off.to_ui()
+    let mode_tag: u8 = if mode == .Dark { 1u8 } else { 0u8 }
 
     let fallback_cap_st = v.style(ui.Style {
         bg: .Some(p.knob_metal_bottom.to_ui()),
@@ -268,25 +260,18 @@ priv fn draw_knob_control(
         if is_selected { p.device_accent_text.to_ui() } else { p.device_text_secondary.to_ui() },
         font_mono(),
     )
-    let knob_pad = ui.Insets {
-        left: 0.0,
-        top: 2.0 * s_dev,
-        right: 0.0,
-        bottom: 0.0,
-        specified: true,
-    }
 
-    v.col("knob_${cl.id.number}", ui.Box { w: .Fixed { pt: col_w }, h: .Hug, gap: SPACE_1, align: .Center }) { mut v =>
+    v.col("knob_${cl.id.number}", ui.Box { w: .Fixed { pt: col_w }, h: .Hug, gap: SPACE_2, align: .Center }) { mut v =>
         v.stack("dial_stack", ui.Box { w: .Fixed { pt: arc_w }, h: .Fixed { pt: arc_h } }) { mut v =>
             v.on_click(.SelectControl { id: cl.id })
-            // Layer 1: Foreshortened perspective elliptical 25-tick LED arc lying flat on the deck plane.
-            v.canvas_static("arc", ui.Size { w: arc_w, h: arc_h }, |mut c| {
+            // Key includes theme mode and lit count so live theme switching repaints immediately.
+            v.canvas_static("arc_${mode_tag}_${lit_count}", ui.Size { w: arc_w, h: arc_h }, |mut c| {
                 let cx = arc_w * 0.5
-                let cy_base = 55.0 * s_dev
-                let rx_in = 39.5 * s_dev
-                let rx_out = 47.0 * s_dev
-                let ry_in = rx_in * 0.84
-                let ry_out = rx_out * 0.84
+                let cy_base = 56.0 * s_dev
+                let rx_in = 42.5 * s_dev
+                let rx_out = 51.0 * s_dev
+                let ry_in = rx_in * 0.83
+                let ry_out = rx_out * 0.83
                 let start_ang: f32 = -3.9269908
                 let span_ang: f32 = 4.7123890
                 let ticks: u64 = 25u64
@@ -299,14 +284,13 @@ priv fn draw_knob_control(
                     let p1 = ui.canvas.Pt.new(cx + rx_out * ca, cy_base + ry_out * sa)
                     if ti < lit_count {
                         c.line(p0, p1, ui.canvas.StrokeStyle { width: 5.5 * s_dev, ink: glow_ink, caps: ui.CAP_ROUND })
-                        c.line(p0, p1, ui.canvas.StrokeStyle { width: 2.2 * s_dev, ink: lit_ink, caps: ui.CAP_ROUND })
+                        c.line(p0, p1, ui.canvas.StrokeStyle { width: 2.4 * s_dev, ink: lit_ink, caps: ui.CAP_ROUND })
                     } else {
-                        c.line(p0, p1, ui.canvas.StrokeStyle { width: 1.8 * s_dev, ink: off_ink, caps: ui.CAP_ROUND })
+                        c.line(p0, p1, ui.canvas.StrokeStyle { width: 1.9 * s_dev, ink: off_ink, caps: ui.CAP_ROUND })
                     }
                 }
             })
-            // Layer 2: Tall tilted 3D spun-aluminum cylinder rising UP above its base LED arc.
-            v.col("cap_wrap", ui.Box { w: .Fixed { pt: arc_w }, h: .Fixed { pt: arc_h }, align: .Center, justify: .Start, pad: knob_pad }) { mut v =>
+            v.col("cap_wrap", ui.Box { w: .Fixed { pt: arc_w }, h: .Fixed { pt: arc_h }, align: .Center, justify: .Start }) { mut v =>
                 if knob_tid != 0u32 {
                     v.image("knob_pbr", ui.Size { w: metal_diam, h: metal_diam }, ui.ImageId { raw: knob_tid })
                 } else {
@@ -318,21 +302,35 @@ priv fn draw_knob_control(
     }
 }
 
-/// Center stage holding the photorealistic 3D CNC-machined StreamDock N4 Pro chassis.
+priv fn should_draw_pocket_bg(s: ViewState, mode: ThemeMode) -> bool {
+    if !(s.bg_texture is .Some(_)) { return false }
+    match s.background {
+        .Some(bs) => match bs.background {
+            .Some(.Image { .. }) => true,
+            .Some(.Color(_)) => mode == .Dark,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Center stage holding the crisp 2x Retina wide-landscape 3D CNC StreamDock N4 Pro chassis.
 pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
     let sb_on = s.shell.panes.sidebar_visible
     let dock_on = s.shell.panes.inspector_visible
     let s_dev: f32 = if !sb_on && !dock_on {
-        1.15
+        1.24
     } else if sb_on && dock_on {
-        0.85
+        0.86
     } else {
-        0.94
+        0.98
     }
     let cw = CHASSIS_BASE_W * s_dev
     let ch = CHASSIS_BASE_H * s_dev
-    let row_w = 488.0 * s_dev
+    let row_w = 508.0 * s_dev
     let slot_gap = 10.0 * s_dev
+    let key_h = 79.0 * s_dev
+    let bar_h = 54.0 * s_dev
     let chassis_tid = if mode == .Dark { s.tex_chassis_dark } else { s.tex_chassis_light }
 
     v.col("canvas", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(SPACE_12, SPACE_2) }) { mut v =>
@@ -360,15 +358,15 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     corners: .Squircle,
                 })
                 let deck_pad = ui.Insets {
-                    left: 86.0 * s_dev,
-                    top: 52.0 * s_dev,
-                    right: 86.0 * s_dev,
+                    left: 96.0 * s_dev,
+                    top: 48.0 * s_dev,
+                    right: 96.0 * s_dev,
                     bottom: 0.0,
                     specified: true,
                 }
-                let pocket_h = 277.0 * s_dev
+                let pocket_h = 232.0 * s_dev
                 let knob_spacer_h = 18.0 * s_dev
-                let groove_spacer_h = 7.0 * s_dev
+                let groove_spacer_h = 8.0 * s_dev
                 let dev_ring_st = v.style(ui.Style {
                     bg: .Some(p.transparent.to_ui()),
                     border: .Some(p.accent_line.to_ui()),
@@ -378,14 +376,12 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                 })
 
                 v.stack("device_3d", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch } }) { mut v =>
-                    // Layer 1: Complete 3D perspective-tilted CNC aluminum slab, shadow, recessed pocket, and groove.
                     if chassis_tid != 0u32 {
                         v.image("chassis_3d", ui.Size { w: cw, h: ch }, ui.ImageId { raw: chassis_tid })
                     } else {
                         v.rect("chassis_fb", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, style: fb_body_st })
                     }
 
-                    // Layer 2: Interactive controls locked to exact coordinates inside the carved 3D deck.
                     v.col("deck_controls", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, pad: deck_pad, gap: 0.0, align: .Center }) { mut v =>
                         let disp_inner_h = row_w * (layout.display_height.to_f32() / layout.display_width.to_f32())
                         let pocket_clip_st = v.style(ui.Style {
@@ -395,8 +391,10 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                             clip_children: true,
                         })
                         v.stack("pocket_rows", ui.Box { w: .Fixed { pt: row_w }, h: .Fixed { pt: pocket_h }, align: .Center, justify: .Start, style: pocket_clip_st }) { mut v =>
-                            if s.bg_texture is .Some(bt) {
-                                v.image("bg_img", ui.Size { w: row_w, h: disp_inner_h }, ui.ImageId { raw: bt.id })
+                            if should_draw_pocket_bg(s, mode) {
+                                if s.bg_texture is .Some(bt) {
+                                    v.image("bg_img", ui.Size { w: row_w, h: disp_inner_h }, ui.ImageId { raw: bt.id })
+                                }
                             }
                             v.col("display", ui.Box { w: .Fixed { pt: row_w }, h: .Fixed { pt: pocket_h }, gap: slot_gap, align: .Center }) { mut v =>
                                 for r_idx in 0u64..row_seen.len() {
@@ -410,17 +408,15 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                                     let is_bar_row = row_items[0u64].id.kind == .BarPanel
                                     if is_bar_row {
                                         v.row_ix(r_idx, ui.Box { w: .Fixed { pt: row_w }, h: .Hug, align: .Center }) { mut v =>
-                                            draw_glass_touchbar_row(mut v, s, p, mode, layout, row_items.view_of(), row_w)
+                                            draw_glass_touchbar_row(mut v, s, p, mode, layout, row_items.view_of(), row_w, bar_h)
                                         }
                                     } else {
                                         let total_gap = slot_gap * (cnt - 1u64).to_f32()
                                         let slot_w = (row_w - total_gap) / cnt.to_f32()
                                         v.row_ix(r_idx, ui.Box { w: .Fixed { pt: row_w }, h: .Hug, gap: slot_gap, align: .Center }) { mut v =>
                                             for sl in row_items {
-                                                let ratio = if sl.width > 0u16 { sl.height.to_f32() / sl.width.to_f32() } else { 1.0 }
-                                                let slot_h = slot_w * ratio
                                                 let cid_opt = find_control_for_surface(layout, sl.id)
-                                                draw_surface_slot(mut v, s, p, mode, sl, cid_opt, slot_w, slot_h, slot_gap)
+                                                draw_surface_slot(mut v, s, p, mode, sl, cid_opt, slot_w, key_h, slot_gap)
                                             }
                                         }
                                     }
@@ -430,7 +426,6 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
 
                         v.rect("knob_gap", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: knob_spacer_h } })
 
-                        // 4 large tilted 3D brushed-aluminum cylinder encoders with elliptical LED arcs.
                         let knob_controls: Vec<oc.engine.ControlLayout> = []
                         for c in layout.controls {
                             if c.id.kind == .Knob { knob_controls.push(c) }
@@ -446,7 +441,6 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                             }
                         }
 
-                        // Clickable transparent hit area directly over the carved lower Touch Bar gesture groove.
                         if s.touch_bar_control() is .Some(_) {
                             v.rect("groove_gap", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: groove_spacer_h } })
                             let tb_sel = s.scope == .Page
@@ -463,13 +457,12 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                         }
                     }
 
-                    // Subtle device scope selection outline when Device settings are open.
                     if s.scope == .Device && chassis_tid != 0u32 {
                         let dev_pad = ui.Insets {
                             left: 44.0 * s_dev,
-                            top: 20.0 * s_dev,
+                            top: 18.0 * s_dev,
                             right: 44.0 * s_dev,
-                            bottom: 44.0 * s_dev,
+                            bottom: 42.0 * s_dev,
                             specified: true,
                         }
                         v.col("dev_sel_wrap", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, pad: dev_pad }) { mut v =>

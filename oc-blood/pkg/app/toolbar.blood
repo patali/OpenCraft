@@ -157,6 +157,11 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                     v.text("t", status_text, status_txt_st)
                 }
 
+                // 1-click appearance toggle (Scheme B Dark / Scheme A Light)
+                let theme_sym = if mode == .Dark { "sun.max" } else { "moon.fill" }
+                let next_app: ShellAppearance = if mode == .Dark { .Light } else { .Dark }
+                oc_symbol_button(mut v, p, "theme_toggle", theme_sym, 2u8, .SetShellAppearance { appearance: next_app })
+
                 // Compact Settings gear
                 let set_state: u8 = if s.modal == .Settings { 3u8 } else { 2u8 }
                 oc_symbol_button(mut v, p, "settings", "gearshape", set_state, .OpenSettings { pane: s.shell.settings_pane })

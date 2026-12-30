@@ -174,32 +174,64 @@ priv fn run_mcp_cli(args: [str], sock_path: str, skill_text: str) -> u8 needs { 
     0u8
 }
 
-priv fn upload_dirty_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
+priv fn upload_dirty_textures(
+    mut s: ViewState,
+    mut eng: oc.engine.Engine,
+    mut sh: ui.Window,
+) needs { std.sys.Fs, oc.engine.TextRenderer, ui.WindowHost } {
     if !s.surfaces_dirty && !s.bg_dirty { return }
+    let light_mode = s.theme_mode == .Light
     if s.surfaces_dirty {
         s.surfaces_dirty = false
         for i in 0u64..s.surfaces.len() {
             if !s.surfaces[i].dirty { continue }
-            let w = s.surfaces[i].state.image.w.to_u64()
-            let h = s.surfaces[i].state.image.h.to_u64()
+            let sid = s.surfaces[i].id
             let prev_id = match s.surfaces[i].texture {
                 .Some(slot) => ui.ImageId { raw: slot.id },
                 .None => ui.ImageId.none(),
             }
-            if w > 0u64 && h > 0u64 {
-                let next_id = sh.replace_image(prev_id, s.surfaces[i].state.image.pixels.view_of(), w, h)
-                let next_ver = match s.surfaces[i].texture {
-                    .Some(slot) => slot.version + 1u64,
-                    .None => 1u64,
-                }
-                if next_id.raw != 0u32 {
-                    s.surfaces[i].texture = .Some(TextureSlot {
-                        id: next_id.raw,
-                        w: w.to_u32(),
-                        h: h.to_u32(),
-                        version: next_ver,
-                    })
-                }
+            let (pw, ph): (u32, u32) = match sid.kind {
+                .KeyFace => (240u32, 202u32),
+                .BarPanel => (254u32, 108u32),
+                _ => (s.surfaces[i].state.image.w * 2u32, s.surfaces[i].state.image.h * 2u32),
+            }
+            let preview_opt: Option<image.Image> = if sid.kind is .KeyFace | .BarPanel {
+                eng.render_surface_preview(sid, pw, ph, 2u32, light_mode)
+            } else {
+                .None
+            }
+            let uploaded_id: u32 = 0u32
+            let up_w: u32 = 0u32
+            let up_h: u32 = 0u32
+            match preview_opt {
+                .Some(pimg) => {
+                    let next_id = sh.replace_image(prev_id, pimg.pixels.view_of(), pimg.w.to_u64(), pimg.h.to_u64())
+                    uploaded_id = next_id.raw
+                    up_w = pimg.w
+                    up_h = pimg.h
+                },
+                .None => {
+                    let w = s.surfaces[i].state.image.w.to_u64()
+                    let h = s.surfaces[i].state.image.h.to_u64()
+                    if w > 0u64 && h > 0u64 {
+                        let next_id = sh.replace_image(prev_id, s.surfaces[i].state.image.pixels.view_of(), w, h)
+                        uploaded_id = next_id.raw
+                        up_w = w.to_u32()
+                        up_h = h.to_u32()
+                    }
+                },
+            }
+            let next_ver = match s.surfaces[i].texture {
+                .Some(slot) => slot.version + 1u64,
+                .None => 1u64,
+            }
+            if uploaded_id != 0u32 {
+                s.surfaces[i].texture = .Some(TextureSlot {
+                    id: uploaded_id,
+                    w: up_w,
+                    h: up_h,
+                    version: next_ver,
+                })
             }
             // Free CPU RGBA buffer immediately after GPU upload.
             let _dropped = std.mem.replace(mut s.surfaces[i].state.image.pixels, [])
@@ -714,6 +746,10 @@ priv fn run_gui_app(
             let _th = sh.set_theme(ui_theme_of(last_mode))
             let _gl = sh.set_glass(ui.GlassKnobs.off())
             upload_hardware_textures(mut state, mut sh)
+            for i in 0u64..state.surfaces.len() {
+                state.surfaces[i].dirty = true
+            }
+            state.surfaces_dirty = true
             dirty = true
         }
         if state.expire_highlights(now_ns) {
@@ -721,7 +757,7 @@ priv fn run_gui_app(
         }
 
         // 7. Upload dirty surface/background/icon-picker textures and present GPU frame.
-        upload_dirty_textures(mut state, mut sh)
+        upload_dirty_textures(mut state, mut eng, mut sh)
         if state.modal == .IconPicker {
             if picker_icons is .Some(pic) {
                 if upload_visible_icon_thumbs(mut state, pic, mut sh) {
@@ -844,18 +880,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     if !had_profiles {
         for st in state.starters {
             if st.id == "everyday-mac" {
-                let src_toml = if mode == .Light {
-                    st.toml_text
-                        .replace("#2D3A4B", "#F6F4EF")
-                        .replace("#EDF3F9", "#23252A")
-                        .replace("#38D9C0", "#D9442B")
-                        .replace("#151D27", "#1E2228")
-                        .replace("#E4EEF8", "#F1F5F9")
-                        .replace("#C4D8EA", "#E2E8F0")
-                } else {
-                    st.toml_text.clone()
-                }
-                let parsed = try { oc.engine.profile_from_text(src_toml)? }
+                let parsed = try { oc.engine.profile_from_text(st.toml_text.clone())? }
                 if parsed is .Ok(prof) {
                     let _k = eng.command(.AddStarterProfile { profile: move prof })
                     let _e1 = drain_engine_events(mut eng, mut mirror, mut state, now0)
@@ -945,7 +970,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     upload_hardware_textures(mut state, mut sh)
 
     let scene = ui.Scene.new<Msg>(WINDOW_WIDTH, WINDOW_HEIGHT)
-    upload_dirty_textures(mut state, mut sh)
+    upload_dirty_textures(mut state, mut eng, mut sh)
     if modal_arg == "icons" {
         let pic = load_icon_set(assets_dir)
         let _it = upload_visible_icon_thumbs(mut state, pic, mut sh)

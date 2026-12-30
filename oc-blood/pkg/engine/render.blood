@@ -238,18 +238,23 @@ priv fn draw_picture(
     alpha_composite_over(mut canvas, scaled, ox, oy, top, top + height)
 }
 
-priv fn draw_level_bar(mut canvas: image.Image, level: u8) {
+priv fn draw_level_bar_scaled(mut canvas: image.Image, level: u8, scale: u32) {
+    let sc = if scale == 0u32 { 1u32 } else { scale }
     let w = canvas.w
     let h = canvas.h
-    if w < 16u32 || h < 20u32 { return }
-    let bar_w = w - 12u32
+    if w < 16u32 * sc || h < 20u32 * sc { return }
+    let pad_x = 4u32 * sc
+    let inset = 6u32 * sc
+    let y0 = h - 12u32 * sc
+    let y1 = h - 4u32 * sc
+    let bar_w = w - 12u32 * sc
     let fill = bar_w * std.num.min(level, 100u8).to_u32() / 100u32
-    for y in (h - 12u32)..(h - 4u32) {
-        for x in 4u32..(w - 4u32) {
-            let border = x < 6u32 || x >= w - 6u32 || y == h - 12u32 || y == h - 5u32
+    for y in y0..y1 {
+        for x in pad_x..(w - pad_x) {
+            let border = x < inset || x >= w - inset || y < y0 + sc || y >= y1 - sc
             let rgb: [u8; 3] = if border {
                 [0u8, 0u8, 0u8]
-            } else if x - 6u32 < fill {
+            } else if x - inset < fill {
                 [255u8, 255u8, 255u8]
             } else {
                 [64u8, 64u8, 64u8]
@@ -257,6 +262,10 @@ priv fn draw_level_bar(mut canvas: image.Image, level: u8) {
             oc.core.set_pixel(mut canvas, x, y, rgb)
         }
     }
+}
+
+priv fn draw_level_bar(mut canvas: image.Image, level: u8) {
+    draw_level_bar_scaled(mut canvas, level, 1u32)
 }
 
 priv fn draw_frame_border(mut canvas: image.Image, frame: u32, color: Color) {
@@ -272,15 +281,21 @@ priv fn draw_frame_border(mut canvas: image.Image, frame: u32, color: Color) {
     }
 }
 
-/// Render a single surface face with optional decoded image, icon set, label, and backdrop.
-pub fn render_face(
+/// Render a single surface face at an arbitrary pixel scale (e.g. 2x Retina preview).
+pub fn render_face_scaled(
     size: Size,
     face: SurfaceFace,
     profile_default: LabelStyle,
     img: Option<view image.Image>,
     icons: IconSet,
     backdrop: Option<view image.Image>,
+    scale: u32,
+    font_scale_num: u32,
+    font_scale_den: u32,
 ) -> image.Image needs { TextRenderer } {
+    let sc = if scale == 0u32 { 1u32 } else { scale }
+    let den = if font_scale_den == 0u32 { 1u32 } else { font_scale_den }
+    let margin = MARGIN * sc
     let (canvas, tone) = make_base_canvas(size, face.color, backdrop)
     if size.width == 0u32 || size.height == 0u32 { return canvas }
 
@@ -299,16 +314,17 @@ pub fn render_face(
         .Some(t) if !t.trim().is_empty() && pos != .Hidden => .Some(t.clone()),
         _ => .None,
     }
+    let scaled_pt = std.num.min(255u32, std.num.max(8u32, style.size.to_u32() * font_scale_num / den)).to_u8()
     let font = LabelFont {
-        size: style.size,
+        size: scaled_pt,
         bold: style.bold,
         family: style.font.clone(),
         italic: style.italic,
         underline: style.underline,
     }
     let lbl_color = style.color ?? text_color(tone)
-    let text_w = if size.width > 2u32 * MARGIN { size.width - 2u32 * MARGIN } else { 0u32 }
-    let full_h = if size.height > 2u32 * MARGIN { size.height - 2u32 * MARGIN } else { 0u32 }
+    let text_w = if size.width > 2u32 * margin { size.width - 2u32 * margin } else { 0u32 }
+    let full_h = if size.height > 2u32 * margin { size.height - 2u32 * margin } else { 0u32 }
 
     let image_top: u32 = 0u32
     let image_height: u32 = size.height
@@ -319,17 +335,17 @@ pub fn render_face(
             image_height = if size.height > band { size.height - band } else { 0u32 }
             let by: u32 = if pos == .Top {
                 image_top = band
-                MARGIN / 2u32
+                margin / 2u32
             } else {
                 image_height
             }
-            let bh = if band > MARGIN / 2u32 { band - MARGIN / 2u32 } else { 0u32 }
+            let bh = if band > margin / 2u32 { band - margin / 2u32 } else { 0u32 }
             let overlay = TextRenderer.draw_label(txt, font, lbl_color, .Middle, text_w, bh)
-            alpha_composite_over(mut canvas, overlay, MARGIN.to_i64(), by.to_i64(), 0u32, size.height)
+            alpha_composite_over(mut canvas, overlay, margin.to_i64(), by.to_i64(), 0u32, size.height)
         },
         .Some(txt) if !has_picture => {
             let overlay = TextRenderer.draw_label(txt, font, lbl_color, draw_label_align(pos), text_w, full_h)
-            alpha_composite_over(mut canvas, overlay, MARGIN.to_i64(), MARGIN.to_i64(), 0u32, size.height)
+            alpha_composite_over(mut canvas, overlay, margin.to_i64(), margin.to_i64(), 0u32, size.height)
         },
         _ => {},
     }
@@ -359,13 +375,25 @@ pub fn render_face(
 
     if label_opt is .Some(txt) && has_picture && pos == .Middle {
         let overlay = TextRenderer.draw_label(txt, font, lbl_color, .Middle, text_w, full_h)
-        alpha_composite_over(mut canvas, overlay, MARGIN.to_i64(), MARGIN.to_i64(), 0u32, size.height)
+        alpha_composite_over(mut canvas, overlay, margin.to_i64(), margin.to_i64(), 0u32, size.height)
     }
 
     canvas
 }
 
-priv fn render_with_level(
+/// Render a single surface face with optional decoded image, icon set, label, and backdrop.
+pub fn render_face(
+    size: Size,
+    face: SurfaceFace,
+    profile_default: LabelStyle,
+    img: Option<view image.Image>,
+    icons: IconSet,
+    backdrop: Option<view image.Image>,
+) -> image.Image needs { TextRenderer } {
+    render_face_scaled(size, face, profile_default, img, icons, backdrop, 1u32, 1u32, 1u32)
+}
+
+priv fn render_with_level_scaled(
     sz: Size,
     active_face: SurfaceFace,
     profile_default: LabelStyle,
@@ -373,9 +401,13 @@ priv fn render_with_level(
     icons: IconSet,
     level: Option<u8>,
     bg: Option<view image.Image>,
+    scale: u32,
+    font_scale_num: u32,
+    font_scale_den: u32,
 ) -> image.Image needs { TextRenderer } {
-    if level is .Some(lvl) && sz.width >= 16u32 && sz.height >= 20u32 {
-        let inner_sz = Size { width: sz.width, height: sz.height - 16u32 }
+    let sc = if scale == 0u32 { 1u32 } else { scale }
+    if level is .Some(lvl) && sz.width >= 16u32 * sc && sz.height >= 20u32 * sc {
+        let inner_sz = Size { width: sz.width, height: sz.height - 16u32 * sc }
         let inner_bg: Option<image.Image> = match bg {
             .Some(b) => .Some(crop_image(b, 0u32, 0u32, inner_sz.width, inner_sz.height)),
             .None => .None,
@@ -384,18 +416,18 @@ priv fn render_with_level(
             .Some(b) => .Some(b),
             .None => .None,
         }
-        let top = render_face(inner_sz, active_face, profile_default, active_img, icons, bg_view)
+        let top = render_face_scaled(inner_sz, active_face, profile_default, active_img, icons, bg_view, sc, font_scale_num, font_scale_den)
         let (out, _) = make_base_canvas(sz, active_face.color, bg)
         alpha_composite_over(mut out, top, 0, 0, 0u32, sz.height)
-        draw_level_bar(mut out, lvl)
+        draw_level_bar_scaled(mut out, lvl, sc)
         out
     } else {
-        render_face(sz, active_face, profile_default, active_img, icons, bg)
+        render_face_scaled(sz, active_face, profile_default, active_img, icons, bg, sc, font_scale_num, font_scale_den)
     }
 }
 
-/// Render a surface with optional feedback (label override, level bar 0..100, and On frame or On face).
-pub fn surface_image_with_on(
+/// Render a surface at arbitrary pixel scale with optional feedback and backdrop.
+pub fn surface_image_scaled(
     size: Size,
     content: SurfaceContent,
     profile_default: LabelStyle,
@@ -404,7 +436,11 @@ pub fn surface_image_with_on(
     icons: IconSet,
     feedback: Option<Feedback>,
     backdrop: Option<view image.Image>,
+    scale: u32,
+    font_scale_num: u32,
+    font_scale_den: u32,
 ) -> image.Image needs { TextRenderer } {
+    let sc = if scale == 0u32 { 1u32 } else { scale }
     let is_on = match feedback {
         .Some(fb) => fb.state == .Some(.On),
         .None => false,
@@ -432,9 +468,9 @@ pub fn surface_image_with_on(
     }
 
     if !draw_frame_for_on {
-        return render_with_level(size, active_face, profile_default, active_img, icons, level, backdrop)
+        return render_with_level_scaled(size, active_face, profile_default, active_img, icons, level, backdrop, sc, font_scale_num, font_scale_den)
     }
-    let frame = std.num.min(FRAME, std.num.min(size.width / 4u32, size.height / 4u32))
+    let frame = std.num.min(FRAME * sc, std.num.min(size.width / 4u32, size.height / 4u32))
     let inner_sz = Size { width: size.width - 2u32 * frame, height: size.height - 2u32 * frame }
     let inner_bg: Option<image.Image> = match backdrop {
         .Some(b) => .Some(crop_image(b, frame, frame, inner_sz.width, inner_sz.height)),
@@ -445,10 +481,24 @@ pub fn surface_image_with_on(
         .None => .None,
     }
     let (canvas, tone) = make_base_canvas(size, active_face.color, backdrop)
-    let inside = render_with_level(inner_sz, active_face, profile_default, active_img, icons, level, inner_bg_view)
+    let inside = render_with_level_scaled(inner_sz, active_face, profile_default, active_img, icons, level, inner_bg_view, sc, font_scale_num, font_scale_den)
     alpha_composite_over(mut canvas, inside, frame.to_i64(), frame.to_i64(), 0u32, size.height)
     draw_frame_border(mut canvas, frame, text_color(tone))
     canvas
+}
+
+/// Render a surface with optional feedback (label override, level bar 0..100, and On frame or On face).
+pub fn surface_image_with_on(
+    size: Size,
+    content: SurfaceContent,
+    profile_default: LabelStyle,
+    base_img: Option<view image.Image>,
+    on_img: Option<view image.Image>,
+    icons: IconSet,
+    feedback: Option<Feedback>,
+    backdrop: Option<view image.Image>,
+) -> image.Image needs { TextRenderer } {
+    surface_image_scaled(size, content, profile_default, base_img, on_img, icons, feedback, backdrop, 1u32, 1u32, 1u32)
 }
 
 /// Render a surface with no feedback or page background.
