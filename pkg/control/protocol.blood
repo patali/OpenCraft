@@ -407,7 +407,7 @@ pub fn success_line(id: u64, result: std.json.Value, home: str) -> str {
 pub fn error_line(id: Option<u64>, code: ErrorCode, text: str, home: str) -> str {
     let error = Members.new()
     error.text("code", code.wire_name())
-    error.text("text", hide_home(text, home))
+    error.text("text", oc.engine.hide_home_path(text, home))
     let line = Members.new()
     line.put("id", match id {
         .Some(n) => .Number { value: std.json.Number { text: "${n}" } },

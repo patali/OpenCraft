@@ -1,0 +1,48 @@
+/// Images that the engine cannot decode. macOS makes a PNG copy of them.
+namespace oc.control
+
+pub service ImageFiles {
+    fn is_tiff(path: str) -> bool
+    /// Write the image at `path` as a PNG file. False if it is not possible.
+    fn copy_as_png(path: str, copy: str) -> bool
+}
+
+/// The image file that the engine can read: `path`, or a PNG copy of a TIFF image in `dir`. `made`
+/// gets each copy.
+priv fn readable_image(path: str, dir: str, mut made: Vec<str>) -> str needs { ImageFiles } {
+    if !ImageFiles.is_tiff(path) { return path.clone() }
+    let copy = "${dir}/converted-image-${made.len()}.png"
+    // The engine tells the user about an image that has an error.
+    if !ImageFiles.copy_as_png(path, copy) { return path.clone() }
+    made.push(copy.clone())
+    copy
+}
+
+/// The command with a PNG copy in place of each TIFF image.
+pub fn with_readable_images(move cmd: oc.engine.Command, dir: str, mut made: Vec<str>) -> oc.engine.Command needs { ImageFiles } {
+    match move cmd {
+        .SetImage { surface, path: .Some(path) } => .SetImage { surface, path: .Some(readable_image(path, dir, mut made)) },
+        .OnFace { surface, edit: .SetImage { path: .Some(path) } } => {
+            .OnFace { surface, edit: .SetImage { path: .Some(readable_image(path, dir, mut made)) } }
+        },
+        .SetBackground { page, background: .Some(.Image { path, fit }) } => {
+            .SetBackground { page, background: .Some(.Image { path: readable_image(path, dir, mut made), fit }) }
+        },
+        .Group { name, commands } => .Group { name, commands: all_with_readable_images(move commands, dir, mut made) },
+        .InProfile { profile, commands } => .InProfile { profile, commands: all_with_readable_images(move commands, dir, mut made) },
+        .AtPlace { place, commands } => .AtPlace { place, commands: all_with_readable_images(move commands, dir, mut made) },
+        other => other,
+    }
+}
+
+priv fn all_with_readable_images(move commands: Vec<oc.engine.Command>, dir: str, mut made: Vec<str>) -> Vec<oc.engine.Command> needs { ImageFiles } {
+    let out: Vec<oc.engine.Command> = []
+    for cmd in move commands { out.push(with_readable_images(move cmd, dir, mut made)) }
+    out
+}
+
+pub fn remove_files(paths: [str]) needs { std.sys.Fs } {
+    for path in paths {
+        let _removed = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}

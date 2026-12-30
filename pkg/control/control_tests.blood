@@ -87,7 +87,7 @@ fn Rig.new(dir: str) -> Rig needs {
 }
 
 fn Rig.close(move r: Rig) needs {
-    std.sys.Random, std.sys.Fs, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock,
+    std.sys.Random, std.sys.Fs, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles,
 } {
     let Rig { eng, server, requests, .. } = move r
     server.stop()
@@ -95,8 +95,17 @@ fn Rig.close(move r: Rig) needs {
     std.sync.Channel.release(move requests)
 }
 
+/// A file with the type "tiff" is a TIFF image, and its copy is a picture of one colour.
+layer ImageFiles.Fake: ImageFiles needs { std.sys.Fs } {
+    fn is_tiff(path: str) -> bool { path.ends_with(".tiff") }
+    fn copy_as_png(_path: str, copy: str) -> bool {
+        let data = match (try { image.png_encode(oc.core.solid_image(4u32, 4u32, [1u8, 2u8, 3u8]))? }) { .Ok(d) => d, .Err(_) => return false }
+        match (try { std.sys.Fs.write(copy, data)? }) { .Ok(()) => true, .Err(_) => false }
+    }
+}
+
 fn Rig.tick(mut r: Rig) -> bool needs {
-    std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock,
+    std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles,
 } {
     r.server.tick(mut r.mirror, mut r.eng, r.icons, r.now_ns)
 }
@@ -121,7 +130,7 @@ priv fn is_ended(mut c: Connection) -> bool needs { std.sys.Net, std.sys.Poll } 
 /// Send one line, let the server work, and read the answer.
 fn Rig.ask(mut r: Rig, mut c: Connection, line: str) -> std.json.Value needs {
     std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.core.HidTransport,
-    oc.engine.TextRenderer, oc.core.SleepClock,
+    oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles,
 } fails { std.sys.IoError } {
     c.write_line(js(line))?
     // A large answer needs more than one turn of the server and the client.
@@ -135,7 +144,7 @@ fn Rig.ask(mut r: Rig, mut c: Connection, line: str) -> std.json.Value needs {
 
 fn Rig.call(mut r: Rig, mut c: Connection, method: str, params: str) -> std.json.Value needs {
     std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.core.HidTransport,
-    oc.engine.TextRenderer, oc.core.SleepClock,
+    oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles,
 } fails { std.sys.IoError } {
     r.ask(mut c, "{'id':7,'method':'${method}','params':${params}}")?
 }
@@ -143,7 +152,7 @@ fn Rig.call(mut r: Rig, mut c: Connection, method: str, params: str) -> std.json
 /// The code and the text of a refused request, with a point between them.
 fn Rig.refusal(mut r: Rig, mut c: Connection, method: str, params: str) -> str needs {
     std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.core.HidTransport,
-    oc.engine.TextRenderer, oc.core.SleepClock,
+    oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles,
 } fails { std.sys.IoError } {
     let answer = r.call(mut c, method, params)?
     "${text_at(answer, "error.code")}: ${text_at(answer, "error.text")}"
@@ -152,7 +161,7 @@ fn Rig.refusal(mut r: Rig, mut c: Connection, method: str, params: str) -> str n
 /// A connection that sent hello.
 fn Rig.client(mut r: Rig) -> Connection needs {
     std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, oc.core.HidTransport,
-    oc.engine.TextRenderer, oc.core.SleepClock,
+    oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles,
 } fails { std.sys.IoError } {
     let c = raw_client(r)?
     let _hello = try { r.ask(mut c, "{'id':1,'method':'hello','params':{'version':1}}")? }
@@ -167,7 +176,7 @@ test "control protocol v1 handshake, errors, reads, mutations, undo/redo, and re
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap, ImageFiles.Fake } {
             let r = Rig.new(td.path())?
             defer r.close()
             let c = raw_client(r)?
@@ -229,10 +238,10 @@ test "control protocol v1 handshake, errors, reads, mutations, undo/redo, and re
             let news = r.mirror.take_news()
             assert news.len() > 0u64 && r.mirror.news.is_empty()
 
-            assert hide_home("/Users/demo/Docs/x.png", "/Users/demo") == "~/Docs/x.png"
-            assert hide_home("/users/DEMO/x.png", "/Users/demo/") == "~/x.png"
-            assert hide_home("/Users/demo", "/Users/demo") == "~"
-            assert hide_home("/Users/demo2/x.png", "/Users/demo") == "/Users/demo2/x.png"
+            assert oc.engine.hide_home_path("/Users/demo/Docs/x.png", "/Users/demo") == "~/Docs/x.png"
+            assert oc.engine.hide_home_path("/users/DEMO/x.png", "/Users/demo/") == "~/x.png"
+            assert oc.engine.hide_home_path("/Users/demo", "/Users/demo") == "~"
+            assert oc.engine.hide_home_path("/Users/demo2/x.png", "/Users/demo") == "/Users/demo2/x.png"
             let nested = match j_parse(js("{'/Users/demo/a':['/Users/demo/b',{'c':'/Users/demo2'}]}")) { .Ok(v) => v, .Err(_) => std.json.Value.Null }
             assert hide_home_in(nested, "/Users/demo").encode() == js("{'~/a':['~/b',{'c':'/Users/demo2'}]}")
         }
@@ -247,7 +256,7 @@ test "an idle client and a slow client do not hold the loop or another client" {
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap, ImageFiles.Fake } {
             let r = Rig.new(td.path())?
             defer r.close()
             let idle = r.client()?
@@ -288,7 +297,7 @@ test "the control socket closes a client that breaks a limit" {
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap, ImageFiles.Fake } {
             let r = Rig.new(td.path())?
             defer r.close()
             // A wrong version has its text, and then the connection ends.
@@ -367,7 +376,7 @@ test "a client that does not read its answer is closed after the write limit" {
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap, ImageFiles.Fake } {
             let r = Rig.new(td.path())?
             defer r.close()
             let c = r.client()?
@@ -433,7 +442,7 @@ test "choices come from the kind, and a kind that does not answer has a limit" {
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap, ImageFiles.Fake } {
             let r = Rig.new(td.path())?
             defer r.close()
             let c = r.client()?
@@ -488,7 +497,7 @@ test "reads and changes find the pages of a profile that is not active" {
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap, ImageFiles.Fake } {
             let r = Rig.new(td.path())?
             defer r.close()
             let c = r.client()?
@@ -573,7 +582,7 @@ test "surface, page, profile and device requests set, read and reset each part" 
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap, ImageFiles.Fake } {
             let r = Rig.new(td.path())?
             defer r.close()
             let c = r.client()?
@@ -625,6 +634,14 @@ test "surface, page, profile and device requests set, read and reset each part" 
             assert text_at(faces, "${at}.on.label") == "Lit" && at_path(faces, "${at}.label").is_null()
             assert r.refusal(mut c, "set_color", "{${face},'color':'red'}")? == "invalid_params: The colour is not correct."
             assert r.refusal(mut c, "set_image", "{${face},'path':'key.png'}")? == "invalid_params: A file path must be absolute."
+
+            // The engine cannot decode a TIFF image, so it gets a PNG copy that goes away after that.
+            let tiff = "${td.path()}/face.tiff"
+            std.sys.write_text(tiff, "II")?
+            assert at_path(r.call(mut c, "set_image", "{${face},'path':'${tiff}'}")?, "error").is_null()
+            assert text_at(r.call(mut c, "content", "{}")?, "${at}.image").ends_with(".png")
+            assert !oc.engine.fs_exists("${td.path()}/converted-image-0.png")
+            assert at_path(r.call(mut c, "set_icon", "{${face},'icon':{'name':'mic'}}")?, "error").is_null()
             assert r.refusal(mut c, "set_label", "{${place},'surface':{'kind':'key_face','number':99},'label':'x'}")? == "invalid_params: The surface does not exist."
 
             // The background of the page.
@@ -677,7 +694,7 @@ test "a binding needs a known kind, shown fields and values that the kind accept
         defer drop_hid_mu_c(move hid_mu)
         let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
         defer drop_clk_mu_c(move clk_mu)
-        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap } {
+        provide { oc.core.HidTransport.Fake(hid_mu), oc.core.SleepClock.Fake(clk_mu), oc.engine.TextRenderer.Bitmap, ImageFiles.Fake } {
             let r = Rig.new(td.path())?
             defer r.close()
             let c = r.client()?

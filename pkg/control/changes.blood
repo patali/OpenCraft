@@ -60,15 +60,18 @@ priv fn make_change(
     mut eng: oc.engine.Engine,
     method: str,
     params: std.json.Value,
+    files_dir: str,
 ) -> Result<std.json.Value, (ErrorCode, str)>
-    needs { std.sys.Random, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+    needs { std.sys.Random, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles }
 {
     let change = match change_of(mut m, mut eng, method, params) {
         .Ok(c) => c,
         .Err(why) => return .Err((.InvalidParams, why)),
     }
     let Change { command, made } = move change
-    let (_, result) = eng.command_with_result(move command)
+    let made_files: Vec<str> = []
+    let (_, result) = eng.command_with_result(with_readable_images(move command, files_dir, mut made_files))
+    remove_files(made_files)
     take_engine_events(mut m, mut eng)
     if result is .Err(why) {
         // A client must tell an empty history from a request that is not correct.

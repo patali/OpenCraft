@@ -134,15 +134,15 @@ test "an image gets its kind from its content, and a TIFF image becomes a PNG co
         assert oc.sys.image_kind(tiff) == .Some(.Tiff)
         let made: Vec<str> = []
         let face = oc.core.SurfaceId.new(.KeyFace, 1u8)
-        let cmd = with_readable_images(.Group { name: "Set Image", commands: [
+        let cmd = provide { ImageFiles.MacOS } { oc.control.with_readable_images(.Group { name: "Set Image", commands: [
             .SetImage { surface: face, path: .Some(tiff) },
             .SetImage { surface: face, path: .Some(picture.clone()) },
-        ] }, dir.path(), mut made)
+        ] }, dir.path(), mut made) }
         assert made.len() == 1u64
         assert cmd is .Group { commands, .. } && commands[0] is .SetImage { path: .Some(first), .. } && first == made[0]
             && commands[1] is .SetImage { path: .Some(second), .. } && second == picture
         assert oc.sys.image_kind(made[0]) == .Some(.Readable)
-        remove_files(made)
+        oc.control.remove_files(made)
         assert oc.sys.image_kind(made[0]).is_none()
     }
 }

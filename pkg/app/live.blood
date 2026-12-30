@@ -58,6 +58,11 @@ fn LiveApp.new(
     }
 }
 
+layer ImageFiles.MacOS: oc.control.ImageFiles needs { oc.sys.Native } {
+    fn is_tiff(path: str) -> bool { oc.sys.image_kind(path) == .Some(.Tiff) }
+    fn copy_as_png(path: str, copy: str) -> bool { oc.sys.image_to_png(path, copy) }
+}
+
 /// One turn of the device, its actions, and the other programs. It does not wait.
 fn LiveApp.tick(mut a: LiveApp, now_ns: u64) needs {
     std.sys.Random,
@@ -96,8 +101,10 @@ fn LiveApp.tick(mut a: LiveApp, now_ns: u64) needs {
     }
     if has_news { a.dirty = true }
     a.take_shell_events()
-    a.run_commands(now_ns)
-    a.serve_programs(now_ns)
+    provide { ImageFiles.MacOS } {
+        a.run_commands(now_ns)
+        a.serve_programs(now_ns)
+    }
 }
 
 /// Bring the events of the engine into the window and the control socket. True if there were any.
@@ -130,60 +137,20 @@ fn LiveApp.run_commands(mut a: LiveApp, now_ns: u64) needs {
     oc.core.SleepClock,
     oc.engine.TextRenderer,
     oc.actions.WallClock,
-    oc.sys.Native,
+    oc.control.ImageFiles,
 } {
     if a.state.pending_commands.is_empty() { return }
     let queued = std.mem.replace(mut a.state.pending_commands, [])
     for cmd in move queued {
         let made: Vec<str> = []
-        let _keep = a.eng.command(with_readable_images(move cmd, a.temp_dir, mut made))
-        remove_files(made)
+        let _keep = a.eng.command(oc.control.with_readable_images(move cmd, a.temp_dir, mut made))
+        oc.control.remove_files(made)
     }
     // The engine has its own copy of the image now.
     if oc.engine.fs_exists(a.temp_png) {
         let _removed = try { std.sys.Fs.remove(a.temp_png)?; true } catch { std.sys.IoError { .. } => false }
     }
     if a.show_engine_events(now_ns) { a.dirty = true }
-}
-
-/// The image file that the engine can read: `path`, or a PNG copy of a TIFF image in `dir`. `made`
-/// gets each copy.
-priv fn readable_image(path: str, dir: str, mut made: Vec<str>) -> str needs { oc.sys.Native } {
-    if oc.sys.image_kind(path) != .Some(.Tiff) { return path.clone() }
-    let copy = "${dir}/converted-image-${made.len()}.png"
-    // The engine tells the user about an image that has an error.
-    if !oc.sys.image_to_png(path, copy) { return path.clone() }
-    made.push(copy.clone())
-    copy
-}
-
-/// The command with a PNG copy in place of each TIFF image.
-fn with_readable_images(move cmd: oc.engine.Command, dir: str, mut made: Vec<str>) -> oc.engine.Command needs { oc.sys.Native } {
-    match move cmd {
-        .SetImage { surface, path: .Some(path) } => .SetImage { surface, path: .Some(readable_image(path, dir, mut made)) },
-        .OnFace { surface, edit: .SetImage { path: .Some(path) } } => {
-            .OnFace { surface, edit: .SetImage { path: .Some(readable_image(path, dir, mut made)) } }
-        },
-        .SetBackground { page, background: .Some(.Image { path, fit }) } => {
-            .SetBackground { page, background: .Some(.Image { path: readable_image(path, dir, mut made), fit }) }
-        },
-        .Group { name, commands } => .Group { name, commands: all_with_readable_images(move commands, dir, mut made) },
-        .InProfile { profile, commands } => .InProfile { profile, commands: all_with_readable_images(move commands, dir, mut made) },
-        .AtPlace { place, commands } => .AtPlace { place, commands: all_with_readable_images(move commands, dir, mut made) },
-        other => other,
-    }
-}
-
-priv fn all_with_readable_images(move commands: Vec<oc.engine.Command>, dir: str, mut made: Vec<str>) -> Vec<oc.engine.Command> needs { oc.sys.Native } {
-    let out: Vec<oc.engine.Command> = []
-    for cmd in move commands { out.push(with_readable_images(move cmd, dir, mut made)) }
-    out
-}
-
-fn remove_files(paths: [str]) needs { std.sys.Fs } {
-    for path in paths {
-        let _removed = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
-    }
 }
 
 /// Start or stop the control socket, and serve the programs that are connected.
@@ -197,6 +164,7 @@ fn LiveApp.serve_programs(mut a: LiveApp, now_ns: u64) needs {
     oc.core.SleepClock,
     oc.engine.TextRenderer,
     oc.actions.WallClock,
+    oc.control.ImageFiles,
 } {
     if a.state.control_toggle_dirty {
         a.state.control_toggle_dirty = false

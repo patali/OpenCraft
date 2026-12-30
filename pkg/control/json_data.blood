@@ -126,26 +126,10 @@ priv fn j_with(move v: std.json.Value, key: str, move value: std.json.Value) -> 
     out.done()
 }
 
-/// Replace the home directory with `~` in a text that begins with it, at a path boundary. The
-/// comparison ignores the case of ASCII letters, as the file system of macOS does.
-pub fn hide_home(text: str, home_raw: str) -> str {
-    let end = home_raw.len()
-    while end > 0u64 && home_raw.byte(end - 1u64) == 47u8 { end -= 1u64 }
-    if end == 0u64 || text.len() < end { return text.clone() }
-    for i in 0u64..end {
-        if ascii_lower(text.byte(i)) != ascii_lower(home_raw.byte(i)) { return text.clone() }
-    }
-    if text.len() == end { return "~" }
-    if text.byte(end) != 47u8 { return text.clone() }
-    "~${text[end..text.len()]}"
-}
-
-priv fn ascii_lower(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
-
-/// `hide_home` for each text and each key of `v`.
+/// `hide_home_path` for each text and each key of `v`.
 pub fn hide_home_in(v: std.json.Value, home: str) -> std.json.Value {
     match v {
-        .Str { value } => j_text(hide_home(value, home)),
+        .Str { value } => j_text(oc.engine.hide_home_path(value, home)),
         .List { items } => {
             let out: Vec<std.json.Value> = []
             for i in 0u64..std.buf.len(items) { out.push(hide_home_in(std.buf.get(items, i), home)) }
@@ -154,7 +138,7 @@ pub fn hide_home_in(v: std.json.Value, home: str) -> std.json.Value {
         .Object { keys, values } => {
             let out = Members.new()
             for i in 0u64..std.buf.len(keys) {
-                out.put(hide_home(std.buf.get(keys, i), home), hide_home_in(std.buf.get(values, i), home))
+                out.put(oc.engine.hide_home_path(std.buf.get(keys, i), home), hide_home_in(std.buf.get(values, i), home))
             }
             out.done()
         },

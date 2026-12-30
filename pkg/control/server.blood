@@ -61,7 +61,7 @@ pub fn ControlServer.start(path: str, home: str, app_version: str) -> Result<Con
     needs { std.sys.Fs, std.sys.Unix, std.sys.Net }
 {
     // A response must never have the home directory.
-    if hide_home(home, home) != "~" { return .Err("OpenCraft cannot find the home directory") }
+    if oc.engine.hide_home_path(home, home) != "~" { return .Err("OpenCraft cannot find the home directory") }
     if remove_old_socket(path) is .Err(why) { return .Err(why) }
     let listener = match try { std.sys.Unix.listen_with_mode(path, 16, 0o600u32)? } {
         .Ok(fd) => move fd,
@@ -143,6 +143,7 @@ pub fn ControlServer.tick(
     oc.core.HidTransport,
     oc.engine.TextRenderer,
     oc.core.SleepClock,
+    ImageFiles,
 } {
     s.accept_clients(now_ns)
     let has_answered = false
@@ -302,7 +303,7 @@ fn ControlServer.serve_client(
     mut eng: oc.engine.Engine,
     icons: oc.engine.IconSet,
     now_ns: u64,
-) -> Turn needs { std.sys.Random, std.sys.Fs, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock } {
+) -> Turn needs { std.sys.Random, std.sys.Fs, std.sys.Net, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles } {
     let turn = c.move_bytes()
     let is_late = (!c.has_hello && now_ns >= c.connected_ns + s.limits.hello_ns) ||
         (!c.output.is_empty() && now_ns >= c.output_since_ns + s.limits.write_ns)
@@ -345,6 +346,13 @@ fn ControlServer.serve_client(
     .Answered
 }
 
+/// The folder of the socket. It is a folder of this user.
+priv fn ControlServer.files_dir(s: ControlServer) -> str {
+    let end = s.path.len()
+    while end > 0u64 && s.path.byte(end - 1u64) != 47u8 { end -= 1u64 }
+    if end <= 1u64 { "/" } else { s.path[0u64..end - 1u64].clone() }
+}
+
 /// Obey a request. The client gets its response at once, or waits for the choices of a field.
 fn ControlServer.obey(
     s: ControlServer,
@@ -354,7 +362,7 @@ fn ControlServer.obey(
     mut eng: oc.engine.Engine,
     icons: oc.engine.IconSet,
     now_ns: u64,
-) needs { std.sys.Random, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock } {
+) needs { std.sys.Random, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles } {
     if r.method == "hello" {
         let version = j_integer_at(r.params, "version") ?? 0
         if version != PROTOCOL_VERSION.to_i64() {
@@ -388,7 +396,7 @@ fn ControlServer.obey(
             .Err(why) => .Err((ErrorCode.InvalidParams, why)),
         }
     } else {
-        answer_of(mut m, mut eng, icons, r.method, r.params)
+        answer_of(mut m, mut eng, icons, r.method, r.params, s.files_dir())
     }
     let line = match answer {
         .Ok(result) => success_line(r.id, result, s.home),
@@ -452,8 +460,9 @@ priv fn answer_of(
     icons: oc.engine.IconSet,
     method: str,
     params: std.json.Value,
+    files_dir: str,
 ) -> Result<std.json.Value, (ErrorCode, str)>
-    needs { std.sys.Random, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+    needs { std.sys.Random, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock, ImageFiles }
 {
     match method {
         "state" => .Ok(state_json(mut m, mut eng)),
@@ -488,7 +497,7 @@ priv fn answer_of(
                 .Err(why) => .Err((.EngineProblem, why)),
             }
         },
-        _ => make_change(mut m, mut eng, method, params),
+        _ => make_change(mut m, mut eng, method, params, files_dir),
     }
 }
 

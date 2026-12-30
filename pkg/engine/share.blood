@@ -34,8 +34,11 @@ priv fn without_last_slashes(path: str) -> str {
 pub fn hide_home_path(path: str, home_raw: str) -> str {
     let home = without_last_slashes(home_raw)
     if home.is_empty() || path.len() < home.len() { return path.clone() }
-    // The file system of macOS does not make a difference between small and capital letters.
-    if path[0u64..home.len()].lower() != home.lower() { return path.clone() }
+    // The file system of macOS does not make a difference between small and capital letters. The
+    // text can have a letter of more than one byte at the end of the home folder.
+    for i in 0u64..home.len() {
+        if ascii_lower_byte(path.byte(i)) != ascii_lower_byte(home.byte(i)) { return path.clone() }
+    }
     if path.len() == home.len() { return "~" }
     if path.byte(home.len()) != '/' { return path.clone() }
     "~${path[home.len()..path.len()]}"
