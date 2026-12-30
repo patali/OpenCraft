@@ -139,6 +139,10 @@ test "engine custom kind binding, feedback, level, On state, and unavailable kin
     }
 }
 
+priv fn step_action(step: i64) -> Action {
+    Action.with_settings("opencraft.volume", [("step", .Integer(step))])
+}
+
 test "engine pages, folders, move, copy, paste, clear, copy to all, undo, redo, and groups" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("oc-eng-edit-")?
@@ -181,6 +185,31 @@ test "engine pages, folders, move, copy, paste, clear, copy to all, undo, redo, 
             assert eng.command(.Undo)
             assert eng.active_profile().pages[0].content(k1_s).base.label == .Some("AB")
             assert eng.active_profile().pages[0].content(k1_s).base.color.is_none()
+            // The group left one step, so the next undo restores the state before the title.
+            assert eng.command(.Undo)
+            assert eng.active_profile().pages[0].content(k1_s).base.label.is_none()
+            assert eng.command(.Redo)
+
+            // Text that changes two bindings at the same time is also one step.
+            let knob = oc.core.ControlId.new(.Knob, 1u8)
+            let right = BindingId { page: 0u64, control: knob, gesture: .TurnRight, folder: .None }
+            let left = BindingId { page: 0u64, control: knob, gesture: .TurnLeft, folder: .None }
+            assert eng.command(.StartTextEdit)
+            for step in [1i64, 12i64] {
+                assert eng.command(.Group {
+                    name: "Set Action",
+                    commands: [
+                        .SetBinding { binding: right, action: .Some(step_action(step)) },
+                        .SetBinding { binding: left, action: .Some(step_action(step)) },
+                    ],
+                })
+            }
+            assert eng.command(.EndTextEdit)
+            assert eng.active_profile().pages[0].binding(knob, .TurnLeft) is .Some(_)
+            assert eng.command(.Undo)
+            assert eng.active_profile().pages[0].binding(knob, .TurnLeft) is .None
+            assert eng.active_profile().pages[0].binding(knob, .TurnRight) is .None
+            assert eng.active_profile().pages[0].content(k1_s).base.label == .Some("AB")
 
             // Add second page, copy control to all pages, move/swap, copy/paste/clear.
             assert eng.command(.AddPage { copy_of: .None })
@@ -230,6 +259,16 @@ test "engine InProfile guard, AtPlace rollback, front app switch, and share impo
             let (_, mismatch) = eng.command_with_result(Command.in_profile("no-such-profile", .AddPage { copy_of: .None }))
             assert mismatch is .Err(_)
             assert eng.active_profile().pages.len() == 1u64
+
+            // A command in the active profile is one step.
+            let title_of = oc.core.SurfaceId.new(.KeyFace, 1u8)
+            let _named = eng.command(Command.in_profile("default", .SetLabel { surface: title_of, label: .Some("One") }))
+            let _again = eng.command(Command.in_profile("default", .SetLabel { surface: title_of, label: .Some("Two") }))
+            assert eng.active_profile().pages[0].content(title_of).base.label == .Some("Two")
+            assert eng.command(.Undo)
+            assert eng.active_profile().pages[0].content(title_of).base.label == .Some("One")
+            assert eng.command(.Undo)
+            assert eng.active_profile().pages[0].content(title_of).base.label.is_none()
 
             // Add a second profile linked to Safari, then test front-app auto-switch.
             assert eng.command(.AddProfile { name: "Browser", copy_of: .None })

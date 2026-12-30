@@ -376,13 +376,6 @@ priv fn step_of(cmd: Command, location: Location) -> Option<(str, Option<EditTar
             }
             .Some((name.clone(), target))
         },
-        .InProfile { commands, .. } => {
-            if commands.len() == 1u64 {
-                step_of(commands[0], location)
-            } else {
-                .None
-            }
-        },
         .PasteControl { .. } => .Some(("Paste", .None)),
         .ClearControl { .. } => .Some(("Clear", .None)),
         .CopyToAllPages { .. } => .Some(("Copy to All Pages", .None)),
@@ -2089,27 +2082,16 @@ priv fn execute_inner(mut e: Engine, move cmd: Command, in_group: bool) -> (bool
         },
         .StartTextEdit => e.history.start_text_edit(),
         .EndTextEdit => e.history.end_text_edit(),
-        .Group { name, commands } => {
-            let group_before = SavedProfile {
-                pages: e.profile.value.pages.clone(),
-                folders: e.profile.value.folders.clone(),
-            }
-            let group_loc = e.location.clone()
-            let any_mutated = false
+        .Group { name: _, commands } => {
             while !commands.is_empty() {
                 if vec_take(mut commands, 0u64) is .Some(sub) {
                     let (sub_go, sub_mut) = execute_inner(mut e, move sub, true)
-                    if sub_mut { any_mutated = true }
+                    if sub_mut { mutated = true }
                     if !sub_go {
                         go_on = false
                         break
                     }
                 }
-            }
-            if any_mutated {
-                e.history.push(name, .None, move group_before, move group_loc, e.location.clone())
-                send_history_event(mut e)
-                mutated = true
             }
         },
         .CopyControl { control } => {
