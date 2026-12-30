@@ -285,7 +285,7 @@ identifier of the descriptor.
 - A binding names a control by its kind and number, for example `key-6` or
   `knob-1`. A surface has the same form, for example `key-face-6`. See
   [decision 0009](decisions/0009-profile-file-format.md) and the module
-  documentation of `pkg/engine/store.blood`.
+  documentation of `pkg/engine/profile_text.blood`.
 
 ## 8. The pull request
 

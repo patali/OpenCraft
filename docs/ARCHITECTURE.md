@@ -105,6 +105,13 @@ OpenCraft through a socket of the shell, when the user permits it. See
 in [DESIGN.md](DESIGN.md). The built-in action handlers are not a layer:
 they use only the handler interface of the engine (rule 8).
 
+The engine is in these files of `pkg/engine`: `engine.blood` (the device, the
+input, and the drawing), `commands.blood` and `profile_commands.blood` (the
+commands of a shell), `power.blood` (sleep, lock, and screen off), and
+`profile_text.blood` with `toml_text.blood` (the profile file). `live.blood`
+of `pkg/app` is the loop that gives the engine, the actions, and the control
+socket their turns.
+
 To add a built-in action kind, add it to a `kinds_*.blood` file of
 `pkg/actions`, to the registry in `registry.blood`, and to the dispatcher in
 `dispatch.blood`. The handler interface is in

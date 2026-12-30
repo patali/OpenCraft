@@ -31,7 +31,8 @@ application that other persons can adopt.
 | 11 | Faces and editing | Complete, with owner checks open |
 
 After Phase 11, a version in Blood replaced the Rust version. See
-[decision 0044](decisions/0044-blood-replaces-rust.md). The phases below
+[decision 0044](decisions/0044-blood-replaces-rust.md). Version 0.8.1 is its
+first release, with the functions of version 0.7.0. The phases below
 describe the work on the Rust version.
 
 ## Checks for each phase

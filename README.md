@@ -6,9 +6,9 @@ Mirabox. It is written in
 [Blood](https://github.com/anomalyco/blood). It has no Electron and no
 embedded web browser.
 
-> **Status.** The latest release is 0.7.0, the last version in Rust. The code
-> in this repository is version 0.8.0, in Blood, with a new window. See
-> [the window of version 0.8.0](docs/user/README.md#the-window-of-version-080).
+> **Status.** Version 0.8.1 is the first release in Blood, with a new window.
+> [Where to find a function](docs/user/README.md#where-to-find-a-function)
+> gives the place of each function.
 >
 > OpenCraft operates the VSD StreamDock N4 Pro
 > on macOS: keys (with short, long, double press, hold, and two-state faces),
@@ -72,7 +72,7 @@ one device at the same time. The full procedure is in
 The [user guide](docs/user/README.md) gives all procedures: the icons, the
 actions, the library, undo, the command palette, the knobs, the touch bar,
 pages and their backgrounds, profiles, the device settings, the menu bar
-item, the Settings window, the start at login, and the faults.
+item, the settings, the start at login, and the faults.
 
 ## For developers
 

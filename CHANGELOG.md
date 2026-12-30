@@ -4,10 +4,67 @@ This file lists the changes for each version. Its form follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.8.0] - Not released
+## [0.8.1] - 2026-12-30
 
-This version is written again in the language Blood, with a new window. The
-profiles stay the same.
+This version gives the new window and the Blood engine the functions of
+version 0.7.0 that version 0.8.0 did not have.
+
+### Added
+
+- **Drag and drop**: drag an action from the library onto a key, a bar panel,
+  or a knob. Drag a page in the sidebar and a step in a sequence to a
+  different place.
+- **Right-click menus** on the controls, the profiles, the pages, the folders,
+  and the steps.
+- **Menus Edit and View** in the menu bar of macOS, and tooltips on the
+  buttons.
+- **Sidebar** with the pages, the folders, and the ready profiles. ⌃⌘S shows
+  it.
+- **Command palette** with the actions, the controls, the pages, the profiles,
+  and the commands in groups.
+- **Icons of the applications** in the list of applications. The list also has
+  the applications in the folders Utilities.
+- **First start** with ready profiles, the state of the device, and a preview
+  of the keys.
+- **Accessibility permission**: the window asks for it for each action that
+  needs it, and OpenCraft reads the state again each 5 seconds.
+- `opencraft ctl`, the control socket, and `opencraft mcp` have all commands,
+  options, checks, and exit statuses of version 0.7.0 again.
+- `opencraft-probe` has `raw --until-enter`, the Enter key in `record`, and
+  the full output of version 0.7.0 again.
+
+### Changed
+
+- ⌥⌘I hides and shows the cards, as in version 0.7.0.
+- The device does not wait while a menu is open, or while an action opens an
+  application or pastes text.
+- The profile follows the front application at once.
+
+### Fixed
+
+- An export contains the images of the profile, and an import writes them. The
+  file has `~` in place of the home folder.
+- Profiles of version 0.7.0 keep their default title style.
+- A removed profile does not come back. A profile that OpenCraft cannot save
+  stays active, so that no change is lost.
+- An edit starts only the changed action again. Clocks, toggles, and timers of
+  the same page keep their state.
+- A key wakes the device after **Screen off**, and the first press starts no
+  action.
+- The device draws all displays again after the computer sleeps.
+- **Hold a hotkey** releases the hotkey when the page changes, the device goes
+  dark, or OpenCraft quits.
+- The sound volume, the microphone, and the sound output on a key follow a
+  change from a different program.
+- TIFF images and images of more than 32 megapixels are accepted again.
+- A program that stays connected to the control socket does not stop the
+  device.
+- The messages have the texts of version 0.7.0, with the cause.
+
+## [0.8.0] - 2026-12-30
+
+This version was not released. It is written again in the language Blood, with
+a new window. The profiles stay the same.
 
 ### Added
 
@@ -17,17 +74,12 @@ profiles stay the same.
 
 - The window shows a drawn controller, a toolbar, and three cards, in a dark
   and a light theme. The
-  [user guide](docs/user/README.md#the-window-of-version-080) gives the
+  [user guide](docs/user/README.md#where-to-find-a-function) gives the
   place of each function.
 - The settings show in a sheet of the window.
 - When you close the window, the Dock icon goes away. OpenCraft continues to
   run, and the menu bar item opens the window again.
 - OpenCraft needs macOS 15 or later.
-
-### Removed
-
-- The drag of an action from the library, the right-click menus, and the icons
-  in the list of applications.
 
 ## [0.7.0] - 2026-11-22
 

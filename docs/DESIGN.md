@@ -270,131 +270,60 @@ them. WCAG gives the ratio of contrast from 1 to 21.
 
 ## 3. Components
 
-These are the shared components of the current window. The tables of sections
-3.1 to 3.4 have names of the 0.7.0 window.
-
-| Function | File | Use it for |
-|---|---|---|
-| `studio_card`, `studio_track`, `studio_segment`, `studio_swatch`, `studio_slider` | `pkg/app/studio.blood` | The parts of the three cards. They follow the scale of the drawn device. |
-| `draw_sheet` | `pkg/app/pickers.blood` | Each sheet: the dim layer, the title, and the close button. `ViewState.open_modal` keeps the sheet below it. |
-| `oc_field`, `oc_button`, `oc_segment_btn` | `pkg/app/controls.blood` | Fields and buttons in a sheet |
-| `oc_choice`, `oc_number`, `oc_note` | `pkg/app/action_sheet.blood` | One choice of some values, a number with its range, and a help text |
-| `draw_colour_row` | `pkg/app/pickers.blood` | A colour that opens the colour picker |
-
 Use a shared component before you make a new one. A new component that two
-parts use goes into `view/controls.rs` (a control) or `view/form.rs` (an
-inspector part). Do not copy a component and change it at the call site.
+parts use goes into `controls.blood` (a control) or `studio.blood` (a part of
+a card). Do not copy a component and change it at the call site. All files of
+this section are in `pkg/app`.
 
-### 3.1 Controls (`pkg/app/controls.blood`)
+### 3.1 Cards and toolbar (`studio.blood`)
 
-Each control in this table that the user operates takes the keyboard focus
-when it is enabled (`keyboard_focus`, section 5). The "States" column does
-not repeat "focus" for them. A text field shows its focus with its border.
+The parts of the toolbar and of the three cards follow the scale of the drawn
+device.
 
-| Function | Use it for | Do not use it for | States |
-|---|---|---|---|
-| `button`, `button_if` | A normal command button, 28 high: "Duplicate", "Open System Settings", "Export as a file…" | A button in a sheet button row (`sheet_button`), a small button in a row (`small_button`) | hover, pressed, disabled (`button_if`) |
-| `small_button`, `small_icon_button` | A button of 26 in a row or a message: "Close", "Show in Finder", "Page settings", "Test the action" | The main action of a sheet | hover, pressed, disabled |
-| `main_button` | The one main action of a sheet or a window: "Done", "Start", "Open System Settings" in a sheet | More than one button in one place | hover, pressed (opacity) |
-| `sheet_button` | Other buttons of a sheet button row; with `destructive`, "Remove the profile…" | A button in the inspector | hover, pressed, disabled, destructive |
-| `icon_button` | A transparent pane button with icon 17: show and hide the sidebar and the inspector | Any other icon button | hover, pressed |
-| `toolbar_button` | A transparent toolbar button with icon 16: Undo, Redo | A button in a pane | hover, pressed, disabled. The ID holds the label, so the tooltip changes. |
-| `square_button`, `square_icon_button` | A square button with a border and one icon: "Previous page", "Move the page up", the "⋯" button (`form::more_button`) | A button with text | hover, pressed, disabled |
-| `popup_button` + `popup_menu` + `menu_row` + `menu_separator` | A choice from a list (a run-time choice list uses checks, adds at the end and removes a selected value): the action popup, a choice field, the label size, the fit, "First page" | A command menu at the pointer (use a native menu) | hover, pressed, open (`accent_line()` border); the menu has the keys of `view/menu.rs` |
-| `segmented` + `segment`, `segment_if` | Two to five choices that all show: the tabs of the right panel, "Position", "Background", "Knob lights", the direction of a turn. It is one control in the Tab order, and Left and Right change the choice (section 5, "Keyboard"). | More than five choices (use a popup button), a command | selected (the ring shows on the selected choice), hover, disabled |
-| `switch`, `switch_if` | An on/off setting that applies at once. `switch_if` can be disabled: no focus, and the caller adds no click | A choice between two named values (use a segmented control) | on, off, disabled |
-| `slider` | A number in a range: brightness | A number that the user types | disabled (no thumb); Left, Right, Up, and Down move it one step |
-| `text_field`, `text_field_sized` (`FieldSize::sheet`) | Each text field: the inspector, a card (`bg_bar()`), a popover, a sheet | The name field in a sidebar row (it has the size of the row) | focus (`accent_line()` border) |
-| `search_field` | The search field of a panel: the library, the icon picker, the application picker | The toolbar search (a button that opens the palette) | focus |
-| `colour_sample` | A fill sample of 22, "No fill" with `None` | A profile colour or an icon colour (use `colour_circle`) | selected (outline 2, 2 outside) |
-| `colour_circle` | A colour of a profile or of an icon, 20 | A fill sample | selected |
-| `colour_button` | A square button that shows a colour and opens a popover | A colour sample | open (`accent_line()`, no tooltip) |
-| `toggle_button` | A square toggle with a short text: "B", "I", or "U" of the row "Text", in a weight of 700 | An on/off setting (use a switch) | on, off, hover, pressed |
-| `chip` | A tab chip or a filter chip: "Icons", "Recent" | The tabs of a pane (use a segmented control) | selected, hover |
-| `link` | An operation that changes the view, not the data: "Set left and right apart"; a fixed browser link in Settings > About | A command that changes the profile | hover |
-| `section_title` | The text of each section title and group title | Other text in capital letters | none |
-| `group_title` | A group title in a list or a menu: the library, the kind menu | A section of the inspector (`form::section`) | none |
-| `key_hint` | A key command in a box: "⌘K" | A key command in a row (plain text) | none |
-| `dot` | A state dot of 6 | Decoration | none |
-| `form::colour_palette` | The shared fill samples, in a fill row or an action colour field. The caller supplies the change handler. A colour field has the hex field below the samples, with `HEX_HELP`. | — | selected, hover, focus |
-| `HEX_HELP` | The help text below a field for `#RRGGBB` | — | — |
-| `keyboard_focus`, `Ring` | Each new control, row, or card with a click handler: Tab reaches it, Space and Return operate it, and it has the focus ring | A disabled control, a menu row (the menu has its own keys), a control of the device drawing | focus ring |
-| `keyboard_focus_tracked` | A group in which the arrow keys move the selection and the focus: the cards of the first start window | Other controls | focus ring |
-| `popover_focus` | Each drawn menu and popover (`popup_menu` adds it, the icon picker and the application picker call it): a focus trap, a click in it keeps the focus, and the focus goes back to the control that a key used to open it (`view/focus_return.rs`) | A sheet (`Modal` has its own trap and the same return of the focus) | — |
+| Function | Use it for |
+|---|---|
+| `studio_card` | A card: its title, and the "⋯" button if the card has a sheet |
+| `studio_track`, `studio_segment` | Two to seven choices that all show |
+| `studio_button`, `studio_symbol_button` | A command on a card |
+| `studio_tile` | A quick action |
+| `studio_glyph` | A button of the toolbar with a symbol only. It has a tooltip. |
+| `studio_swatch` | A colour circle |
+| `studio_slider` | A brightness |
 
-The device inspector uses the shared popup button and menu for **Screen off
-after**. `WIDTH_SCREEN_OFF_MENU` is the width of that button and menu. The
-engine holds the inactivity deadline; the view makes no timer.
+### 3.2 Sheets (`pickers.blood`, `action_sheet.blood`, `controls.blood`)
 
-### 3.2 Inspector parts (`pkg/app/inspector.blood`)
+| Function | Use it for |
+|---|---|
+| `draw_sheet` | Each sheet: the dim layer, the title, and the close button. `ViewState.open_modal` keeps the sheet below it. |
+| `draw_picker_sheet` | A sheet with a list and a fixed height: icons, fonts, applications, the library |
+| `oc_field`, `oc_value_box`, `oc_number` | A text, a text that a click opens for an edit, a number with its range |
+| `oc_choice` | One choice of some values |
+| `oc_button`, `oc_symbol_label_button`, `oc_symbol_button`, `oc_icon_button` | A command: with text, with a symbol and text, with a symbol only, and the toggle "B", "I", "U" |
+| `oc_segment_btn` | A segment of a track in a sheet |
+| `oc_switch_row`, `oc_switch_help_row` | A setting that applies at once |
+| `draw_colour_row`, `draw_colour_circle` | A colour that opens the colour picker, and one sample |
+| `oc_note`, `oc_empty_state`, `oc_badge` | A help text, the text of an empty list, and a mark such as "Next" |
 
-| Function | Use it for | Do not use it for |
-|---|---|---|
-| `header` | The top of each inspector: picture 64, name, second line, "⋯" | A section |
-| `more_button` | The "⋯" button of a control, with a native menu | Other commands |
-| `section` | A section with a line at the top, a title, and an optional hint | A group of the library (`group_title`) |
-| `form`, `row` | A two-column form | A row in a sheet (`modal::sheet_row`) or in the Settings window (`settings_window/parts.rs`) |
-| `fitted_row` | A row with a label from data (a field label): the label goes above the value if it does not fit | A fixed label that fits |
-| `top_row` | A value of more than one line | — |
-| `stacked_row` | A value of full width below its label: a nested card | — |
-| `end_row` | A control at the end with no label: "Test the action" | — |
-| `help` | A help text below a control | A message (status bar) |
-
-### 3.3 Larger components
+### 3.3 Menus, drags, and names
 
 | Component | File | Use it for |
 |---|---|---|
-| `GestureCard`, `KindLabel` | `view/gesture_card.rs` | Each gesture of a control, a swipe of the page, a nested action, a step. The kind tile, the kind content, and the drag chip of each kind. |
-| `Modal`, `sheet_title`, `sheet_row`, `sheet_section_header`, `button_row` | `view/modal.rs` | Each sheet and the command palette: the dim layer, the focus, Escape, Return |
-| `MenuKeys`, `MenuRow` | `view/menu.rs` | The keys of a drawn menu. `popup_menu` adds them. |
-| `group`, `row`, `line_row` | `settings_window/parts.rs` | The group boxes of the Settings window |
-| Icon picker popover | `view/icon_picker.rs` | Only the icon picker (it has an arrow) |
-| Font picker popover | `view/font_picker.rs` | The row "Font" of "Appearance": "System font" and the installed families of Core Text in a list with a search field (decision 0043, section 1). The list is data of the engine (`label::font_families`), not a list of the window. Up and Down move the highlight, Return selects, Escape closes. |
-| Application picker | `view/application_picker.rs` | A path field of kind Application, and "Add an application…" in the profile sheet. The list shows the name and the icon of each installed application, a search field, and "Choose a different application…". For a link, a row whose application is linked to a different profile shows "Linked to “*profile*”" at its end, in `TEXT_CAPTION` and `text_tertiary()`, at most 55 % of the row, with "…" (decision 0035, section 5). The row label for VoiceOver is "*name*, Linked to “*profile*”". It has no arrow. |
-| `reveal::in_panel`, `reveal::row` | `view/reveal.rs` | A panel that scrolls, and each row of a control in it: the panel shows the row of the control that the keyboard focus reaches (section 5, "Focus"). The inspector is the panel (`inspector.rs`); it builds its rows inside `in_panel`, and `form`, the gesture cards, and the inspectors of the page and the device give their rows to `row`. A part that builds rows outside the build of the panel adds nothing. The row adds no node to the accessibility tree and no space to the layout. |
-| Native menu (`NativeMenu`) | `view/sidebar.rs`, `view/clipboard.rs`, `view/nested.rs` | A command menu at the pointer: a right-click menu, the "⋯" menu, the device switcher |
-| Native alert (`window.prompt`) | `view/pages.rs` (`confirm_remove`) | The confirmation of a destructive command |
+| `popup_menu_of`, `on_context_menu` | `menus.blood` | The native menu at the pointer. One `MenuTarget` for each thing that has a menu. |
+| `app_menu_state` | `menus.blood` | The menus Edit and View of macOS |
+| `commands` | `commands.blood` | The commands of the window. The palette and the tab "Shortcuts" read them. |
+| `draw_name_field` | `names.blood` | The name of a page, a folder, or a profile that the user edits |
+| `oc_name`, `oc_tooltip` | `tooltip.blood` | The accessible label, and the tooltip with the same text |
+| `segment_keys` | `controls.blood` | The arrow keys of a segmented control |
 
-### 3.4 Role and accessible label (`controls::Accessible`)
+### 3.4 Role and accessible label
 
-VoiceOver reads only an element that has an ID and a role. Plain text and
-an element with no role are not in the accessibility tree
-([kb/gpui.md](kb/gpui.md#accessibility-tree-of-the-window-2026-11-13)).
-
-- Each shared control of `controls.rs`, `form.rs`, `gesture_card.rs`,
-  `menu.rs`, and `modal.rs` sets its role and its label. A new control that
-  uses them gets both. Do not set them again at the call site.
-- The label is the visible name or the tooltip of the control. Do not write
-  a second text for it. A control with a value from a row label gets the
-  row label as a parameter: `switch`, `text_field`, `popup_button`,
-  `search_field`. Use one constant for the row label and the control.
-- A new clickable element that is not a shared control: call
-  `.accessible(role, label)`. A text that VoiceOver must read, for example a
-  title or a state: call `.readable_text(text)`. A control that is on or
-  off: call `.checked(on)`. Add `aria_selected`, `aria_expanded`, or
-  `aria_description` for a state or a hint.
-- A part with children that the user operates is a group (`Role::Group`),
-  not a button: VoiceOver goes into a group, for example the device body
-  and the head of a gesture card.
-
-| Element | Role | Label |
-|---|---|---|
-| A button, a square button, an icon button, a sheet button, the main button | `Button` | The text or the tooltip |
-| A toggle button ("B") | `Button` with `checked` | The tooltip |
-| A switch | `Switch` with `checked` | The row label |
-| A segment (with `checked` and `aria_selected`), a chip, a colour sample, a colour circle, a starter card, a tab of the Settings window | `RadioButton` with `checked` | The text or the tooltip |
-| A segmented control | `RadioGroup` | None |
-| A popup button | `ComboBox` with the value | The row label |
-| A menu, a menu row | `Menu`, `MenuItem` | The text of the row (`MenuRow::child` or `MenuRow::label`) |
-| The highlighted row of a drawn menu, of the font picker, or of the application picker | `MenuItem` with `aria_selected` on that row (`controls::Accessible::highlighted`), in a `Role::Menu` container | The text of the row |
-| A text field, a search field | The role of the kit field | The row label |
-| A link | `Link` | The text |
-| An inspector header, a section | `Group` | The name, the section title; the hint is the description |
-| A sheet, the palette, the icon picker, the application picker | `Dialog` | The label of decision 0029. The application picker uses "Choose an application". |
-| The sidebar, its rows | `Navigation`, `Tree` with `TreeItem` rows | "Devices, profiles and pages"; the name of the row |
-| The toolbar, the right panel, the status bar | `Toolbar`, `Complementary`, `Status` | None, the tab name, none |
-| A key face, a bar panel, a knob, the touch bar | `Button` with `aria_selected` | The control name and the title: "Key 2, “Mail”" |
-| A control with no surface, other than a knob or the touch bar | `Button` with `aria_selected` | The control name, for example "Key 7" |
+- Each shared control sets its role and its label. Do not set them again at
+  the call site.
+- The label is the visible name or the tooltip of the control. Do not write a
+  second text for it.
+- A new clickable element that is not a shared control: call `oc_name` or
+  `oc_tooltip`. For a state, call `View.describe` with `SELECTED` or
+  `EXPANDED`. For a title, call `View.describe_heading`.
 
 ## 4. Layout rules
 
@@ -418,6 +347,9 @@ an element with no role are not in the accessibility tree
   "Height of the Settings window from its content").
 
 ## 5. Behaviour rules
+
+The names of files and functions in the column "Where" are those of the Rust
+version ([decision 0044](decisions/0044-blood-replaces-rust.md)). The rules stay.
 
 | Subject | Rule | Where |
 |---|---|---|
@@ -493,10 +425,10 @@ Use one name for each thing. The user guide uses the same names.
 | profile | preset, layout | A set of pages |
 | action, action kind | plug-in action, macro | What a gesture does; its kind ("Open a URL") |
 | gesture | event, trigger | Press, Release, Long press, Double press, Tap, Turn, Turn left, Turn right, Push, Swipe left, Swipe right |
-| inspector | properties | The tab of the right panel that edits the selection |
-| library | actions panel | The tab of the right panel with the action kinds |
+| inspector | properties | The cards below the device that edit the selection |
+| library | actions panel | The sheet with the action kinds |
 | command palette | search window | The window of ⌘K |
-| Settings window | preferences | The window of ⌘, |
+| settings | preferences | The sheet of ⌘, |
 | connected, not connected | online, offline | The state of the device |
 | appearance | theme, colour scheme | The light or the dark look of the windows, from the row **Appearance** of Settings > General. The section **Appearance** of the key inspector is the icon, title, colour, and font of the key face. A sentence names the place. |
 
