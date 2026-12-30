@@ -81,8 +81,8 @@ priv fn log(text: str) needs { std.sys.Stdio, oc.actions.WallClock } {
 /// Log the events that explain a fault. The log has no gesture of the user.
 priv fn log_event(ev: oc.engine.Event) needs { std.sys.Stdio, oc.actions.WallClock } {
     match ev {
-        .Connected => log("The device connected."),
-        .Disconnected => log("The device disconnected."),
+        .Connected => log(LOG_CONNECTED),
+        .Disconnected => log(LOG_DISCONNECTED),
         .Firmware(.Some(v)) => log("Firmware ${v}."),
         .Problem(text) => log(text),
         _ => {},

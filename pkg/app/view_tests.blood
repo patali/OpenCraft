@@ -43,6 +43,7 @@ priv fn make_sample_state() -> ViewState {
     )
     s.icon_names = ["globe", "mail", "play", "volume-2"]
     s.installed_apps = [InstalledApp { name: "Safari", bundle_id: "com.apple.Safari", path: "/Applications/Safari.app" }]
+    s.pending_commands.clear()
     s
 }
 
@@ -184,31 +185,32 @@ test "drag-and-drop, grid move, file dialogs, login toggle, icon grid, and steps
 
     // Icon picker 7-column grid renders cleanly with colour selection.
     s.modal = .IconPicker
-    cmds = update(mut s, .SelectIconColor { hex: ICON_COLOURS[2u64] }, move cmds)
+    cmds = update(mut s, .PickColour { target: .Icon, hex: .Some(ICON_COLOURS[2u64]) }, move cmds)
     assert s.selected_icon_color == ICON_COLOURS[2u64]
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert scene.node_count() > 10u64
 
     // Multi-action step list add, move, and remove.
     if key0 is .Some(k0) {
-        let bid = s.active_binding_id(k0, .Press)
-        s.apply_event(
-            .Binding(oc.engine.BindingState {
-                binding: bid,
-                action: .Some(oc.engine.Action.with_settings("multi", [("actions", .List([
-                    .Table([("kind", .Text("open_app"))]),
-                    .Table([("kind", .Text("volume_up"))]),
-                ]))])),
-                available: true,
-                inert_by: .None,
-            }),
-            200u64,
-        )
+        let at = ActionPath.root(k0, .Press)
+        let two = [oc.engine.Action.new("open_app"), oc.engine.Action.new("volume_up")]
+        s.show_binding(oc.engine.BindingState {
+            binding: s.active_binding_id(k0, .Press),
+            action: .Some(oc.engine.Action.with_settings("multi", [("actions", oc.engine.action_list_to_value(two))])),
+            available: true,
+            inert_by: .None,
+        })
         s.pending_commands.clear()
-        cmds = update(mut s, .AddStep { control: k0, gesture: .Press, key: "actions", kind: "mute" }, move cmds)
-        cmds = update(mut s, .MoveStep { control: k0, gesture: .Press, key: "actions", from: 0u64, to: 1u64 }, move cmds)
-        let _c = update(mut s, .RemoveStep { control: k0, gesture: .Press, key: "actions", index: 0u64 }, move cmds)
+        cmds = update(mut s, .ChooseActionFor { at: at.child(PathStep.at("actions", 2u64)) }, move cmds)
+        cmds = update(mut s, .ChooseKind { kind: "volume_up" }, move cmds)
+        assert s.pending_commands.len() == 1u64
+        cmds = update(mut s, .MoveItem { at: at.clone(), key: "actions", from: 0u64, to: 1u64 }, move cmds)
+        let _c = update(mut s, .RemoveAction { at: at.child(PathStep.at("actions", 0u64)) }, move cmds)
         assert s.pending_commands.len() == 3u64
+        let .Some(now) = s.action_of(at) else { assert false; return }
+        let steps = contained_actions(now, "actions")
+        assert steps.len() == 2u64
+        assert steps[0u64].kind == "open_app" && steps[1u64].kind == "volume_up"
     }
 }
 
@@ -227,6 +229,11 @@ test "no literal ui.Color constructors exist outside theme.blood" {
             "pkg/app/palette.blood",
             "pkg/app/settings_window.blood",
             "pkg/app/first_start.blood",
+            "pkg/app/action_edit.blood",
+            "pkg/app/action_sheet.blood",
+            "pkg/app/appearance.blood",
+            "pkg/app/face_sheet.blood",
+            "pkg/app/profile_sheet.blood",
             "pkg/app/view.blood",
         ]
         for path in files {

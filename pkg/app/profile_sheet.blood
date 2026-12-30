@@ -1,0 +1,262 @@
+/// Sheets for profiles, and the steps that add, copy and remove profiles, pages and folders.
+namespace oc.app
+
+/// `base`, or `base` with the lowest number that no other name has.
+pub fn free_name(base: str, names: [str]) -> str {
+    let n = 1u64
+    loop {
+        let candidate = if n == 1u64 { base.clone() } else { "${base} ${n}" }
+        let taken = for other in names { if other == candidate { break true } } else { false }
+        if !taken { return candidate }
+        n += 1u64
+    }
+}
+
+priv fn ViewState.folder_names(s: ViewState) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in s.folders { out.push(f.name.clone()) }
+    out
+}
+
+pub fn ViewState.duplicate_folder(mut s: ViewState, id: u64) {
+    let name = for f in s.folders { if f.id == id { break f.name.clone() } } else { return }
+    let copy = free_name("${name} copy", s.folder_names())
+    let new_id = s.new_folder_id()
+    s.queue(.AddFolder { id: new_id, name: .Some(copy), copy_of: .Some(id) })
+}
+
+pub fn ViewState.duplicate_page(mut s: ViewState, index: u64) {
+    if index >= s.pages.len() { return }
+    let copy = free_name("${s.pages[index]} copy", s.pages)
+    s.queue(.Group { name: "Duplicate Page", commands: [
+        .AddPage { copy_of: .Some(index) },
+        .RenamePage { page: s.pages.len(), name: copy },
+    ] })
+}
+
+/// Add a folder, open it, and put a Back key on key 1 (decision 0036).
+pub fn ViewState.new_folder_commands(s: ViewState, id: u64, name: str) -> Vec<oc.engine.Command> {
+    let out: Vec<oc.engine.Command> = [.AddFolder { id, name: .Some(name.clone()), copy_of: .None }]
+    let key = oc.core.ControlId.new(.Key, 1u8)
+    let .Some(cl) = s.control_layout(key) else { return out }
+    let .Some(surface) = cl.surface else { return out }
+    for kd in s.kinds {
+        if !kd.folder_back { continue }
+        let binding = oc.engine.BindingId { page: s.location.page, control: key, gesture: .Press, folder: .Some(id) }
+        out.push(.SetBinding { binding, action: .Some(oc.engine.Action.new(kd.kind.clone())) })
+        out.push(.SetLabel { surface, label: .Some("Back") })
+        if kd.icon is .Some(icon) { out.push(.SetIcon { surface, icon: .Some(oc.engine.SurfaceIcon.new(icon.clone())) }) }
+        break
+    }
+    out
+}
+
+/// Why the active profile is active.
+pub fn ViewState.cause_text(s: ViewState) -> str {
+    match s.cause {
+        .Selected => "Selected",
+        .Linked { bundle_id } => {
+            let name = bundle_id.clone()
+            for pe in s.profiles {
+                for link in pe.applications {
+                    if link.bundle_id.lower() == bundle_id.lower() && !link.name.is_empty() { name = link.name.clone() }
+                }
+            }
+            "Because “${name}” is in front"
+        },
+        .Default => "The default profile: the front application has no linked profile",
+    }
+}
+
+pub fn ViewState.profile_entry(s: ViewState, id: str) -> Option<view oc.engine.ProfileEntry> from { s } {
+    for i in 0u64..s.profiles.len() { if s.profiles[i].id == id { return .Some(s.profiles[i]) } }
+    .None
+}
+
+/// The profile that gets the application, if a profile has a link to it.
+pub fn ViewState.link_owner_name(s: ViewState, bundle_id: str) -> Option<str> {
+    if bundle_id.is_empty() { return .None }
+    for pe in s.profiles {
+        for id in pe.applied { if id.lower() == bundle_id.lower() { return .Some(pe.name.clone()) } }
+    }
+    .None
+}
+
+/// Links of a profile in a few words, for a row of a list.
+pub fn link_mark(pe: oc.engine.ProfileEntry) -> str {
+    for link in pe.applications {
+        for id in pe.applied {
+            if id != link.bundle_id { continue }
+            let more = pe.applied.len() - 1u64
+            let name = if link.name.is_empty() { link.bundle_id.clone() } else { link.name.clone() }
+            return if more == 0u64 { name } else { "${name} +${more}" }
+        }
+    }
+    ""
+}
+
+priv fn sheet_line(mut v: ui.View<Msg>, p: Palette, key: str, label: str, body: |mut ui.View<Msg>| -> ()) {
+    let lbl = text_style(mut v, p.text_secondary.to_ui(), font_caption())
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center }) { mut v =>
+        v.row("l", ui.Box { w: .Fixed { pt: WIDTH_FORM_LABEL_WIDE }, h: .Hug }) { mut v => v.text("t", label, lbl) }
+        v.row("c", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }, body)
+    }
+}
+
+priv const POSITION_NAMES: [str; 5] = ["Automatic", "Top", "Middle", "Bottom", "None"]
+priv const POSITIONS: [oc.engine.LabelPosition; 4] = [.Top, .Middle, .Bottom, .Hidden]
+
+pub fn position_index(at: Option<oc.engine.LabelPosition>) -> u64 {
+    let .Some(now) = at else { return 0u64 }
+    for i in 0u64..POSITIONS.len() { if POSITIONS[i] == now { return i + 1u64 } }
+    0u64
+}
+
+pub fn position_at(index: u64) -> Option<oc.engine.LabelPosition> {
+    if index == 0u64 { .None } else { .Some(POSITIONS[index - 1u64]) }
+}
+
+/// Track of five title positions. `oc_choice` puts more than three names in two columns.
+pub fn draw_position_track(mut v: ui.View<Msg>, p: Palette, selected: u64, on_pick: |u64| -> Msg) {
+    let track = oc_track_style(mut v, p)
+    v.row("position", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track }) { mut v =>
+        for i in 0u64..POSITION_NAMES.len() {
+            oc_segment_btn(mut v, p, "p_${i}", POSITION_NAMES[i], i == selected, on_pick(i))
+        }
+    }
+}
+
+priv fn draw_links(mut v: ui.View<Msg>, s: ViewState, p: Palette, pe: oc.engine.ProfileEntry) {
+    let txt = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let quiet = text_style(mut v, p.text_tertiary.to_ui(), font_help())
+    v.col("links", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
+        for i in 0u64..pe.applications.len() {
+            let link = pe.applications[i]
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                v.text("n", if link.name.is_empty() { link.bundle_id.clone() } else { link.name.clone() }, txt)
+                for owner in pe.link_owners {
+                    if owner.applies || owner.bundle_id != link.bundle_id { continue }
+                    let name = match s.profile_entry(owner.profile) { .Some(o) => o.name.clone(), .None => owner.profile.clone() }
+                    v.text("owner", "Linked to “${name}”", quiet)
+                }
+                v.row("gap", ui.Box { w: .Fill, h: .Hug }) { _ => }
+                oc_symbol_button(mut v, p, "remove", "xmark", 2u8, .UnlinkApplication { profile: pe.id.clone(), bundle_id: link.bundle_id.clone() })
+            }
+        }
+        oc_symbol_label_button(mut v, p, "add", "plus", "Add an application…", .Standard, true, .OpenAppPicker { target: .Link { profile: pe.id.clone() } })
+    }
+}
+
+priv fn draw_default_title(mut v: ui.View<Msg>, s: ViewState, p: Palette, pid: str) {
+    let own = s.title_default(pid)
+    let shown = oc.engine.LabelStyle.empty().resolve(own)
+    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        let st = text_style(mut v, p.text_primary.to_ui(), font_label())
+        v.text("t", "Default title style", st)
+        oc_button(mut v, p, "reset", "Reset", .Ghost, own != oc.engine.LabelStyle.empty(), .ResetDefaultTitle { profile: pid.clone() })
+    }
+    sheet_line(mut v, p, "text", "Text") { mut v =>
+        oc_button(mut v, p, "font", shown.font.clone() ?? "System font", .Standard, true, .OpenFontPicker { default_of: .Some(pid.clone()) })
+        oc_number(mut v, s, p, "size", "default-title-size", "10 to 80", shown.size.to_i64(), |move t| Msg.TypeDefaultTitleSize { profile: pid.clone(), text: move t })
+        oc_icon_button(mut v, p, "b", "B", shown.bold, true, .ChangeDefaultTitle { profile: pid.clone(), change: .Bold(.Some(!shown.bold)) })
+        oc_icon_button(mut v, p, "i", "I", shown.italic, true, .ChangeDefaultTitle { profile: pid.clone(), change: .Italic(.Some(!shown.italic)) })
+        oc_icon_button(mut v, p, "u", "U", shown.underline, true, .ChangeDefaultTitle { profile: pid.clone(), change: .Underline(.Some(!shown.underline)) })
+    }
+    sheet_line(mut v, p, "place", "Position") { mut v =>
+        draw_position_track(mut v, p, position_index(shown.position)) { i =>
+            let at: Option<oc.engine.Auto<oc.engine.LabelPosition>> = match position_at(i) { .Some(q) => .Some(.Value(q)), .None => .None }
+            Msg.ChangeDefaultTitle { profile: pid.clone(), change: .Position(at) }
+        }
+    }
+    sheet_line(mut v, p, "tint", "Colour") { mut v => draw_colour_row(mut v, s, p, "c", .DefaultTitle { profile: pid.clone() }, "Automatic") }
+}
+
+pub fn draw_profile_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let pid = s.modal_target_profile.clone()
+    let .Some(pe) = s.profile_entry(pid) else { return }
+    draw_sheet(mut v, p, mode, "profile_sheet", WIDTH_PROFILE_SHEET, "Profile “${pe.name}”") { mut v =>
+        v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: HEIGHT_SHEET_FORM + SPACE_32, gap: SPACE_12 }) { mut v =>
+            sheet_line(mut v, p, "name", "Name") { mut v =>
+                let txt = text_style(mut v, p.text_primary.to_ui(), font_label())
+                v.text("t", pe.name, txt)
+                oc_button(mut v, p, "rename", "Rename…", .Standard, true, .OpenRenameProfile { id: pid.clone(), current: pe.name.clone() })
+            }
+            sheet_line(mut v, p, "colour", "Colour") { mut v => draw_colour_row(mut v, s, p, "c", .Profile { id: pid.clone() }, "No colour") }
+            if s.profile_pages is .Some(pages) {
+                if pages.profile == pid {
+                    sheet_line(mut v, p, "first", "First page") { mut v =>
+                        oc_choice(mut v, p, "pages", pages.names, .Some(pages.first), |i| Msg.SetProfileFirstPage { profile: pid.clone(), index: i })
+                    }
+                }
+            }
+            sheet_line(mut v, p, "apps", "Applications") { mut v => draw_links(mut v, s, p, pe) }
+            // The default profile stays the default until a different profile becomes the default.
+            oc_switch_row(mut v, p, mode, "default", "Default profile", pe.is_default, if pe.is_default { .Noop } else { .SetDefaultProfile { id: pid.clone() } })
+            oc_divider_h(mut v, p, "line")
+            draw_default_title(mut v, s, p, pid)
+        }
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            oc_symbol_label_button(mut v, p, "copy", "plus.square.on.square", "Duplicate", .Standard, true, .DuplicateProfile { id: pid.clone() })
+            oc_symbol_label_button(mut v, p, "export", "square.and.arrow.up", "Export…", .Standard, true, .PickExportProfile { id: pid.clone(), name: pe.name.clone() })
+            v.row("gap", ui.Box { w: .Fill, h: .Hug }) { _ => }
+            oc_symbol_label_button(mut v, p, "remove", "trash", "Remove…", .Destructive, s.profiles.len() > 1u64, .AskRemoval { removal: .Profile { id: pid.clone() } })
+        }
+    }
+}
+
+/// Question, and what the removal does.
+priv fn removal_words(s: ViewState, removal: Removal) -> (str, str) {
+    match removal {
+        .None => ("", ""),
+        .Page { id } => {
+            let name = match s.page_index(id) { .Some(i) => s.pages[i].clone(), .None => "" }
+            ("Remove the page “${name}”?", "The page, its key faces, and its bindings go away. You can undo it.")
+        },
+        .Folder { id } => {
+            let name = for f in s.folders { if f.id == id { break f.name.clone() } } else { "" }
+            ("Remove the folder “${name}”?", "Keys that open it do nothing after this. You can undo it.")
+        },
+        .Profile { id } => {
+            let name = match s.profile_entry(id) { .Some(pe) => pe.name.clone(), .None => "" }
+            ("Remove the profile “${name}”?", "OpenCraft does not delete it. It moves the profile to the folder “removed” in the profiles folder.")
+        },
+    }
+}
+
+/// Place of a page now. A change of the pages can give its number to a different page.
+pub fn ViewState.page_index(s: ViewState, id: u64) -> Option<u64> {
+    for i in 0u64..std.num.min(s.page_ids.len(), s.pages.len()) { if s.page_ids[i] == id { return .Some(i) } }
+    .None
+}
+
+pub fn draw_removal_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let (question, detail) = removal_words(s, s.removal)
+    draw_sheet(mut v, p, mode, "removal", WIDTH_SHEET, question) { mut v =>
+        oc_note(mut v, p, "detail", detail)
+        v.row("btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, justify: .End }) { mut v =>
+            oc_button(mut v, p, "cancel", "Cancel", .Standard, true, .CloseModal)
+            oc_button(mut v, p, "ok", "Remove", .Destructive, true, .ConfirmRemoval)
+        }
+    }
+}
+
+/// Profiles for applications that OpenCraft has.
+pub fn draw_ready_profiles(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    draw_sheet(mut v, p, mode, "ready", WIDTH_SHEET, "Ready profiles") { mut v =>
+        oc_note(mut v, p, "help", "Each one has keys for one application, and a link to it.")
+        let name = text_style(mut v, p.text_primary.to_ui(), font_label())
+        let quiet = text_style(mut v, p.text_secondary.to_ui(), font_caption())
+        for i in 0u64..s.starters.len() {
+            let st = s.starters[i]
+            if !st.is_ready { continue }
+            let row = oc_card_style(mut v, p, false)
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, style: row }) { mut v =>
+                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                    v.text("n", st.name, name)
+                    v.text("s", st.summary, quiet)
+                }
+                oc_button(mut v, p, "add", "Add", .Standard, true, .AddReadyProfile { index: i })
+            }
+        }
+    }
+}

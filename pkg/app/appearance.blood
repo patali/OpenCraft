@@ -1,0 +1,260 @@
+/// Changes to the look of keys and panels, and to the colours that the user can choose.
+namespace oc.app
+
+/// Step of the buttons that move an image: one tenth of the possible way.
+pub const IMAGE_MOVE_STEP: i16 = 100
+
+pub fn rgb_of_hex(hex: u32) -> oc.engine.Color {
+    oc.engine.Color.rgb(
+        ((hex >> 16u32) & 0xffu32).to_u8(),
+        ((hex >> 8u32) & 0xffu32).to_u8(),
+        (hex & 0xffu32).to_u8(),
+    )
+}
+
+pub fn hex_of(c: oc.engine.Color) -> u32 {
+    (c.r.to_u32() << 16u32) | (c.g.to_u32() << 8u32) | c.b.to_u32()
+}
+
+/// The face that the appearance tools edit.
+pub fn face_of(s: ViewState) -> Option<view oc.engine.SurfaceFace> from { s } {
+    let .Some(sid) = s.selected_surface else { return .None }
+    let is_on = s.is_on_face()
+    for i in 0u64..s.surfaces.len() {
+        if s.surfaces[i].id == sid { return .Some(s.surfaces[i].state.content.face(is_on)) }
+    }
+    .None
+}
+
+/// Title style of the edited face, with the default style of the profile.
+pub fn ViewState.shown_title_style(s: ViewState) -> oc.engine.ResolvedLabelStyle {
+    let base = s.title_default(s.active_profile.clone() ?? "")
+    match face_of(s) {
+        .Some(f) => f.label_style.resolve(base),
+        .None => oc.engine.LabelStyle.empty().resolve(base),
+    }
+}
+
+priv fn base_face_command(surface: oc.core.SurfaceId, move edit: oc.engine.FaceEdit) -> oc.engine.Command {
+    match move edit {
+        .SetLabel { label } => .SetLabel { surface, label },
+        .SetLabelStyle { change } => .SetLabelStyle { surface, change },
+        .SetColor { color } => .SetColor { surface, color },
+        .SetImage { path } => .SetImage { surface, path },
+        .SetIcon { icon } => .SetIcon { surface, icon },
+        .SetImageCrop { crop } => .SetImageCrop { surface, crop },
+    }
+}
+
+/// The command that changes the edited face of the selected surface.
+pub fn ViewState.face_command(s: ViewState, move edit: oc.engine.FaceEdit) -> Option<oc.engine.Command> {
+    let .Some(surface) = s.selected_surface else { return .None }
+    .Some(if s.is_on_face() { .OnFace { surface, edit: move edit } } else { base_face_command(surface, move edit) })
+}
+
+pub fn ViewState.edit_face(mut s: ViewState, move edit: oc.engine.FaceEdit) {
+    if s.face_command(move edit) is .Some(cmd) { queue_at_place(mut s, cmd.clone()) }
+}
+
+pub fn ViewState.change_title_style(mut s: ViewState, move change: oc.engine.LabelChange) {
+    s.edit_face(.SetLabelStyle { change: move change })
+}
+
+/// Set the title. The mirror shows it at once, so that the next letter starts from this text.
+pub fn ViewState.set_face_title(mut s: ViewState, text: str) {
+    let label: Option<str> = if text.is_empty() { .None } else { .Some(text.clone()) }
+    let is_on = s.is_on_face()
+    for i in 0u64..s.surfaces.len() {
+        if s.selected_surface != .Some(s.surfaces[i].id) { continue }
+        if is_on {
+            s.surfaces[i].state.content.ensure_on_face()
+            if s.surfaces[i].state.content.on_face is .Some(f) {
+                let next = f.clone()
+                next.label = label.clone()
+                s.surfaces[i].state.content.on_face = .Some(move next)
+            }
+        } else {
+            s.surfaces[i].state.content.base.label = label.clone()
+        }
+    }
+    s.edit_face(.SetLabel { label })
+}
+
+/// Remove each title setting of the face, so that the style of the profile applies.
+pub fn ViewState.reset_title_style(mut s: ViewState) {
+    let edits: [oc.engine.LabelChange; 7] = [
+        .Font(.None), .Position(.None), .Size(.None), .Color(.None), .Bold(.None), .Italic(.None), .Underline(.None),
+    ]
+    let commands: Vec<oc.engine.Command> = []
+    for change in edits {
+        if s.face_command(.SetLabelStyle { change: change.clone() }) is .Some(cmd) { commands.push(cmd.clone()) }
+    }
+    queue_at_place(mut s, .Group { name: "Reset Title Style", commands: move commands })
+}
+
+pub fn ViewState.shown_crop(s: ViewState) -> oc.engine.ImageCrop {
+    match face_of(s) { .Some(f) => f.image_crop ?? oc.engine.ImageCrop.fit(), .None => oc.engine.ImageCrop.fit() }
+}
+
+pub fn ViewState.set_crop(mut s: ViewState, crop: oc.engine.ImageCrop) {
+    s.edit_face(.SetImageCrop { crop: .Some(crop.clamped()) })
+}
+
+/// True if the image of the face has fewer pixels than the display shows with this zoom.
+pub fn ViewState.image_is_small(s: ViewState) -> bool {
+    let .Some(sid) = s.selected_surface else { return false }
+    let .Some(l) = s.layout else { return false }
+    let .Some(surface) = l.surface(sid) else { return false }
+    for e in s.surfaces {
+        if e.id != sid { continue }
+        let size = if s.is_on_face() && e.state.content.on_face is .Some(_) { e.state.on_image_size } else { e.state.image_size }
+        let .Some(px) = size else { return false }
+        let zoom = s.shown_crop().zoom.to_u32()
+        return px.0 * 100u32 < surface.width.to_u32() * zoom || px.1 * 100u32 < surface.height.to_u32() * zoom
+    }
+    false
+}
+
+/// Colour that a picker shows as the current one. `None` is the automatic colour, or no colour.
+pub fn ViewState.current_colour(s: ViewState, target: ColourTarget) -> Option<oc.engine.Color> {
+    match target {
+        .Fill => match face_of(s) { .Some(f) => f.color, .None => .None },
+        .Title => s.shown_title_style().color,
+        .Icon => match face_of(s) {
+            .Some(f) => match f.icon { .Some(ic) => ic.color, .None => .None },
+            .None => .None,
+        },
+        .Knob { index } => match s.device_settings {
+            .Some(ds) if index < ds.knob_lights.colors.len() => .Some(ds.knob_lights.colors[index]),
+            _ => .None,
+        },
+        .Background => match s.background {
+            .Some(bs) => match bs.background { .Some(.Color(c)) => .Some(c), _ => .None },
+            .None => .None,
+        },
+        .Profile { id } => for pe in s.profiles { if pe.id == id { break pe.color } } else { .None },
+        .DefaultTitle { profile } => match s.title_default(profile).color { .Some(.Value(c)) => .Some(c), _ => .None },
+        .Setting { at, key } => match s.action_of(at) {
+            .Some(a) => match oc.engine.settings_get(a.settings, key) { .Some(.Text(t)) => oc.engine.Color.parse(t), _ => .None },
+            .None => .None,
+        },
+    }
+}
+
+pub fn ViewState.set_colour(mut s: ViewState, target: ColourTarget, colour: Option<oc.engine.Color>) {
+    match target {
+        .Fill => s.edit_face(.SetColor { color: colour }),
+        .Title => {
+            let next: oc.engine.Auto<oc.engine.Color> = match colour { .Some(c) => .Value(c), .None => .Auto }
+            s.change_title_style(.Color(.Some(move next)))
+        },
+        .Icon => {
+            s.selected_icon_color = match colour { .Some(c) => hex_of(c), .None => ICON_COLOUR_AUTO }
+            let icon: Option<oc.engine.SurfaceIcon> = match face_of(s) { .Some(f) => f.icon.clone(), .None => .None }
+            if icon is .Some(ic) {
+                s.edit_face(.SetIcon { icon: .Some(oc.engine.SurfaceIcon { name: ic.name.clone(), color: colour }) })
+            }
+        },
+        .Knob { index } => {
+            let .Some(c) = colour else { return }
+            if s.device_settings is .Some(ds) {
+                let next = ds.clone()
+                if index >= next.knob_lights.colors.len() { return }
+                next.knob_lights.colors[index] = c
+                // The lights show their own colours only in this mode.
+                next.knob_lights.mode = .Colors
+                s.queue(.SetDeviceSettings(move next))
+            }
+        },
+        .Background => {
+            let next: Option<oc.engine.NewBackground> = match colour { .Some(c) => .Some(.Color(c)), .None => .None }
+            s.queue(.SetBackground { page: s.location.page, background: move next })
+        },
+        .Profile { id } => s.queue(.SetProfileColor { profile: id.clone(), color: colour }),
+        .DefaultTitle { profile } => {
+            let next: Option<oc.engine.Auto<oc.engine.Color>> = match colour { .Some(c) => .Some(.Value(c)), .None => .None }
+            s.change_title_default(profile, .Color(move next))
+        },
+        .Setting { at, key } => {
+            let next: Option<oc.engine.Value> = match colour { .Some(c) => .Some(.Text(c.to_hex())), .None => .None }
+            s.set_setting(at, key, move next)
+        },
+    }
+}
+
+/// The colour of a typed text such as `#1A6FD8`, also without `#`.
+pub fn typed_colour(text: str) -> Option<oc.engine.Color> { oc.engine.Color.parse(text.trim()) }
+
+pub fn ViewState.change_title_default(mut s: ViewState, profile: str, move change: oc.engine.LabelChange) {
+    let style = s.title_default(profile)
+    style.apply(move change)
+    s.write_title_default(profile, style)
+}
+
+pub fn ViewState.write_title_default(mut s: ViewState, profile: str, style: oc.engine.LabelStyle) {
+    s.set_title_default(profile, style)
+    s.queue(.SetProfileDefaultLabelStyle { profile: profile.clone(), style: style.clone() })
+}
+
+/// A file from the Finder, for a key or a panel.
+pub enum DroppedFile {
+    Image { path: str },
+    Application { path: str, name: str, bundle_id: str, icon: Option<str> },
+}
+
+/// Gesture that starts the main action of a control with a display.
+pub fn main_gesture(cid: oc.core.ControlId) -> oc.engine.GestureKind {
+    if cid.kind == .BarPanel { .Tap } else { .Press }
+}
+
+/// Use a file for a key or a panel. An application gives the action, the title and the image.
+pub fn ViewState.use_dropped_file(mut s: ViewState, surface: oc.core.SurfaceId, move file: DroppedFile) {
+    let .Some(cid) = s.control_of_surface(surface) else { return }
+    if s.selected_surface != .Some(surface) { s.select_control(cid) }
+    match move file {
+        .Image { path } => s.edit_face(.SetImage { path: .Some(path) }),
+        .Application { path, name, bundle_id, icon } => {
+            s.edits_on_face = false
+            let .Some(action) = s.open_application_action(path, bundle_id) else { return }
+            let binding = s.active_binding_id(cid, main_gesture(cid))
+            let commands: Vec<oc.engine.Command> = [
+                .SetBinding { binding, action: .Some(action.clone()) },
+                .SetLabel { surface, label: .Some(name) },
+            ]
+            if icon is .Some(png) { commands.push(.SetImage { surface, path: .Some(png.clone()) }) }
+            queue_at_place(mut s, .Group { name: "Drop Application", commands: move commands })
+        },
+    }
+}
+
+/// The action that opens an application: the kind that has an application as its first field.
+priv fn ViewState.open_application_action(s: ViewState, path: str, bundle_id: str) -> Option<oc.engine.Action> {
+    for kd in s.kinds {
+        if kd.fields.is_empty() { continue }
+        let field = kd.fields[0u64]
+        if field.input is .Path { kind } {
+            if kind is .Application { bundle_id: id_key } {
+                let a = default_action(kd)
+                oc.engine.settings_set(mut a.settings, field.key.clone(), .Text(path.clone()))
+                if oc.engine.valid_bundle_id(bundle_id) { oc.engine.settings_set(mut a.settings, id_key.clone(), .Text(bundle_id.clone())) }
+                return .Some(move a)
+            }
+        }
+    }
+    .None
+}
+
+/// The key or panel at a point of the window.
+pub fn ViewState.surface_at(s: ViewState, width: f32, height: f32, x: f32, y: f32) -> Option<oc.core.SurfaceId> {
+    let .Some(layout) = s.layout else { return .None }
+    let rig = deck_rig(s.theme_mode)
+    let z = studio_of(s, width, height)
+    let deck_y = (y - z.deck_y) / z.f
+    for sl in layout.surfaces {
+        let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
+        if deck_y < slot.row.y || deck_y > slot.row.y + slot.row.h { continue }
+        let k = rig.scale_at(deck_y)
+        if std.f32.abs((x - z.mid_x) / z.f - slot.u * k) <= slot.row.w * 0.5 * k { return .Some(sl.id) }
+    }
+    .None
+}

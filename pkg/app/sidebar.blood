@@ -104,13 +104,15 @@ pub fn draw_sidebar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                                 v.text("n", pe.name, lbl_st)
                             }
                             v.row("r", ui.Box { w: .Hug, h: .Hug, gap: SPACE_4, align: .Center }) { mut v =>
-                                if pe.is_default { oc_badge(mut v, p, "def", "Default") }
+                                if pe.is_default { oc_badge(mut v, p, "def", "Default") } else if !pe.applied.is_empty() { oc_badge(mut v, p, "links", shortened(link_mark(pe), 14u64)) }
                                 oc_symbol_button(mut v, p, "cfg", "ellipsis", 2u8, .OpenProfileSheet { id: pe.id.clone() })
                             }
                         }
                     }
                 }
             }
+
+            oc_note(mut v, p, "cause", s.cause_text())
 
             oc_divider_h(mut v, p, "div_pages")
 

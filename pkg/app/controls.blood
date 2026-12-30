@@ -404,7 +404,8 @@ pub fn oc_field(
         hover_border: .Some(p.studio_panel_line.to_ui()),
         border_w: WIDTH_BORDER,
         radius: RADIUS_TRACK,
-        color: .Some(p.text_primary.to_ui()),
+        // An empty field shows its label. The label must not look like a value.
+        color: .Some(if value.is_empty() { p.text_tertiary.to_ui() } else { p.text_primary.to_ui() }),
         font: font_body(),
         pad: ui.Insets.xy(SPACE_10, SPACE_4),
     })

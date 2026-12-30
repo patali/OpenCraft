@@ -4,6 +4,12 @@
 /// to points, so the whole composition keeps its proportions in each window size.
 namespace oc.app
 
+/// Thickness of the track of a slider.
+const SLIDER_H: f32 = 5.0
+const SLIDER_W: f32 = 150.0
+/// Slider beside the four light colours of the knobs.
+pub const SLIDER_W_SHORT: f32 = 64.0
+
 pub const STUDIO_H: f32 = 688.0
 pub const STUDIO_MIN_W: f32 = 910.0
 pub const STUDIO_SCALE_MIN: f32 = 0.8
@@ -20,6 +26,7 @@ pub const CHIP_H: f32 = 21.0
 pub const CARD_W: f32 = 280.0
 pub const CARD_H: f32 = 104.0
 pub const CARD_GAP: f32 = 12.0
+pub const CARDS_W: f32 = 3.0 * CARD_W + 2.0 * CARD_GAP
 pub const CARD_BOTTOM: f32 = 26.0
 pub const CARD_PAD: f32 = 14.0
 pub const CARD_HEAD_H: f32 = 33.0
@@ -220,5 +227,30 @@ pub fn studio_card(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: Studio, 
             if more is .Some(m) { studio_glyph(mut v, p, z, "more", "ellipsis", GLYPH, m.clone()) }
         }
         v.col("body", ui.Box { w: .Fill, h: .Hug, gap: z.pt(CELL_GAP) }, body)
+    }
+}
+
+/// Slider with its name and its value. A click or a drag on the track sets the value.
+pub fn studio_slider(mut v: ui.View<Msg>, p: Palette, z: Studio, width: f32, key: str, label: str, min: u8, max: u8, value: u8, on_set: |u8| -> Msg) {
+    let quiet = text_style(mut v, p.studio_quiet.to_ui(), z.font(TYPE_SMALL, ui.FACE_REGULAR))
+    let ink = text_style(mut v, p.text_primary.to_ui(), z.font(TYPE_SMALL, ui.FACE_REGULAR))
+    let hit = v.style(ui.Style { bg: .Some(p.transparent.to_ui()) })
+    let track = v.style(ui.Style { bg: .Some(p.studio_track.to_ui()), corners: .Capsule })
+    let fill = v.style(ui.Style { bg: .Some(p.accent.to_ui()), corners: .Capsule })
+    let range = (max - min).to_f32()
+    let part = std.f32.clamp((value.to_f32() - min.to_f32()) / range, 0.0, 1.0)
+    v.row(key, ui.Box { w: .Fill, h: z.fixed(CELL_H), gap: z.pt(8.0), align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fill, h: .Hug }) { mut v => v.text("l", label, quiet) }
+        v.row("hit", ui.Box { w: z.fixed(width), h: z.fixed(CELL_H), align: .Center, style: hit }) { mut v =>
+            v.on_drag(|ev| {
+                let k = std.f32.clamp(ev.ratio_x(), 0.0, 1.0)
+                let next = (min.to_f32() + std.f32.round(k * range)).to_u8()
+                if (ev.kind is .Start | .Move) && next != value { .Some(on_set(next)) } else { .None }
+            })
+            v.stack("track", ui.Box { w: z.fixed(width), h: z.fixed(SLIDER_H), style: track }) { mut v =>
+                v.rect("fill", ui.Box { w: z.fixed(width * part), h: z.fixed(SLIDER_H), style: fill })
+            }
+        }
+        v.text("v", "${value}%", ink)
     }
 }

@@ -1,6 +1,9 @@
 /// Spotlight-style Liquid Glass command palette (`⌘K`).
 namespace oc.app
 
+/// The palette shows this many rows. More letters find the others.
+pub const PALETTE_ROWS_MAX: u64 = 60u64
+
 pub struct PaletteItem {
     group: str,
     title: str,
@@ -16,29 +19,54 @@ priv fn palette_symbol(group: str) -> str {
     else { "sparkles" }
 }
 
+priv fn command_row(title: str, move msg: Msg) -> PaletteItem {
+    PaletteItem { group: "Commands", title: title.clone(), msg: move msg }
+}
+
+/// Commands that can do something now.
+priv fn palette_commands(s: ViewState) -> Vec<PaletteItem> {
+    let out: Vec<PaletteItem> = [
+        command_row("Open Settings…", .OpenSettings { pane: s.shell.settings_pane }),
+        command_row("Show or hide the sidebar", .ToggleSidebar),
+        command_row("Show or hide the cards", .ToggleInspector),
+        command_row("Add page…", .OpenAddPage),
+        command_row("Add folder…", .OpenAddFolder),
+        command_row("Add profile…", .OpenAddProfile),
+        command_row("Add a ready profile…", .OpenSheet { sheet: .ReadyProfiles }),
+        command_row("Import profile…", .PickImportProfile),
+        command_row("Page settings", .SelectPage),
+        command_row("Device settings", .SelectDevice),
+        command_row("Use the dark appearance", .SetShellAppearance { appearance: .Dark }),
+        command_row("Use the light appearance", .SetShellAppearance { appearance: .Light }),
+    ]
+    if s.active_profile is .Some(id) { out.push(command_row("Profile settings…", .OpenProfileSheet { id: id.clone() })) }
+    if s.undo_label is .Some(name) { out.push(command_row("Undo ${name}", .Undo)) }
+    if s.redo_label is .Some(name) { out.push(command_row("Redo ${name}", .Redo)) }
+    if !s.location.open.is_empty() { out.push(command_row("Close the folder", .CloseFolder)) }
+    if s.scope != .Control { return out }
+    let .Some(cid) = s.selected_control else { return out }
+    out.push(command_row("Choose an action…", .OpenSheet { sheet: .ActionLibrary }))
+    if s.selected_surface is .Some(_) { out.push(command_row("Appearance…", .OpenSheet { sheet: .KeyDesign })) }
+    out.push(command_row("Copy the control", .CopyControl))
+    out.push(command_row("Paste on the control", .PasteControl))
+    out.push(command_row("Clear the control", .ClearControl))
+    if s.location.open.is_empty() { out.push(command_row("Copy the control to all pages", .CopyToAllPages)) }
+    let moves: [(str, i64, i64); 4] = [("left", 0, -1), ("right", 0, 1), ("up", -1, 0), ("down", 1, 0)]
+    for m in moves {
+        if s.key_beside(m.1, m.2) is .Some(_) { out.push(command_row("Move the key ${m.0}", .MoveSelectedKey { drow: m.1, dcol: m.2 })) }
+    }
+    if s.root_action(cid, s.edited_gesture(cid)) is .Some(_) {
+        out.push(command_row("Test the action", .TestAction { control: cid, gesture: s.edited_gesture(cid) }))
+    }
+    out
+}
+
 /// Build the filtered command palette item list from current `ViewState`.
 pub fn build_palette_items(s: ViewState) -> Vec<PaletteItem> {
     let out: Vec<PaletteItem> = []
     let q = s.palette_query
 
-    let cmds: Vec<PaletteItem> = [
-        PaletteItem { group: "Commands", title: "Open Settings…", msg: .OpenSettings { pane: s.shell.settings_pane } },
-        PaletteItem { group: "Commands", title: "Toggle sidebar", msg: .ToggleSidebar },
-        PaletteItem { group: "Commands", title: "Toggle inspector", msg: .ToggleInspector },
-        PaletteItem { group: "Commands", title: "Show action library", msg: .OpenSheet { sheet: .ActionLibrary } },
-        PaletteItem { group: "Commands", title: "Add page…", msg: .OpenAddPage },
-        PaletteItem { group: "Commands", title: "Add profile…", msg: .OpenAddProfile },
-        PaletteItem { group: "Commands", title: "Add folder…", msg: .OpenAddFolder },
-        PaletteItem { group: "Commands", title: "Edit page", msg: .SelectPage },
-        PaletteItem { group: "Commands", title: "Edit device settings", msg: .SelectDevice },
-        PaletteItem { group: "Commands", title: "Undo", msg: .Undo },
-        PaletteItem { group: "Commands", title: "Redo", msg: .Redo },
-        PaletteItem { group: "Commands", title: "Copy control", msg: .CopyControl },
-        PaletteItem { group: "Commands", title: "Paste control", msg: .PasteControl },
-        PaletteItem { group: "Commands", title: "Clear control", msg: .ClearControl },
-        PaletteItem { group: "Commands", title: "Use the dark appearance", msg: .SetShellAppearance { appearance: .Dark } },
-        PaletteItem { group: "Commands", title: "Use the light appearance", msg: .SetShellAppearance { appearance: .Light } },
-    ]
+    let cmds = palette_commands(s)
     for item in cmds {
         if fuzzy_matches(q, item.title) || fuzzy_matches(q, item.group) {
             out.push(item.clone())
@@ -68,7 +96,7 @@ pub fn build_palette_items(s: ViewState) -> Vec<PaletteItem> {
 
     if s.layout is .Some(l) {
         for c in l.controls {
-            let title = c.id.label()
+            let title = display_control_label(c.id)
             if fuzzy_matches(q, title) {
                 out.push(PaletteItem { group: "Controls", title, msg: .SelectControl { id: c.id } })
             }
@@ -76,11 +104,9 @@ pub fn build_palette_items(s: ViewState) -> Vec<PaletteItem> {
     }
 
     if s.selected_control is .Some(cid) {
-        let g: oc.engine.GestureKind = match s.selected_gesture {
-            .Some(gv) => gv,
-            .None => oc.engine.GestureKind.Press,
-        }
+        let g = s.edited_gesture(cid)
         for kd in s.kinds {
+            if kd.knob_group && cid.kind != .Knob { continue }
             let title = "Assign ${kd.name}"
             if fuzzy_matches(q, title) || fuzzy_matches(q, kd.group) {
                 out.push(PaletteItem { group: "Actions", title, msg: .AssignAction { control: cid, gesture: g, kind: kd.kind.clone() } })
@@ -127,7 +153,7 @@ pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                 if items.is_empty() {
                     oc_empty_state(mut v, p, "empty", "No matching commands.")
                 } else {
-                    let max_show = std.num.min(items.len(), 60u64)
+                    let max_show = std.num.min(items.len(), PALETTE_ROWS_MAX)
                     for i in 0u64..max_show {
                         let it = items[i]
                         let is_sel = i == s.palette_cursor
@@ -143,7 +169,7 @@ pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                         let t_st = text_style(mut v, ink, font_body())
                         let g_st = text_style(mut v, sub_ink, font_caption())
                         v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PALETTE_ROW }, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
-                            v.on_click(it.msg.clone())
+                            v.on_click(.PaletteRun { index: i })
                             v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
                                 oc_symbol(mut v, "ic", palette_symbol(it.group), SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, sub_ink)
                                 v.text("t", it.title, t_st)

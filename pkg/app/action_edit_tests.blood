@@ -1,0 +1,450 @@
+/// Tests of the changes that the sheets and the cards make to a profile. They use the kinds of the
+/// real actions, so a form that no longer agrees with its action fails here.
+namespace oc.app
+
+const TEST_KEY: oc.core.ControlId = oc.core.ControlId { kind: .Key, number: 2u8 }
+const TEST_KNOB: oc.core.ControlId = oc.core.ControlId { kind: .Knob, number: 1u8 }
+
+priv fn state_with_real_kinds() -> ViewState {
+    let s = make_sample_state()
+    s.kinds = oc.actions.ActionDispatcher.kinds()
+    s
+}
+
+priv fn bind(mut s: ViewState, control: oc.core.ControlId, gesture: oc.engine.GestureKind, move action: oc.engine.Action) {
+    s.show_binding(oc.engine.BindingState {
+        binding: s.active_binding_id(control, gesture),
+        action: .Some(move action),
+        available: true,
+        inert_by: .None,
+    })
+}
+
+priv fn send(mut s: ViewState, move msg: Msg) { let _ = update(mut s, move msg, ui.Cmds.new<Msg>()) }
+
+/// Commands that `update` queued last, without the place around them.
+priv fn last_commands(s: ViewState) -> Vec<oc.engine.Command> {
+    if s.pending_commands.is_empty() { return [] }
+    match s.pending_commands[s.pending_commands.len() - 1u64] {
+        .AtPlace { place: _, commands } => {
+            if commands.len() == 1u64 {
+                if commands[0u64] is .Group { name: _, commands: inner } { return inner.clone() }
+            }
+            commands.clone()
+        },
+        .Group { name: _, commands } => commands.clone(),
+        other => [other.clone()],
+    }
+}
+
+priv fn text_of(a: oc.engine.Action, key: str) -> str {
+    match oc.engine.settings_get(a.settings, key) { .Some(.Text(t)) => t.clone(), _ => "" }
+}
+
+priv fn integer_of(a: oc.engine.Action, key: str) -> Option<i64> {
+    match oc.engine.settings_get(a.settings, key) { .Some(.Integer(n)) => .Some(n), _ => .None }
+}
+
+test "a change goes to the action at its depth and leaves the others" {
+    let kinds = oc.actions.ActionDispatcher.kinds()
+    let inner = oc.engine.Action.with_settings(oc.actions.KIND_SEQUENCE.clone(), [
+        ("actions", oc.engine.action_list_to_value([oc.engine.Action.new("a"), oc.engine.Action.new("b")])),
+    ])
+    let root = oc.engine.Action.with_settings(oc.actions.KIND_TOGGLE.clone(), [("on", inner.to_value())])
+    let deep = [PathStep.field("on"), PathStep.at("actions", 1u64)]
+    assert action_at(root, deep) == .Some(oc.engine.Action.new("b"))
+
+    let changed = with_action_at(root, deep, .Some(oc.engine.Action.new("c")), kinds)
+    assert action_at(changed, deep) == .Some(oc.engine.Action.new("c"))
+    assert action_at(changed, [PathStep.field("on"), PathStep.at("actions", 0u64)]) == .Some(oc.engine.Action.new("a"))
+
+    let shorter = with_action_at(changed, [PathStep.field("on"), PathStep.at("actions", 0u64)], .None, kinds)
+    let .Some(list) = action_at(shorter, [PathStep.field("on")]) else { assert false; return }
+    assert contained_actions(list, "actions") == [oc.engine.Action.new("c")]
+    assert action_at(shorter, deep) is .None
+    assert action_at(with_action_at(root, [PathStep.field("on")], .None, kinds), [PathStep.field("on")]) is .None
+}
+
+priv fn step_order(a: oc.engine.Action) -> str {
+    let out = ""
+    for step in contained_actions(a, "steps") { out = "${out}${step.kind}" }
+    out
+}
+
+test "a moved step keeps every other step in order" {
+    let names = ["a", "b", "c", "d"]
+    let list: Vec<oc.engine.Action> = []
+    for n in names { list.push(oc.engine.Action.new(n.clone())) }
+    let root = oc.engine.Action.with_settings("list", [("steps", oc.engine.action_list_to_value(list))])
+    assert step_order(with_item_moved(root, "steps", 0u64, 2u64)) == "bcad"
+    assert step_order(with_item_moved(root, "steps", 3u64, 0u64)) == "dabc"
+    assert step_order(with_item_moved(root, "steps", 1u64, 9u64)) == "abcd"
+}
+
+test "a new action has the defaults of the fields that its form shows" {
+    let kd = oc.actions.desc_page()
+    let a = default_action(kd)
+    assert text_of(a, "target") == "next"
+    assert oc.engine.settings_get(a.settings, "page") is .None
+
+    oc.engine.settings_set(mut a.settings, "target", .Text("number"))
+    apply_shown(kd, mut a.settings)
+    assert integer_of(a, "page") == .Some(1)
+    oc.engine.settings_set(mut a.settings, "target", .Text("previous"))
+    apply_shown(kd, mut a.settings)
+    assert oc.engine.settings_get(a.settings, "page") is .None
+}
+
+test "the two turns of a knob show as one card and change together" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KNOB)
+    assert s.gesture_cards(TEST_KNOB).len() == 2u64
+    send(mut s, .AssignAction { control: TEST_KNOB, gesture: .TurnRight, kind: oc.actions.KIND_DEVICE_BRIGHTNESS })
+    let .Some(right) = s.root_action(TEST_KNOB, .TurnRight) else { assert false; return }
+    let .Some(left) = s.root_action(TEST_KNOB, .TurnLeft) else { assert false; return }
+    assert text_of(right, "operation") == "up" && text_of(left, "operation") == "down"
+    assert s.joined_turn(TEST_KNOB) == .Some(false)
+    assert last_commands(s).len() == 2u64
+
+    send(mut s, .SetDirection { at: ActionPath.root(TEST_KNOB, .TurnRight), reversed: true })
+    assert s.joined_turn(TEST_KNOB) == .Some(true)
+
+    // The cards are apart only until the user joins them again.
+    send(mut s, .SetTurnsApart { control: TEST_KNOB, apart: true })
+    assert s.gesture_cards(TEST_KNOB).len() == 3u64
+    send(mut s, .RemoveAction { at: ActionPath.root(TEST_KNOB, .TurnLeft) })
+    assert s.root_action(TEST_KNOB, .TurnRight) is .Some(_)
+    send(mut s, .SetTurnsApart { control: TEST_KNOB, apart: false })
+    assert s.joined_turn(TEST_KNOB) is .None
+}
+
+test "a multi-function knob uses the push and the two turns" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KNOB)
+    send(mut s, .AssignAction { control: TEST_KNOB, gesture: .Push, kind: oc.actions.KIND_KNOB_FUNCTIONS })
+    assert s.has_knob_group(TEST_KNOB)
+    assert s.gesture_cards(TEST_KNOB).len() == 1u64
+    assert last_commands(s).len() == 3u64
+
+    let at = ActionPath.root(TEST_KNOB, .Push).child(PathStep.turn("functions", 0u64, .Pair))
+    send(mut s, .ChooseActionFor { at: at.clone() })
+    send(mut s, .ChooseKind { kind: oc.actions.KIND_DEVICE_BRIGHTNESS })
+    let .Some(root) = s.root_action(TEST_KNOB, .TurnLeft) else { assert false; return }
+    let functions = contained_functions(root, "functions")
+    assert functions.len() == 1u64
+    assert text_of(functions[0u64].left, "operation") == "down"
+    assert text_of(functions[0u64].right, "operation") == "up"
+
+    send(mut s, .SetFunctionTitle { at: ActionPath.root(TEST_KNOB, .Push), key: "functions", index: 0u64, text: "Light" })
+    let .Some(named) = s.root_action(TEST_KNOB, .Push) else { assert false; return }
+    assert contained_functions(named, "functions")[0u64].label == .Some("Light")
+
+    // A normal action on the push removes the turns of the group too.
+    send(mut s, .AssignAction { control: TEST_KNOB, gesture: .Push, kind: oc.actions.KIND_SCREEN_OFF })
+    assert !s.has_knob_group(TEST_KNOB)
+    assert s.root_action(TEST_KNOB, .TurnLeft) is .None && s.root_action(TEST_KNOB, .Push) is .Some(_)
+}
+
+test "a step of a sequence keeps its wait when its kind changes" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    send(mut s, .AssignAction { control: TEST_KEY, gesture: .Press, kind: oc.actions.KIND_SEQUENCE })
+    let root = ActionPath.root(TEST_KEY, .Press)
+    for i in 0u64..2u64 {
+        send(mut s, .ChooseActionFor { at: root.child(PathStep.at("actions", i)) })
+        send(mut s, .ChooseKind { kind: oc.actions.KIND_SCREEN_OFF })
+    }
+    let second = root.child(PathStep.at("actions", 1u64))
+    let .Some(delay) = s.step_delay_field(second) else { assert false; return }
+    send(mut s, .TypeNumber { at: second.clone(), key: delay.key.clone(), text: "250" })
+    send(mut s, .ChooseActionFor { at: second.clone() })
+    send(mut s, .ChooseKind { kind: oc.actions.KIND_PAGE })
+    let .Some(step) = s.action_of(second) else { assert false; return }
+    assert step.kind == oc.actions.KIND_PAGE
+    assert integer_of(step, delay.key) == .Some(250)
+}
+
+test "a typed number stays in its range, and the field keeps the typed text" {
+    assert number_in_range("250", 0, 100) == .Some(100)
+    assert number_in_range(" -4 ", -10, 10) == .Some(-4)
+    assert number_in_range("", 0, 9) is .None
+    assert number_in_range("-", 0, 9) is .None
+    assert number_in_range("1x", 0, 9) is .None
+    assert number_in_range("99999999999999999999", 0, 9) is .None
+
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    let a = default_action(oc.actions.desc_page())
+    oc.engine.settings_set(mut a.settings, "target", .Text("number"))
+    oc.engine.settings_set(mut a.settings, "page", .Integer(7))
+    bind(mut s, TEST_KEY, .Press, move a)
+    let at = ActionPath.root(TEST_KEY, .Press)
+    let msg: Msg = .TypeNumber { at: at.clone(), key: "page", text: "" }
+    let .Some(field) = msg.typed_field() else { assert false; return }
+    send(mut s, move msg)
+    // An empty field is not a number, so the action does not change yet.
+    assert s.typed(field, "7") == ""
+    let .Some(now) = s.action_of(at) else { assert false; return }
+    assert integer_of(now, "page") == .Some(7)
+    // The next command ends the typed text.
+    send(mut s, .SelectPage)
+    assert s.typed(field, "7") == "7"
+}
+
+test "the letters of one text are one step of the history" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    s.pending_commands.clear()
+    send(mut s, .SetFaceTitle { text: "H" })
+    send(mut s, .SetFaceTitle { text: "Hi" })
+    send(mut s, .Undo)
+    assert s.pending_commands.len() == 5u64
+    assert s.pending_commands[0u64] is .StartTextEdit
+    assert s.pending_commands[3u64] is .EndTextEdit
+    assert s.pending_commands[4u64] is .Undo
+}
+
+test "a control with two states has two pictures" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    send(mut s, .SetFaceState { on: true })
+    assert !s.is_on_face()
+    send(mut s, .AssignAction { control: TEST_KEY, gesture: .Press, kind: oc.actions.KIND_TOGGLE })
+    send(mut s, .SetFaceState { on: true })
+    assert s.is_on_face()
+    send(mut s, .ClearFaceIcon)
+    assert last_commands(s)[0u64] is .OnFace { .. }
+    send(mut s, .SetFaceState { on: false })
+    send(mut s, .ClearFaceIcon)
+    assert last_commands(s)[0u64] is .SetIcon { .. }
+}
+
+test "an application from the Finder gives the action, the title and the image" {
+    let s = state_with_real_kinds()
+    let .Some(cl) = s.control_layout(TEST_KEY) else { assert false; return }
+    let .Some(surface) = cl.surface else { assert false; return }
+    s.pending_commands.clear()
+    s.use_dropped_file(surface, .Application { path: "/Applications/Safari.app", name: "Safari", bundle_id: "com.apple.Safari", icon: .Some("/tmp/i.png") })
+    assert s.pending_commands.len() == 1u64
+    let commands = last_commands(s)
+    assert commands.len() == 3u64
+    match commands[0u64] {
+        .SetBinding { binding, action: .Some(a) } => {
+            assert binding.control == TEST_KEY
+            assert a.kind == oc.actions.KIND_OPEN_APPLICATION
+            assert text_of(a, "application") == "/Applications/Safari.app"
+        },
+        _ => assert false,
+    }
+    assert commands[1u64] is .SetLabel { .. }
+    assert commands[2u64] is .SetImage { .. }
+}
+
+test "the point of a drop gives the key that is drawn there" {
+    let s = make_sample_state()
+    let .Some(layout) = s.layout.clone() else { assert false; return }
+    let rig = deck_rig(s.theme_mode)
+    let z = studio_of(s, WINDOW_WIDTH, WINDOW_HEIGHT)
+    for sl in layout.surfaces {
+        let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
+        let y = slot.row.y + slot.row.h * 0.5
+        assert s.surface_at(WINDOW_WIDTH, WINDOW_HEIGHT, z.mid_x + slot.u * rig.scale_at(y) * z.f, z.deck_y + y * z.f) == .Some(sl.id)
+    }
+    assert s.surface_at(WINDOW_WIDTH, WINDOW_HEIGHT, 2.0, 2.0) is .None
+}
+
+test "a removed page is the page that the question named" {
+    let s = make_sample_state()
+    s.pending_commands.clear()
+    send(mut s, .AskRemoval { removal: .Page { id: 2u64 } })
+    assert s.modal == .Confirm && s.pending_commands.is_empty()
+    // The pages change their order while the question shows.
+    s.page_ids = [2u64, 1u64]
+    send(mut s, .ConfirmRemoval)
+    assert s.pending_commands.len() == 1u64
+    assert s.pending_commands[0u64] is .RemovePage { page: 0 }
+    assert s.modal == .None
+
+    send(mut s, .AskRemoval { removal: .Folder { id: 10u64 } })
+    send(mut s, .CloseModal)
+    assert s.pending_commands.len() == 1u64
+}
+
+test "a new folder has a free number, a Back key, and opens from the action that asked for it" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    send(mut s, .AssignAction { control: TEST_KEY, gesture: .Press, kind: oc.actions.KIND_OPEN_FOLDER })
+    assert s.modal == .ActionDetails
+    let at = ActionPath.root(TEST_KEY, .Press)
+    s.pending_commands.clear()
+    send(mut s, .AddFolderFor { at: at.clone(), key: "folder" })
+    send(mut s, .SetModalInput { text: "Lights" })
+    send(mut s, .ConfirmModal)
+    assert s.modal == .None
+    let .Some(a) = s.action_of(at) else { assert false; return }
+    let .Some(id) = oc.engine.parse_hex_id(text_of(a, "folder")) else { assert false; return }
+    let commands = last_commands(s)
+    assert commands.len() >= 3u64
+    assert commands[0u64] == .AddFolder { id, name: .Some("Lights"), copy_of: .None }
+    match commands[1u64] {
+        .SetBinding { binding, action: .Some(back) } => assert binding.folder == .Some(id) && back.kind == oc.actions.KIND_CLOSE_FOLDER,
+        _ => assert false,
+    }
+
+    s.folders.push(oc.engine.FolderEntry { id: oc.engine.next_id_from_seed(5u64), name: "Taken" })
+    s.folder_seed = 5u64
+    assert s.new_folder_id() != oc.engine.next_id_from_seed(5u64)
+}
+
+test "a copy gets a name that nothing else has" {
+    assert free_name("Home copy", ["Home"]) == "Home copy"
+    assert free_name("Home copy", ["Home copy", "Home copy 2"]) == "Home copy 3"
+}
+
+test "a command of the palette runs and closes the palette" {
+    let s = state_with_real_kinds()
+    send(mut s, .OpenPalette)
+    send(mut s, .SetPaletteQuery { text: "Page 2" })
+    let rows = build_palette_items(s)
+    assert rows.len() > 0u64
+    assert rows[0u64].msg is .SelectPageIndex { index: 1 }
+    send(mut s, .PaletteAccept)
+    assert s.modal == .None
+
+    // The palette offers only commands that can do something.
+    s.palette_query = ""
+    for row in build_palette_items(s) { assert !row.title.starts_with("Redo") && row.title != "Close the folder" }
+    s.redo_label = .Some("Set Title")
+    assert (for row in build_palette_items(s) { if row.title == "Redo Set Title" { break true } } else { false })
+}
+
+test "a sheet goes back to the sheet that opened it" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    send(mut s, .OpenSheet { sheet: .KeyDesign })
+    send(mut s, .OpenColourPicker { target: .Fill })
+    assert s.modal == .ColourPicker
+    send(mut s, .PickColour { target: .Fill, hex: .Some(0x112233u32) })
+    assert s.modal == .KeyDesign
+    assert last_commands(s)[0u64] is .SetColor { .. }
+    send(mut s, .CloseModal)
+    assert s.modal == .None
+}
+
+test "the diagnostics have no free text of the log" {
+    // All identities here are test data.
+    let log = "2026-03-09 07:05:30 The device connected.\n2026-03-09 07:05:31 The device connected. FAKE-SERIAL-1\nserial=FAKE-SERIAL-2\n2026-03-09 07:05:32 Cannot read /Users/sample-user/a\nThe device connected.\n"
+    let clean = private_log(log)
+    assert !clean.contains("FAKE-SERIAL") && !clean.contains("/Users/") && !clean.contains("sample-user")
+    assert clean.starts_with("2026-03-09 07:05:30 The device connected.")
+    assert clean.split("\n").len() == 5u64
+
+    let long: Vec<str> = []
+    for i in 0u64..300u64 { long.push("line ${i}") }
+    assert private_log(std.text.join(long, "\n")).split("\n").len() == 100u64
+
+    let text = diagnostics_text(make_sample_state(), ("15.0", "arm64"), .None)
+    for part in ["OpenCraft ${APP_VERSION}", "1.2.3", "macOS: 15.0", "Architecture: arm64", "Log not available"] { assert text.contains(part) }
+}
+
+/// Give the queued commands to the engine and its answers to the window, as the loop does.
+priv fn settle(mut s: ViewState, mut eng: oc.engine.Engine) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, oc.engine.TextRenderer } {
+    let queued = std.mem.replace(mut s.pending_commands, [])
+    for cmd in move queued { let _ = eng.command(move cmd) }
+    for ev in move eng.drain_events() { s.apply_event(move ev, 1u64) }
+}
+
+priv fn release_hid(move m: std.sync.Mutex<oc.core.FakeHidState>) { let _ = std.sync.Mutex.into_inner(move m) }
+priv fn release_clock(move m: std.sync.Mutex<oc.core.FakeClockState>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+test "the engine stores what the window sends, and one undo removes each step" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-app-edit-")?
+        defer { let _ = try { td.close()? } }
+        let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer release_hid(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer release_clock(move clk_state)
+        let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(256u64)
+        defer std.sync.Channel.release(move req_ch)
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), oc.engine.TextRenderer.Bitmap } {
+            let port = oc.engine.HandlerPort.new(oc.actions.ActionDispatcher.kinds(), req_ch.sink())
+            let icons = oc.engine.IconSet.parse("category\tarrows\tArrows\nicon\tcorner-up-left\tarrows\tback\t<polyline points=\"9 14 4 9 9 4\"/>\n")
+            let eng = oc.engine.Engine.new(oc.core.Link.new(), oc.engine.ProfilesDir.new(td.path()), oc.core.descriptors()[0u64], move icons, [move port])
+            let s = ViewState.new()
+            s.folder_seed = 77u64
+            settle(mut s, mut eng)
+            assert s.problems.is_empty()
+
+            // A copy of the page gets its own name.
+            let pages = s.pages.len()
+            send(mut s, .DuplicatePage { index: 0u64 })
+            settle(mut s, mut eng)
+            assert s.pages.len() == pages + 1u64
+            assert s.pages[pages] == "${s.pages[0u64]} copy"
+            send(mut s, .Undo)
+            settle(mut s, mut eng)
+            assert s.pages.len() == pages
+
+            // The function of a knob goes to its three gestures as one step.
+            s.select_control(TEST_KNOB)
+            send(mut s, .AssignAction { control: TEST_KNOB, gesture: .Push, kind: oc.actions.KIND_KNOB_FUNCTIONS })
+            let at = ActionPath.root(TEST_KNOB, .Push).child(PathStep.turn("functions", 0u64, .Pair))
+            send(mut s, .ChooseActionFor { at })
+            send(mut s, .ChooseKind { kind: oc.actions.KIND_DEVICE_BRIGHTNESS })
+            settle(mut s, mut eng)
+            assert s.has_knob_group(TEST_KNOB)
+            assert s.problems.is_empty()
+            send(mut s, .Undo)
+            send(mut s, .Undo)
+            settle(mut s, mut eng)
+            assert s.root_action(TEST_KNOB, .Push) is .None && s.root_action(TEST_KNOB, .TurnLeft) is .None
+
+            // A folder for an action: the key gets its number, and the folder opens with a Back key.
+            s.close_all_modals()
+            s.select_control(TEST_KEY)
+            send(mut s, .AssignAction { control: TEST_KEY, gesture: .Press, kind: oc.actions.KIND_OPEN_FOLDER })
+            send(mut s, .AddFolderFor { at: ActionPath.root(TEST_KEY, .Press), key: "folder" })
+            send(mut s, .SetModalInput { text: "Lights" })
+            send(mut s, .ConfirmModal)
+            settle(mut s, mut eng)
+            assert s.problems.is_empty()
+            assert s.folders.len() == 1u64 && s.folders[0u64].name == "Lights"
+            let id = s.folders[0u64].id
+            assert s.location.last_folder() == .Some(id)
+            let .Some(back) = s.root_action(oc.core.ControlId.new(.Key, 1u8), .Press) else { assert false; return }
+            assert back.kind == oc.actions.KIND_CLOSE_FOLDER
+            send(mut s, .CloseFoldersTo { depth: 0u64 })
+            settle(mut s, mut eng)
+            assert s.location.open.is_empty()
+            let .Some(opens) = s.root_action(TEST_KEY, .Press) else { assert false; return }
+            assert oc.engine.parse_hex_id(text_of(opens, "folder")) == .Some(id)
+
+            // The title of a toggle has its own On text.
+            send(mut s, .AssignAction { control: TEST_KEY, gesture: .Press, kind: oc.actions.KIND_TOGGLE })
+            send(mut s, .SetFaceTitle { text: "Off" })
+            send(mut s, .SetFaceState { on: true })
+            send(mut s, .SetFaceTitle { text: "On" })
+            send(mut s, .Noop)
+            settle(mut s, mut eng)
+            assert s.is_on_face()
+            let .Some(on) = face_of(s) else { assert false; return }
+            assert on.label == .Some("On")
+            s.edits_on_face = false
+            let .Some(off) = face_of(s) else { assert false; return }
+            assert off.label == .Some("Off")
+
+            // The default title style comes back from the engine.
+            let profile = s.active_profile.clone() ?? ""
+            send(mut s, .TypeDefaultTitleSize { profile: profile.clone(), text: "22" })
+            settle(mut s, mut eng)
+            s.title_defaults.clear()
+            s.read_profile(profile)
+            settle(mut s, mut eng)
+            assert s.title_default(profile).size == .Some(22u8)
+            assert s.problems.is_empty()
+            eng.finish()
+        }
+    }
+}

@@ -53,6 +53,7 @@ pub extern service Native {
     fn hotkey_record(on: i32) -> () = "oc_sys_hotkey_record"
     fn open_panel(request: [u8], title: [u8], exts_csv: [u8]) -> () = "oc_sys_open_panel"
     fn save_panel(request: [u8], title: [u8], default_name: [u8]) -> () = "oc_sys_save_panel"
+    fn pasteboard_set_text(text: [u8]) -> () = "oc_sys_pasteboard_set_text"
     fn pasteboard_change() -> i64 = "oc_sys_pasteboard_change"
     fn pasteboard_file(temp: [u8], mut buf: [u8]) -> i64 = "oc_sys_pasteboard_file"
     fn application_info(path: [u8], mut buf: [u8]) -> i64 = "oc_sys_application_info"
@@ -584,6 +585,10 @@ pub fn open_panel(request: str, title: str, exts_csv: str) needs { Native } {
 /// Show a save panel. The answer is `ShellEvent.File` with `request`.
 pub fn save_panel(request: str, title: str, default_name: str) needs { Native } {
     Native.save_panel(std.bytes.of_str(request), std.bytes.of_str(title), std.bytes.of_str(default_name))
+}
+
+pub fn copy_text(text: str) needs { Native } {
+    Native.pasteboard_set_text(std.bytes.of_str(text))
 }
 
 /// A number that macOS increases at each change of the pasteboard.

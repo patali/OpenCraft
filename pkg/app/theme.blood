@@ -469,7 +469,7 @@ pub fn light_palette() -> Palette {
         studio_ghost: c(0xfbfaf8u32),
         studio_ghost_line: ca(0x3b352bu32, 0.16),
         studio_quiet: c(0x54544fu32),
-        studio_swatch_line: ca(0x1b1c1fu32, 0.16),
+        studio_swatch_line: ca(0x1b1c1fu32, 0.30),
         status_fill: c(0xfbfaf8u32),
         status_line: ca(0x3b352bu32, 0.14),
         status_text: c(0x54544fu32),
@@ -617,6 +617,9 @@ pub const PROFILE_COLOURS: [u32; 6] = [
 pub const ICON_COLOURS: [u32; 6] = [
     0xffffffu32, 0x111214u32, 0xf59e0bu32, 0x22c55eu32, 0xff6b6bu32, 0x60a5fau32,
 ]
+
+/// The first icon colour. It means that the renderer selects black or white.
+pub const ICON_COLOUR_AUTO: u32 = 0xffffffu32
 
 pub const RECENT_ICONS_MAX: u64 = 21u64
 

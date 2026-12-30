@@ -1,6 +1,25 @@
 /// Frosted Liquid Glass Settings modal (`General`, `Shortcuts`, `About`).
 namespace oc.app
 
+/// Names of the action kinds that wait for the Accessibility permission.
+pub fn ViewState.kinds_without_permission(s: ViewState) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.statuses {
+        if e.status is .NeedsUser { .. } {
+            if s.kind_description(e.kind) is .Some(kd) { out.push(kd.name.clone()) }
+        }
+    }
+    out
+}
+
+/// "A", "A and B", or "A, B and C".
+pub fn names_text(names: [str]) -> str {
+    if names.is_empty() { return "" }
+    let last = names.len() - 1u64
+    if last == 0u64 { return names[0u64].clone() }
+    "${std.text.join(names[0u64..last].to_vec(), ", ")} and ${names[last]}"
+}
+
 priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
     let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
     let help_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
@@ -39,6 +58,27 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
             } else {
                 v.text("note", "Off by default. Turn this on to use opencraft ctl or opencraft mcp.", help_st)
             }
+            oc_divider_h(mut v, p, "d1")
+            oc_switch_row(mut v, p, mode, "follow", "Change the profile with the front application", s.follow_front, .ToggleFollowFront)
+        }
+
+        v.col("grp_mac", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
+            let waiting = s.kinds_without_permission()
+            v.row("permission", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center }) { mut v =>
+                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                    v.text("l", "Accessibility permission: ${if waiting.is_empty() { "given" } else { "not given" }}", lbl_st)
+                    if !waiting.is_empty() { v.text_box("h", "Necessary for ${names_text(waiting)}", .Fill, .Hug, help_st) }
+                }
+                if !waiting.is_empty() { oc_button(mut v, p, "open", "Open System Settings", .Standard, true, .OpenLink { url: LINK_ACCESSIBILITY }) }
+            }
+            oc_divider_h(mut v, p, "d1")
+            let files: [(str, str); 2] = [("Profiles folder", s.profiles_dir.clone()), ("Log file", s.log_path.clone())]
+            for i in 0u64..2u64 {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("l", files[i].0, lbl_st)
+                    oc_button(mut v, p, "show", "Show in Finder", .Standard, !files[i].1.is_empty(), .ShowFile { path: files[i].1.clone() })
+                }
+            }
         }
     }
 }
@@ -47,28 +87,35 @@ priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, p: Palette) {
     let group_st = oc_card_style(mut v, p, false)
     let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
 
-    let rows: [(str, str); 7] = [
-        ("Command palette", "⌘K"),
+    let rows: [(str, str); 14] = [
+        ("Search and commands", "⌘K"),
         ("Settings", "⌘,"),
+        ("Profile settings", "⌃⌘P"),
+        ("Show or hide the sidebar", "⌃⌘S"),
+        ("Show or hide the cards", "⌘\\"),
         ("Undo", "⌘Z"),
         ("Redo", "⇧⌘Z"),
-        ("Copy selected key", "⌘C"),
-        ("Paste onto selected key", "⌘V"),
-        ("Move selected key", "⌥Arrow"),
+        ("Copy the control", "⌘C"),
+        ("Paste on the control", "⌘V"),
+        ("Clear the control", "⌫"),
+        ("Move the key", "⌥ and an arrow"),
+        ("Close the sheet", "⎋"),
+        ("Close the window", "⌘W"),
+        ("Quit OpenCraft", "⌘Q"),
     ]
-    v.col("shortcuts", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
-        for i in 0u64..7u64 {
+    v.col("shortcuts", ui.Box { w: .Fill, h: .Hug, gap: SPACE_3, style: group_st }) { mut v =>
+        for i in 0u64..rows.len() {
             let (desc, combo) = rows[i]
             v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.text("d", desc, lbl_st)
                 oc_badge(mut v, p, "k", combo)
             }
-            if i < 6u64 { oc_divider_h(mut v, p, "div_${i}") }
+            if i + 1u64 < rows.len() { oc_divider_h(mut v, p, "div_${i}") }
         }
     }
 }
 
-priv fn draw_settings_about(mut v: ui.View<Msg>, p: Palette) {
+priv fn draw_settings_about(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
     let title_st = text_style(mut v, p.text_primary.to_ui(), font_sheet_title())
     let sub_st = text_style(mut v, p.text_secondary.to_ui(), font_body())
     let cap_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
@@ -84,7 +131,18 @@ priv fn draw_settings_about(mut v: ui.View<Msg>, p: Palette) {
         }
         v.text("name", "OpenCraft", title_st)
         v.text("ver", "Version ${APP_VERSION}", sub_st)
-        v.text("desc", "Native StreamDock-class controller studio written in Blood.", cap_st)
+        v.text("desc", "Controls StreamDock-class devices without the vendor software.", cap_st)
+        v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8 }) { mut v =>
+            oc_button(mut v, p, "notices", "Licence notices", .Standard, s.notices_path is .Some(_), .ShowFile { path: s.notices_path.clone() ?? "" })
+            oc_button(mut v, p, "diagnostics", "Copy diagnostics", .Standard, true, .CopyDiagnostics)
+        }
+        v.row("links", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8 }) { mut v =>
+            oc_button(mut v, p, "guide", "User guide", .Ghost, true, .OpenLink { url: LINK_USER_GUIDE })
+            oc_button(mut v, p, "issues", "Report a fault", .Ghost, true, .OpenLink { url: LINK_ISSUES })
+        }
+        if s.notices_path is .None {
+            v.text("no_notices", "This copy of OpenCraft has no licence notices. The source code has them.", cap_st)
+        }
     }
 }
 
@@ -127,7 +185,7 @@ pub fn draw_settings(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeM
             match s.shell.settings_pane {
                 .General => draw_settings_general(mut v, s, p, mode),
                 .Shortcuts => draw_settings_shortcuts(mut v, p),
-                .About => draw_settings_about(mut v, p),
+                .About => draw_settings_about(mut v, s, p),
             }
         }
     }

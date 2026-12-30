@@ -7,6 +7,11 @@ pub const APP_VERSION: str = "0.8.0"
 priv const PROCESS_NAME: str = "opencraft"
 priv const PANEL_REQUEST: str = "panel"
 priv const IMAGE_TYPES: str = "png,jpg,jpeg,webp,gif,bmp"
+priv const APPLICATION_TYPE: str = "app"
+/// Side of the icon of an application that becomes the image of a key.
+priv const DROPPED_ICON_PX: u32 = 256u32
+/// Time in which a notice such as "The profile is in ..." shows.
+priv const NOTICE_TIME_NS: u64 = 6_000_000_000u64
 /// Time after an input in which the loop looks for a long press or a second press.
 priv const GESTURE_WATCH_NS: u64 = 700_000_000u64
 
@@ -217,6 +222,11 @@ priv fn release_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowH
         s.surfaces[i].texture = .None
         s.surfaces[i].dirty = true
     }
+    if s.state_textures is .Some(t) {
+        sh.release_image(ui.ImageId { raw: t.off })
+        sh.release_image(ui.ImageId { raw: t.on })
+    }
+    s.state_textures = .None
     if s.preview_icon is .Some(t) { sh.release_image(ui.ImageId { raw: t.id }) }
     s.preview_icon = .None
     s.preview_of = .None
@@ -310,6 +320,28 @@ priv fn upload_dirty_textures(
     changed
 }
 
+/// Upload the Off face and the On face while their sheet is open. True if they changed.
+priv fn upload_state_faces(mut s: ViewState, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let wanted: Option<oc.core.SurfaceId> = if s.modal == .KeyDesign && s.has_two_states() { s.selected_surface } else { .None }
+    if wanted is .None && s.state_textures is .None { return false }
+    if s.state_textures is .Some(old) {
+        if wanted == .Some(old.surface) && !s.state_faces_dirty { return false }
+        sh.release_image(ui.ImageId { raw: old.off })
+        sh.release_image(ui.ImageId { raw: old.on })
+        s.state_textures = .None
+    }
+    s.state_faces_dirty = false
+    for e in s.surfaces {
+        if wanted != .Some(e.id) { continue }
+        if e.state.states is .Some(st) {
+            let off = sh.upload_image(st.off.pixels.view_of(), st.off.w.to_u64(), st.off.h.to_u64())
+            let on = sh.upload_image(st.on.pixels.view_of(), st.on.w.to_u64(), st.on.h.to_u64())
+            s.state_textures = .Some(StateTextures { surface: e.id, off: off.raw, on: on.raw, w: st.off.w, h: st.off.h })
+        }
+    }
+    true
+}
+
 priv fn release_icon_thumbs(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
     if s.icon_thumbs.is_empty() { return }
     let slots = std.mem.replace(mut s.icon_thumbs, [])
@@ -357,25 +389,90 @@ priv fn open_pending_panel(mut s: ViewState) needs { oc.sys.Native } {
         .SurfaceImage { .. } => oc.sys.open_panel(PANEL_REQUEST, "Choose an image for the key.", IMAGE_TYPES),
         .BackgroundImage { .. } => oc.sys.open_panel(PANEL_REQUEST, "Choose a background image for the page.", IMAGE_TYPES),
         .ImportProfile => oc.sys.open_panel(PANEL_REQUEST, "Choose a profile to import.", "opencraft,toml"),
+        .SettingFile { is_application, .. } => if is_application {
+            oc.sys.open_panel(PANEL_REQUEST, "Choose an application.", APPLICATION_TYPE)
+        } else {
+            oc.sys.open_panel(PANEL_REQUEST, "Choose a file or a folder.", "")
+        },
+        .LinkApplication { .. } => oc.sys.open_panel(PANEL_REQUEST, "Choose an application for the profile.", APPLICATION_TYPE),
         .ExportProfile { profile: _, default_name } => oc.sys.save_panel(PANEL_REQUEST, "Export the profile.", default_name),
     }
     s.open_dialog = move dlg
 }
 
+/// The file as something that a key or a panel can use.
+priv fn dropped_file(path: str, icon_png: str) -> Option<DroppedFile> needs { oc.sys.Native } {
+    let lower = path.lower()
+    if lower.ends_with(".app") {
+        let .Some(info) = oc.sys.application_info(path) else { return .None }
+        let icon: Option<str> = if oc.sys.write_file_icon(path, icon_png, DROPPED_ICON_PX) { .Some(icon_png.clone()) } else { .None }
+        return .Some(.Application { path: path.clone(), name: info.0.clone(), bundle_id: info.1.clone(), icon })
+    }
+    for ext in IMAGE_TYPES.split(",") {
+        if lower.ends_with(".${ext}") { return .Some(.Image { path: path.clone() }) }
+    }
+    .None
+}
+
+/// Paste the newest copy: a file or an image of the pasteboard, or the control that the user copied.
+priv fn paste_on_control(mut s: ViewState, temp_png: str) needs { oc.sys.Native } {
+    let .Some(control) = s.selected_control else { return }
+    let is_control_newest = s.control_copy_change == .Some(oc.sys.pasteboard_change())
+    if !is_control_newest && s.scope == .Control {
+        let own: Option<oc.core.SurfaceId> = match s.control_layout(control) { .Some(cl) => cl.surface, .None => .None }
+        if own is .Some(surface) {
+            if oc.sys.pasteboard_file(temp_png) is .Some(path) {
+                if dropped_file(path, temp_png) is .Some(file) {
+                    s.use_dropped_file(surface, file.clone())
+                    return
+                }
+            }
+        }
+    }
+    queue_at_place(mut s, .PasteControl { control })
+}
+
+/// Do what `update` asked of macOS.
+priv fn do_host_requests(mut s: ViewState, temp_png: str) needs { std.sys.Fs, oc.sys.Native, oc.actions.SystemHost } {
+    let requests = std.mem.replace(mut s.host_requests, [])
+    for r in move requests {
+        match move r {
+            .ControlCopied => s.control_copy_change = .Some(oc.sys.pasteboard_change()),
+            .Paste => paste_on_control(mut s, temp_png),
+            .ShowFile { path } => {
+                if !oc.sys.show_in_finder(path) { s.push_problem("OpenCraft cannot find ${path}.") }
+            },
+            .OpenLink { url } => {
+                let opened = try { oc.actions.SystemHost.open_url(url, .None)? }
+                if opened is .Err(_) { s.push_problem("macOS cannot open ${url}.") }
+            },
+            .CopyDiagnostics => {
+                let raw: Option<Vec<u8>> = try { std.sys.Fs.read(s.log_path)? }
+                let log: Option<str> = match raw { .Some(b) => .Some(std.text.from_utf8_lossy(b.view_of())), .None => .None }
+                oc.sys.copy_text(diagnostics_text(s, oc.sys.system_version(), log))
+                s.status_notice = .Some("The diagnostics are on the clipboard.")
+            },
+        }
+    }
+}
+
 /// Do one thing that came from outside of the window. True if the window must open.
-priv fn handle_shell_event(mut s: ViewState, move ev: oc.sys.ShellEvent) -> bool {
+priv fn handle_shell_event(mut s: ViewState, move ev: oc.sys.ShellEvent, view: (f32, f32), temp_png: str) -> bool needs { oc.sys.Native } {
     match move ev {
         .Open => true,
         .Settings => {
+            s.close_all_modals()
             s.modal = .Settings
             true
         },
         .Permission => {
+            s.close_all_modals()
             s.modal = .Settings
             s.shell.settings_pane = .General
             true
         },
         .About => {
+            s.close_all_modals()
             s.modal = .Settings
             s.shell.settings_pane = .About
             true
@@ -415,10 +512,41 @@ priv fn handle_shell_event(mut s: ViewState, move ev: oc.sys.ShellEvent) -> bool
         },
         .File { request: _, path } => {
             let dlg = std.mem.replace(mut s.open_dialog, .None)
-            if path is .Some(file) { s.use_chosen_file(move dlg, file.clone()) }
+            if path is .Some(file) {
+                let is_app = dlg is .SettingFile { is_application: true, .. } | .LinkApplication { .. }
+                s.use_chosen_file(move dlg, file.clone(), if is_app { oc.sys.application_info(file) } else { .None })
+            }
             false
         },
-        .Hotkey(_) | .Drag { .. } | .DragLeft | .Drop { .. } | .Quit => false,
+        .Hotkey(pressed) => {
+            // The key of Escape stops the recording and gives no hotkey.
+            if std.mem.replace(mut s.recording, .None) is .Some(field) {
+                if pressed is .Some(hk) { s.set_setting(field.0, field.1, .Some(.Text(hk.format()))) }
+            }
+            false
+        },
+        .Drag { x, y } => {
+            let over = s.surface_at(view.0, view.1, x.to_f32(), y.to_f32())
+            s.drag_target_control = match over { .Some(sid) => s.control_of_surface(sid), .None => .None }
+            false
+        },
+        .DragLeft => {
+            s.drag_target_control = .None
+            false
+        },
+        .Drop { x, y, path } => {
+            s.drag_target_control = .None
+            if s.modal == .None {
+                if s.surface_at(view.0, view.1, x.to_f32(), y.to_f32()) is .Some(sid) {
+                    match dropped_file(path, temp_png) {
+                        .Some(file) => s.use_dropped_file(sid, file.clone()),
+                        .None => s.push_problem("OpenCraft can use only an image or an application here."),
+                    }
+                }
+            }
+            false
+        },
+        .Quit => false,
     }
 }
 
@@ -453,6 +581,7 @@ priv fn run_gui_app(
     login: bool,
     no_device: bool,
 ) -> u8 needs {
+    std.sys.Random,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Stdio,
@@ -506,7 +635,6 @@ priv fn run_gui_app(
     let icons = load_icon_set(assets_dir)
     let icon_names: Vec<str> = []
     for ic in icons.icons { icon_names.push(ic.name.clone()) }
-    let starters: Vec<StarterOption> = if is_first_start { load_starters(assets_dir) } else { [] }
 
     // Action handler channel connecting engine to in-process ActionDispatcher.
     let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
@@ -545,8 +673,16 @@ priv fn run_gui_app(
     state.no_device_mode = no_device
     state.control_socket_path = sock_path.clone()
     state.icon_names = move icon_names
-    state.starters = move starters
-    // Studio Patchbay replaces the legacy sidebar by default (still toggleable via Cmd+B).
+    state.profiles_dir = profiles_dir.clone()
+    state.log_path = "${config_dir}/${LOG_FILE_NAME}"
+    let notices = "${assets_dir}/../THIRD-PARTY-NOTICES.txt"
+    if oc.engine.fs_exists(notices) { state.notices_path = .Some(notices) }
+    state.folder_seed = oc.engine.random_hex_id()
+    let temp_png = "${config_dir}/pasted-image.png"
+    let is_recording = false
+    let notice_shown: Option<str> = .None
+    let notice_until_ns = 0u64
+    // The studio shows the full controller, so the window starts without the sidebar.
     state.shell.panes.sidebar_visible = false
     state.start_at_login = login_enabled
     state.login_read_only = login_ro
@@ -567,7 +703,10 @@ priv fn run_gui_app(
                 let _nb = try { std.sys.Net.set_nonblocking(fd, true)? }
                 .Some(move fd)
             },
-            .Err(_) => .None,
+            .Err(err) => {
+                state.push_problem("Other programs cannot control OpenCraft: ${err}.")
+                .None
+            },
         }
     } else {
         .None
@@ -642,6 +781,10 @@ priv fn run_gui_app(
             for cmd in move queued {
                 let _keep = eng.command(move cmd)
             }
+            // The engine has its own copy of the image now.
+            if oc.engine.fs_exists(temp_png) {
+                let _removed = try { std.sys.Fs.remove(temp_png)?; true } catch { std.sys.IoError { .. } => false }
+            }
             if drain_engine_events(mut eng, mut mirror, mut state, now_ns) {
                 dirty = true
             }
@@ -663,10 +806,16 @@ priv fn run_gui_app(
             state.control_toggle_dirty = false
             if state.shell.allow_control && listener is .None {
                 let lres = try { oc.control.listen_control_socket(sock_path)? }
-                if move lres is .Ok(fd) {
-                    let _nb = try { std.sys.Net.set_nonblocking(fd, true)? }
-                    let old_none = std.mem.replace(mut listener, .Some(move fd))
-                    close_listener(move old_none, sock_path)
+                match move lres {
+                    .Ok(fd) => {
+                        let _nb = try { std.sys.Net.set_nonblocking(fd, true)? }
+                        let old_none = std.mem.replace(mut listener, .Some(move fd))
+                        close_listener(move old_none, sock_path)
+                    },
+                    .Err(err) => {
+                        state.push_problem("Other programs cannot control OpenCraft: ${err}.")
+                        dirty = true
+                    },
                 }
             } else if !state.shell.allow_control {
                 let prev = std.mem.replace(mut listener, .None)
@@ -674,8 +823,16 @@ priv fn run_gui_app(
             }
         }
         // Lazy-load optional catalogs only while their modal/socket is active.
-        if state.modal != .FirstStart && !state.starters.is_empty() {
+        let needs_starters = state.modal == .FirstStart || state.modal == .ReadyProfiles
+        if needs_starters && state.starters.is_empty() {
+            state.starters = load_starters(assets_dir)
+            dirty = true
+        } else if !needs_starters && !state.starters.is_empty() {
             state.starters.clear()
+        }
+        if state.modal == .FontPicker && state.font_families.is_empty() {
+            state.font_families = oc.engine.TextRenderer.font_families()
+            dirty = true
         }
         if state.modal == .ApplicationPicker && !state.apps_loaded {
             state.installed_apps = scan_installed_apps(home)
@@ -734,12 +891,27 @@ priv fn run_gui_app(
                 }
             }
         }
+        if !state.host_requests.is_empty() {
+            do_host_requests(mut state, temp_png)
+            dirty = true
+        }
+        if state.recording.is_some() != is_recording {
+            is_recording = !is_recording
+            oc.sys.record_hotkey(is_recording)
+        }
+        if state.status_notice != notice_shown {
+            notice_shown = state.status_notice.clone()
+            notice_until_ns = now_ns + NOTICE_TIME_NS
+        } else if notice_shown is .Some(_) && now_ns >= notice_until_ns {
+            state.status_notice = .None
+            dirty = true
+        }
         open_pending_panel(mut state)
         let quits = false
         loop {
             let .Some(ev) = oc.sys.next_shell_event() else { break }
             if ev is .Quit { quits = true }
-            if handle_shell_event(mut state, move ev) { open_window = true }
+            if handle_shell_event(mut state, move ev, (scene.vp().w, scene.vp().h), temp_png) { open_window = true }
             dirty = true
         }
         if quits { break }
@@ -772,6 +944,7 @@ priv fn run_gui_app(
         if shown {
             upload_rig_textures(mut state, mut sh)
             if upload_dirty_textures(mut state, mut eng, mut sh) { dirty = true }
+            if upload_state_faces(mut state, mut sh) { dirty = true }
             if state.modal == .IconPicker {
                 if picker_icons is .Some(pic) {
                     if upload_visible_icon_thumbs(mut state, pic, mut sh) {
@@ -826,7 +999,7 @@ priv fn run_gui_app(
     }
     if move hid_wake is .Some(w) { w.close() }
 
-    log("OpenCraft quits.")
+    log(LOG_QUIT)
     eng.finish()
     0u8
 }
@@ -889,7 +1062,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let _mk: Option<()> = try { std.sys.Fs.make_dir_all(tmp_profiles)? }
     let pdir = oc.engine.ProfilesDir.new(tmp_profiles)
     let had_profiles = pdir.has_profiles()
-    let starters: Vec<StarterOption> = if !had_profiles || modal_arg == "first-start" { load_starters(assets_dir) } else { [] }
+    let starters: Vec<StarterOption> = if !had_profiles || modal_arg == "first-start" || modal_arg == "ready" { load_starters(assets_dir) } else { [] }
 
     let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
     defer std.sync.Channel.release(move req_ch)
@@ -974,40 +1147,12 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
         state.folders.push(oc.engine.FolderEntry { id: 2u64, name: "Audio" })
     }
 
-    if modal_arg == "palette" {
-        state.modal = .Palette
-    } else if modal_arg == "icons" {
-        state.modal = .IconPicker
-    } else if modal_arg == "settings" {
-        state.modal = .Settings
-    } else if modal_arg == "first-start" {
-        state.modal = .FirstStart
-    } else if modal_arg == "library" {
-        state.modal = .ActionLibrary
-    } else if modal_arg == "style" {
-        state.modal = .KeyDesign
-    } else if modal_arg == "details" {
-        state.modal = .ActionDetails
-    } else if modal_arg == "knob" {
-        state.select_control(oc.core.ControlId.new(.Knob, 2u8))
-    } else if modal_arg == "bar" {
-        state.select_control(oc.core.ControlId.new(.BarPanel, 2u8))
-    } else if modal_arg == "unassigned" {
-        if state.selected_control is .Some(cid) {
-            state.set_open_card(cid, .Some(.DoublePress))
-        }
-    } else if modal_arg == "profiles" {
-        state.modal = .ProfileSwitcher
-    } else if modal_arg == "sidebar" {
-        state.shell.panes.sidebar_visible = true
-    } else if modal_arg == "focus" {
-        state.shell.panes.sidebar_visible = false
-        state.shell.panes.inspector_visible = false
-    } else if modal_arg == "device" {
-        state.select_device()
-    } else if modal_arg == "page" {
-        state.select_page()
+    if !state.show_scene(modal_arg) {
+        err_line("OpenCraft has no scene “${modal_arg}” to render.")
+        eng.finish()
+        return 2u8
     }
+    if state.modal == .FontPicker { state.font_families = oc.engine.TextRenderer.font_families() }
 
     let sh = ui.Window.open(WINDOW_WIDTH, WINDOW_HEIGHT, "OpenCraft", ui_theme_of(mode), ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x, min_w_pt: 0.0, min_h_pt: 0.0 })
     if !sh.is_open() {
@@ -1043,6 +1188,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
 }
 
 priv fn run_cli_or_app() -> u8 needs {
+    std.sys.Random,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Stdio,

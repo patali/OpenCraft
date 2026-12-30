@@ -1,0 +1,466 @@
+/// The sheet with all settings of an action. It shows one level of an action that contains actions,
+/// and a row opens the next level. The form comes from the description of the kind (rule 8).
+namespace oc.app
+
+/// Choices in one row. More choices, or longer ones, go below each other in two columns.
+const SEGMENTS_MAX: u64 = 3u64
+const SEGMENT_TEXT_MAX: u64 = 14u64
+
+priv fn draw_label(mut v: ui.View<Msg>, p: Palette, key: str, text: str) {
+    let st = text_style(mut v, p.text_secondary.to_ui(), font_caption())
+    v.text(key, text, st)
+}
+
+/// Help or state below a field, in as many lines as it needs.
+pub fn oc_note(mut v: ui.View<Msg>, p: Palette, key: str, text: str) {
+    let st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// Choice of one value: a segmented control for a few short names, else a grid.
+pub fn oc_choice(mut v: ui.View<Msg>, p: Palette, key: str, names: [str], selected: Option<u64>, on_pick: |u64| -> Msg) {
+    let is_short = names.len() <= SEGMENTS_MAX && (for n in names { if n.len() > SEGMENT_TEXT_MAX { break false } } else { true })
+    let track = oc_track_style(mut v, p)
+    let columns = if is_short { std.num.max(names.len(), 1u64) } else { 2u64 }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track }) { mut v =>
+        let rows = (names.len() + columns - 1u64) / columns
+        for r in 0u64..rows {
+            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                for i in (r * columns)..((r + 1u64) * columns) {
+                    if i < names.len() {
+                        oc_segment_btn(mut v, p, "opt_${i}", names[i], selected == .Some(i), on_pick(i))
+                    } else {
+                        v.row("empty", ui.Box { w: .Fill, h: .Hug }) { _ => }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn row_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.studio_tile.to_ui()),
+        radius: RADIUS_CONTROL,
+        corners: .Squircle,
+        pad: ui.Insets.xy(SPACE_8, SPACE_4),
+    })
+}
+
+/// Name of the kind, and the value that tells the most about the action.
+pub fn action_name_and_value(s: ViewState, a: oc.engine.Action) -> (str, str) {
+    let .Some(kd) = s.kind_description(a.kind) else { return (a.kind.clone(), "Not available") }
+    for f in kd.fields {
+        if !field_is_shown(kd, f.key, a.settings) { continue }
+        let text = setting_text(s, a, f)
+        if !text.is_empty() { return (kd.name.clone(), text) }
+    }
+    (kd.name.clone(), "")
+}
+
+priv fn folder_name(s: ViewState, id_text: str) -> str {
+    if id_text.is_empty() { return "" }
+    if oc.engine.parse_hex_id(id_text) is .Some(id) {
+        for f in s.folders { if f.id == id { return f.name.clone() } }
+    }
+    "(not found)"
+}
+
+priv fn profile_name(s: ViewState, id: str) -> str {
+    if id.is_empty() { return "" }
+    for pe in s.profiles { if pe.id == id { return pe.name.clone() } }
+    "(not found)"
+}
+
+priv fn hotkey_text(text: str) -> str {
+    let parsed = try { oc.actions.parse_hotkey(text)? }
+    match move parsed { .Ok(hk) => hk.symbols(), .Err(_) => text.clone() }
+}
+
+/// Last part of a path, without the extension of an application.
+priv fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    let last = parts[parts.len() - 1u64].clone()
+    if last.ends_with(".app") { last[0u64..(last.len() - 4u64)].clone() } else { last }
+}
+
+/// Value of a field, in the words of the form. An empty text is no value.
+priv fn setting_text(s: ViewState, a: oc.engine.Action, f: oc.engine.Field) -> str {
+    let value: Option<oc.engine.Value> = match oc.engine.settings_get_cloned(a.settings, f.key) {
+        .Some(v) => .Some(v),
+        .None => f.default.clone(),
+    }
+    let .Some(v) = value else { return "" }
+    match v {
+        .Integer(n) => "${n}",
+        .Boolean(on) => if on { f.label.clone() } else { "" },
+        .Table(_) => if oc.engine.Action.from_value(v) is .Some(inner) { action_name_and_value(s, inner).0 } else { "" },
+        .List(items) => {
+            let n = items.len()
+            let unit = match f.input { .TurnList => "function", .RuntimeChoiceList => "item", _ => "step" }
+            if n == 0u64 { "" } else if n == 1u64 { "1 ${unit}" } else { "${n} ${unit}s" }
+        },
+        .Text(t) => match f.input {
+            .Choice { options } => for o in options { if o.value == t { break o.label.clone() } } else { t.clone() },
+            .Profile => profile_name(s, t),
+            .Folder => folder_name(s, t),
+            .Hotkey => hotkey_text(t),
+            .Path { .. } => file_name(t),
+            _ => t.clone(),
+        },
+    }
+}
+
+/// Text of a setting for a text field.
+priv fn raw_text(a: oc.engine.Action, f: oc.engine.Field) -> str {
+    let value: Option<oc.engine.Value> = match oc.engine.settings_get_cloned(a.settings, f.key) {
+        .Some(v) => .Some(v),
+        .None => f.default.clone(),
+    }
+    match value {
+        .Some(.Text(t)) => t.clone(),
+        .Some(.Integer(n)) => "${n}",
+        _ => "",
+    }
+}
+
+/// Field for a number. While the text is not the saved number, a note shows the saved one.
+pub fn oc_number(mut v: ui.View<Msg>, s: ViewState, p: Palette, key: str, field: str, label: str, saved: i64, send: |move str| -> Msg) {
+    let text = s.typed(field, "${saved}")
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+        oc_field(mut v, p, "n", label, text, send)
+        if text != "${saved}" {
+            let st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
+            v.text("saved", "Saved as ${saved}", st)
+        }
+    }
+}
+
+priv fn draw_picked(mut v: ui.View<Msg>, p: Palette, at: ActionPath, key: str, options: [(str, str)], current: str) {
+    let names: Vec<str> = []
+    let selected: Option<u64> = .None
+    for i in 0u64..options.len() {
+        names.push(options[i].1.clone())
+        if options[i].0 == current { selected = .Some(i) }
+    }
+    if selected is .None && !current.is_empty() { oc_note(mut v, p, "missing", "The saved value is not available now.") }
+    if names.is_empty() { return }
+    oc_choice(mut v, p, "options", names, selected, |i| Msg.SetSetting { at: at.clone(), key: key.clone(), value: .Some(.Text(options[i].0.clone())) })
+}
+
+/// Row of an action in a list. A click on the text opens its form.
+priv fn draw_action_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath, key: str, index: u64, count: u64, a: oc.engine.Action, mark: Option<str>) {
+    let (name, value) = action_name_and_value(s, a)
+    let row = row_style(mut v, p)
+    let main = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let quiet = text_style(mut v, p.text_secondary.to_ui(), font_caption())
+    v.row_ix(index, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, style: row }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
+            v.on_click(.EnterAction { step: PathStep.at(key, index) })
+            v.text("n", "${index + 1u64}. ${name}", main)
+            if !value.is_empty() { v.text("v", shortened(value, 44u64), quiet) }
+        }
+        if mark is .Some(m) { oc_badge(mut v, p, "mark", m) }
+        draw_item_buttons(mut v, p, at, key, index, count, PathStep.at(key, index))
+    }
+}
+
+priv fn draw_item_buttons(mut v: ui.View<Msg>, p: Palette, at: ActionPath, key: str, index: u64, count: u64, step: PathStep) {
+    v.row("tools", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        let before = if index > 0u64 { index - 1u64 } else { 0u64 }
+        oc_symbol_button(mut v, p, "up", "chevron.up", if index > 0u64 { 2u8 } else { 0u8 }, .MoveItem { at: at.clone(), key: key.clone(), from: index, to: before })
+        oc_symbol_button(mut v, p, "down", "chevron.down", if index + 1u64 < count { 2u8 } else { 0u8 }, .MoveItem { at: at.clone(), key: key.clone(), from: index, to: index + 1u64 })
+        oc_symbol_button(mut v, p, "remove", "xmark", 2u8, .RemoveAction { at: at.child(step.clone()) })
+    }
+}
+
+/// Mark of the step that a cycle starts next, or of the active function of a knob.
+priv fn marked_item(s: ViewState, at: ActionPath, kd: oc.engine.KindDescription, key: str) -> Option<u64> {
+    if !at.steps.is_empty() || kd.steps != .Some(key.clone()) { return .None }
+    for pair in s.next_steps {
+        if pair.0.control == at.control && (kd.knob_group || pair.0.gesture == at.gesture) && pair.0 == s.active_binding_id(at.control, pair.0.gesture) {
+            return .Some(pair.1)
+        }
+    }
+    .None
+}
+
+priv fn draw_function_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath, key: str, index: u64, count: u64, f: oc.engine.TurnFunction, is_active: bool) {
+    let row = row_style(mut v, p)
+    let quiet = text_style(mut v, p.text_secondary.to_ui(), font_caption())
+    let is_pair = turn_pair(.Some(f.left.clone()), .Some(f.right.clone()), s.kinds) is .Some(_)
+    v.col_ix(index, ui.Box { w: .Fill, h: .Hug, gap: SPACE_4, style: row }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            oc_field(mut v, p, "title", "Title of function ${index + 1u64}", f.label.clone() ?? "", |move t| Msg.SetFunctionTitle { at: at.clone(), key: key.clone(), index, text: move t })
+            if is_active { oc_badge(mut v, p, "mark", "Active") }
+            draw_item_buttons(mut v, p, at, key, index, count, PathStep.turn(key, index, .Pair))
+        }
+        v.row("turns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            if is_pair {
+                oc_button(mut v, p, "turn", "Turn: ${shortened(action_name_and_value(s, f.right).0, 30u64)}", .Standard, true, .EnterAction { step: PathStep.turn(key, index, .Pair) })
+            } else {
+                v.text("l", "Left and right are different", quiet)
+                oc_button(mut v, p, "left", "Left…", .Standard, true, .EnterAction { step: PathStep.turn(key, index, .Left) })
+                oc_button(mut v, p, "right", "Right…", .Standard, true, .EnterAction { step: PathStep.turn(key, index, .Right) })
+            }
+        }
+    }
+}
+
+/// Values that only the action knows, for example the sound devices.
+priv fn draw_runtime_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath, a: oc.engine.Action, f: oc.engine.Field) {
+    let known: Option<Vec<oc.engine.ChoiceOption>> = match s.runtime_choice(a.kind, f.key) { .Some(rc) => rc.options.clone(), .None => .None }
+    let .Some(options) = known else {
+        oc_note(mut v, p, "wait", "OpenCraft reads the possible values…")
+        return
+    }
+    if f.input is .RuntimeChoice {
+        let pairs: Vec<(str, str)> = []
+        for o in options { pairs.push((o.value.clone(), o.label.clone())) }
+        if pairs.is_empty() { oc_note(mut v, p, "none", "No value is available now.") }
+        draw_picked(mut v, p, at, f.key, pairs, raw_text(a, f))
+        return
+    }
+    let listed = listed_values(a, f.key)
+    // A listed value that is not available now stays in the list, so that the user can remove it.
+    let shown = options.clone()
+    for value in listed {
+        let known_value = for o in options { if o.value == value { break true } } else { false }
+        if !known_value { shown.push(oc.engine.ChoiceOption { value: value.clone(), label: "${value} (not available)" }) }
+    }
+    if shown.is_empty() { oc_note(mut v, p, "none", "No value is available now.") }
+    for i in 0u64..shown.len() {
+        let place: Option<u64> = for n in 0u64..listed.len() { if listed[n] == shown[i].value { break .Some(n) } } else { .None }
+        let label = match place { .Some(n) => "${n + 1u64}. ${shown[i].label}", .None => shown[i].label.clone() }
+        oc_switch_row(mut v, p, s.theme_mode, "v_${i}", label, place is .Some(_), .ToggleListed { at: at.clone(), key: f.key.clone(), value: shown[i].value.clone() })
+    }
+}
+
+priv fn draw_hotkey_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath, key: str, saved: str) {
+    let is_recording = match s.recording { .Some(r) => r.0 == at && r.1 == key, .None => false }
+    v.row("hotkey", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+        let label = if is_recording { "Push the keys now. Esc stops." } else if saved.is_empty() { "Record a hotkey…" } else { hotkey_text(saved) }
+        oc_symbol_label_button(mut v, p, "record", "keyboard", label, if is_recording { .Primary } else { .Standard }, true, .RecordHotkey { at: at.clone(), key: key.clone() })
+        if !saved.is_empty() && !is_recording {
+            oc_button(mut v, p, "clear", "Clear", .Ghost, true, .SetSetting { at: at.clone(), key: key.clone(), value: .None })
+        }
+    }
+}
+
+priv fn draw_form_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath, a: oc.engine.Action, kd: oc.engine.KindDescription, f: oc.engine.Field) {
+    let key = f.key.clone()
+    let saved = raw_text(a, f)
+    let field_id = "${at.id()}/${key}"
+    if !(f.input is .Toggle) { draw_label(mut v, p, "label", f.label) }
+    match f.input {
+        .Toggle => {
+            let on = match oc.engine.settings_get(a.settings, key) {
+                .Some(.Boolean(b)) => b,
+                _ => f.default == .Some(.Boolean(true)),
+            }
+            oc_switch_row(mut v, p, s.theme_mode, "toggle", f.label, on, .SetSetting { at: at.clone(), key: key.clone(), value: .Some(.Boolean(!on)) })
+        },
+        .Text => oc_field(mut v, p, "text", f.label, saved, |move t| Msg.TypeSetting { at: at.clone(), key: key.clone(), text: move t }),
+        .LongText => {
+            let lines = saved.split("\n")
+            // One more line than the text has, for the next line of the user.
+            let count = if saved.is_empty() { 1u64 } else { lines.len() + 1u64 }
+            for i in 0u64..count {
+                let line = if i < lines.len() { lines[i].clone() } else { "" }
+                oc_field(mut v, p, "line_${i}", "Line ${i + 1u64}", line, |move t| Msg.TypeLine { at: at.clone(), key: key.clone(), line: i, text: move t })
+            }
+        },
+        .Integer { min, max } => {
+            let now = match oc.engine.settings_get(a.settings, key) {
+                .Some(.Integer(n)) => n,
+                _ => match f.default { .Some(.Integer(n)) => n, _ => min },
+            }
+            oc_number(mut v, s, p, "number", field_id, "${min} to ${max}", now, |move t| Msg.TypeNumber { at: at.clone(), key: key.clone(), text: move t })
+        },
+        .Choice { options } => {
+            let pairs: Vec<(str, str)> = []
+            for o in options { pairs.push((o.value.clone(), o.label.clone())) }
+            draw_picked(mut v, p, at, key, pairs, saved)
+        },
+        .RuntimeChoice | .RuntimeChoiceList => draw_runtime_field(mut v, s, p, at, a, f),
+        .Profile => {
+            let pairs: Vec<(str, str)> = []
+            for pe in s.profiles { pairs.push((pe.id.clone(), pe.name.clone())) }
+            draw_picked(mut v, p, at, key, pairs, saved)
+        },
+        .Folder => {
+            let pairs: Vec<(str, str)> = []
+            for fe in s.folders { pairs.push((oc.engine.format_hex_id(fe.id), fe.name.clone())) }
+            draw_picked(mut v, p, at, key, pairs, saved)
+            oc_symbol_label_button(mut v, p, "new", "plus", "New folder…", .Standard, true, .AddFolderFor { at: at.clone(), key: key.clone() })
+        },
+        .Colour => draw_colour_row(mut v, s, p, "colour", .Setting { at: at.clone(), key: key.clone() }, "No colour"),
+        .Hotkey => draw_hotkey_field(mut v, s, p, at, key, saved),
+        .Path { kind } => {
+            v.row("path", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                oc_field(mut v, p, "text", f.label, saved, |move t| Msg.TypeSetting { at: at.clone(), key: key.clone(), text: move t })
+                if kind is .Application { .. } {
+                    oc_button(mut v, p, "app", "Application…", .Standard, true, .OpenAppPicker { target: .Setting { at: at.clone(), key: key.clone() } })
+                }
+                oc_button(mut v, p, "file", "Choose…", .Standard, true, .ChooseFile { at: at.clone(), key: key.clone() })
+            }
+        },
+        .Action => {
+            let step = PathStep.field(key)
+            v.row("inner", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                if action_at(a, [step.clone()]) is .Some(inner) {
+                    oc_button(mut v, p, "open", shortened(action_name_and_value(s, inner).0, 36u64), .Standard, true, .EnterAction { step: step.clone() })
+                    oc_button(mut v, p, "remove", "Remove", .Ghost, true, .RemoveAction { at: at.child(step.clone()) })
+                } else {
+                    oc_button(mut v, p, "choose", "Choose an action…", .Standard, true, .ChooseActionFor { at: at.child(step.clone()) })
+                }
+            }
+        },
+        .ActionList | .TimedActionList => {
+            let list = contained_actions(a, key)
+            let marked = marked_item(s, at, kd, key)
+            for i in 0u64..list.len() {
+                let mark: Option<str> = if marked == .Some(i) { .Some("Next") } else { .None }
+                draw_action_row(mut v, s, p, at, key, i, list.len(), list[i], mark)
+            }
+            oc_symbol_label_button(mut v, p, "add", "plus", "Add a step…", .Standard, true, .ChooseActionFor { at: at.child(PathStep.at(key, list.len())) })
+        },
+        .TurnList => {
+            let functions = contained_functions(a, key)
+            let marked = marked_item(s, at, kd, key)
+            for i in 0u64..functions.len() {
+                draw_function_row(mut v, s, p, at, key, i, functions.len(), functions[i], marked == .Some(i))
+            }
+            oc_symbol_label_button(mut v, p, "add", "plus", "Add a function…", .Standard, true, .ChooseActionFor { at: at.child(PathStep.turn(key, functions.len(), .Pair)) })
+        },
+    }
+}
+
+/// True when the sheet edits the two turns of a knob as one action.
+priv fn edits_pair(s: ViewState, at: ActionPath) -> bool {
+    if at.steps.is_empty() { return is_turn(at.gesture) && s.joined_turn(at.control) is .Some(_) }
+    at.steps[at.steps.len() - 1u64].side == .Some(.Pair)
+}
+
+priv fn draw_form(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath, a: oc.engine.Action) {
+    let .Some(kd) = s.kind_description(a.kind) else {
+        oc_note(mut v, p, "unknown", "This version of OpenCraft does not have this action. The binding stays in the profile.")
+        return
+    }
+    let is_pair = edits_pair(s, at)
+    let direction_key = match kd.direction { .Some(d) if is_pair => d.key.clone(), _ => "" }
+    for i in 0u64..kd.fields.len() {
+        let f = kd.fields[i]
+        // One action for the two turns shows its direction as normal or reversed.
+        if f.key == direction_key || !field_is_shown(kd, f.key, a.settings) { continue }
+        v.col("field_${f.key}", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v => draw_form_field(mut v, s, p, at, a, kd, f) }
+    }
+    if kd.direction is .Some(d) {
+        if is_pair {
+            let is_reversed = match oc.engine.settings_get(a.settings, d.key) { .Some(.Text(t)) => t == d.left, _ => false }
+            v.col("direction", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
+                draw_label(mut v, p, "label", "Direction")
+                oc_choice(mut v, p, "options", ["Normal", "Reversed"], .Some(if is_reversed { 1u64 } else { 0u64 }), |i| Msg.SetDirection { at: at.clone(), reversed: i == 1u64 })
+            }
+        }
+    }
+    if s.step_delay_field(at) is .Some(f) {
+        v.col("delay", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v => draw_form_field(mut v, s, p, at, a, kd, f) }
+    }
+    if kd.status_applies_to(a.settings) {
+        if s.status_for(a.kind) is .Some(.NeedsUser { text, button }) {
+            let st = oc_card_style(mut v, p, true)
+            v.col("status", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: st }) { mut v =>
+                let ink = text_style(mut v, p.text_primary.to_ui(), font_help())
+                v.text_box("t", text, .Fill, .Hug, ink)
+                oc_button(mut v, p, "resolve", button, .Primary, true, .Resolve { kind: a.kind.clone() })
+            }
+        }
+    }
+}
+
+/// Names of the open levels, for example "Key 3 · Press · Step 2".
+priv fn sheet_title(s: ViewState, at: ActionPath) -> str {
+    let card = for c in s.gesture_cards(at.control) { if c.0 == at.gesture { break if s.joined_turn(at.control) is .Some(_) || s.has_knob_group(at.control) { c.1.clone() } else { gesture_display_name(c.0) } } } else { "" }
+    let out = "${display_control_label(at.control)} · ${card}"
+    if at.steps.is_empty() { return out }
+    let last = at.steps[at.steps.len() - 1u64]
+    match (last.item, last.side) {
+        (.Some(i), .Some(_)) => "${out} · Function ${i + 1u64}",
+        (.Some(i), .None) => "${out} · Step ${i + 1u64}",
+        _ => "${out} · Action",
+    }
+}
+
+/// Buttons that join the two turns of a knob into one action, or set them apart.
+priv fn draw_turn_tools(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath) {
+    if at.steps.is_empty() {
+        if !is_turn(at.gesture) || s.has_knob_group(at.control) { return }
+        if s.joined_turn(at.control) is .Some(_) {
+            oc_button(mut v, p, "apart", "Use a different action for each direction", .Ghost, true, .SetTurnsApart { control: at.control, apart: true })
+        } else if s.turn_pair_of(at.control) is .Some(_) {
+            oc_button(mut v, p, "join", "Use one action for the two directions", .Ghost, true, .SetTurnsApart { control: at.control, apart: false })
+        }
+        return
+    }
+    let .Some(side) = at.steps[at.steps.len() - 1u64].side else { return }
+    if side == .Pair {
+        oc_button(mut v, p, "apart", "Use a different action for each direction", .Ghost, true, .SetFunctionSide { side: .Right })
+        return
+    }
+    oc_choice(mut v, p, "side", ["Left", "Right"], .Some(if side == .Left { 0u64 } else { 1u64 }), |i| Msg.SetFunctionSide { side: if i == 0u64 { .Left } else { .Right } })
+    oc_button(mut v, p, "join", "Use the right action for the two directions", .Ghost, true, .SetFunctionSide { side: .Pair })
+}
+
+/// Reason why an action does not start.
+priv fn inert_text(s: ViewState, at: ActionPath) -> Option<str> {
+    if !at.steps.is_empty() { return .None }
+    let .Some(bs) = s.binding_for(s.active_binding_id(at.control, at.gesture)) else { return .None }
+    let .Some(by) = bs.inert_by else { return .None }
+    .Some("Does not run: the action of “${gesture_display_name(by)}” holds the key.")
+}
+
+pub fn draw_action_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let .Some(at) = s.sheet_path() else { return }
+    let action = s.action_of(at)
+    let name = text_style(mut v, p.text_primary.to_ui(), font_label())
+    draw_sheet(mut v, p, mode, "action_sheet", WIDTH_SHEET, sheet_title(s, at)) { mut v =>
+        if at.steps.is_empty() {
+            let cards = s.gesture_cards(at.control)
+            if cards.len() > 1u64 {
+                let track = oc_track_style(mut v, p)
+                v.row("gestures", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track }) { mut v =>
+                    for c in cards { oc_segment_btn(mut v, p, "g_${c.0.key()}", c.1, c.0 == at.gesture, .SelectGesture { gesture: c.0 }) }
+                }
+            }
+        } else {
+            oc_symbol_label_button(mut v, p, "back", "chevron.left", "Back", .Ghost, true, .LeaveAction)
+        }
+        draw_turn_tools(mut v, s, p, at)
+        if action is .Some(a) {
+            let kind_name = match s.kind_description(a.kind) { .Some(kd) => kd.name.clone(), .None => "Not available" }
+            v.row("kind", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("n", kind_name, name)
+                oc_button(mut v, p, "change", "Change action…", .Standard, true, .ChooseActionFor { at: at.clone() })
+            }
+            if inert_text(s, at) is .Some(t) { oc_note(mut v, p, "inert", t) }
+            v.scroll("form", ui.Box { w: .Fill, h: .Hug, max_h: HEIGHT_SHEET_FORM, gap: SPACE_12 }) { mut v => draw_form(mut v, s, p, at, a) }
+            v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                if at.steps.is_empty() {
+                    oc_symbol_label_button(mut v, p, "rm", "trash", "Remove", .Destructive, true, .RemoveAction { at: at.clone() })
+                    oc_symbol_label_button(mut v, p, "test", "play.fill", "Test", .Primary, true, .TestAction { control: at.control, gesture: at.gesture })
+                }
+            }
+        } else {
+            oc_note(mut v, p, "none", "This gesture has no action.")
+            oc_button(mut v, p, "choose", "Choose an action…", .Primary, true, .ChooseActionFor { at: at.clone() })
+        }
+    }
+}
+
+/// All actions of the engine, with search.
+pub fn draw_library_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    draw_sheet(mut v, p, mode, "library_sheet", WIDTH_SHEET, "Actions") { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_SHEET } }) { mut v => draw_library(mut v, s, p) }
+    }
+}

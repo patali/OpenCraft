@@ -550,7 +550,9 @@ void oc_sys_open_panel(const uint8_t *req, size_t req_len, const uint8_t *title,
             if (t) [types addObject:t];
             if ([ext isEqualToString:@"app"]) panel.directoryURL = [NSURL fileURLWithPath:@"/Applications"];
         }
+        // With no type, the user can also choose a folder.
         if (types.count > 0) panel.allowedContentTypes = types;
+        else panel.canChooseDirectories = YES;
         show_panel(panel, text_of(req, req_len), text_of(title, title_len), @"Choose");
     }
 }
@@ -565,6 +567,15 @@ void oc_sys_save_panel(const uint8_t *req, size_t req_len, const uint8_t *title,
 }
 
 // --- The pasteboard ------------------------------------------------------------
+
+void oc_sys_pasteboard_set_text(const uint8_t *text, size_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+        if (s == nil) return;
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:s forType:NSPasteboardTypeString];
+    }
+}
 
 int64_t oc_sys_pasteboard_change(void) {
     @autoreleasepool {

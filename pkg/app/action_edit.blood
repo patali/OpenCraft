@@ -1,0 +1,561 @@
+/// Changes to an action at any depth: the action of a gesture, and the actions that it contains.
+/// The kinds come from the engine (rule 8). This file knows field types, and no kind.
+namespace oc.app
+
+/// Side of a knob function. `Pair` is the one card for the two directions.
+@derive(Copy, Eq, Show)
+pub enum TurnSide {
+    Pair,
+    Left,
+    Right,
+}
+
+/// One level into an action that contains actions. `item` is the place in a list.
+@derive(Eq, Show)
+pub struct PathStep {
+    key: str,
+    item: Option<u64>,
+    side: Option<TurnSide>,
+}
+
+pub fn PathStep.field(key: str) -> PathStep { PathStep { key: key.clone(), item: .None, side: .None } }
+pub fn PathStep.at(key: str, index: u64) -> PathStep { PathStep { key: key.clone(), item: .Some(index), side: .None } }
+pub fn PathStep.turn(key: str, index: u64, side: TurnSide) -> PathStep {
+    PathStep { key: key.clone(), item: .Some(index), side: .Some(side) }
+}
+
+/// The action of a gesture, or an action that it contains.
+@derive(Eq, Show)
+pub struct ActionPath {
+    control: oc.core.ControlId,
+    gesture: oc.engine.GestureKind,
+    steps: Vec<PathStep>,
+}
+
+pub fn ActionPath.root(control: oc.core.ControlId, gesture: oc.engine.GestureKind) -> ActionPath {
+    ActionPath { control, gesture, steps: [] }
+}
+
+pub fn ActionPath.child(a: ActionPath, move step: PathStep) -> ActionPath {
+    let steps = a.steps.clone()
+    steps.push(move step)
+    ActionPath { control: a.control, gesture: a.gesture, steps: move steps }
+}
+
+/// Stable text of the place, for the key of a typed text.
+pub fn ActionPath.id(a: ActionPath) -> str {
+    let out = "${a.control.label()}/${a.gesture.key()}"
+    for st in a.steps {
+        out = "${out}/${st.key}"
+        if st.item is .Some(i) { out = "${out}.${i}" }
+        if st.side is .Some(side) { out = "${out}.${match side { .Pair => "pair", .Left => "left", .Right => "right" }}" }
+    }
+    out
+}
+
+pub fn kind_in(kinds: [oc.engine.KindDescription], kind: str) -> Option<view oc.engine.KindDescription> from { kinds } {
+    for i in 0u64..kinds.len() {
+        if kinds[i].kind == kind { return .Some(kinds[i]) }
+    }
+    .None
+}
+
+/// True when the form shows the field. Each rule for the field must agree (decision 0038).
+pub fn field_is_shown(kd: oc.engine.KindDescription, field_key: str, settings: [(str, oc.engine.Value)]) -> bool {
+    for rule in kd.shown_when {
+        if rule.field != field_key { continue }
+        let value = kd.choice_text(settings, rule.key) ?? ""
+        let allowed = for want in rule.values {
+            if want == value { break true }
+        } else {
+            false
+        }
+        if !allowed { return false }
+    }
+    true
+}
+
+/// Remove the hidden fields, and give each field that a rule shows its default.
+pub fn apply_shown(kd: oc.engine.KindDescription, mut settings: Vec<(str, oc.engine.Value)>) {
+    let hidden: Vec<str> = []
+    for f in kd.fields {
+        if !field_is_shown(kd, f.key, settings) { hidden.push(f.key.clone()) }
+    }
+    for key in hidden {
+        let _had = oc.engine.settings_remove(mut settings, key)
+    }
+    for rule in kd.shown_when {
+        if !field_is_shown(kd, rule.field, settings) { continue }
+        if oc.engine.settings_get(settings, rule.field) is .Some(_) { continue }
+        for f in kd.fields {
+            if f.key == rule.field {
+                if f.default is .Some(d) { oc.engine.settings_set(mut settings, f.key.clone(), d.clone()) }
+            }
+        }
+    }
+}
+
+/// New action of a kind, with the default of each field that the form shows.
+pub fn default_action(kd: oc.engine.KindDescription) -> oc.engine.Action {
+    let settings: Vec<(str, oc.engine.Value)> = []
+    for f in kd.fields {
+        if f.default is .Some(d) { settings.push((f.key.clone(), d.clone())) }
+    }
+    apply_shown(kd, mut settings)
+    oc.engine.Action.with_settings(kd.kind.clone(), move settings)
+}
+
+pub fn contained_actions(a: oc.engine.Action, key: str) -> Vec<oc.engine.Action> {
+    let .Some(v) = oc.engine.settings_get(a.settings, key) else { return [] }
+    oc.engine.action_list_from_value(v) ?? []
+}
+
+pub fn contained_functions(a: oc.engine.Action, key: str) -> Vec<oc.engine.TurnFunction> {
+    let .Some(v) = oc.engine.settings_get(a.settings, key) else { return [] }
+    oc.engine.turn_list_from_value(v) ?? []
+}
+
+/// The action at `steps` in `root`.
+pub fn action_at(root: oc.engine.Action, steps: [PathStep]) -> Option<oc.engine.Action> {
+    if steps.is_empty() { return .Some(root.clone()) }
+    let rest = steps[1u64..steps.len()]
+    let step = steps[0u64]
+    let .Some(i) = step.item else {
+        let .Some(v) = oc.engine.settings_get(root.settings, step.key) else { return .None }
+        let .Some(inner) = oc.engine.Action.from_value(v) else { return .None }
+        return action_at(inner, rest)
+    }
+    let .Some(side) = step.side else {
+        let list = contained_actions(root, step.key)
+        if i >= list.len() { return .None }
+        return action_at(list[i], rest)
+    }
+    let functions = contained_functions(root, step.key)
+    if i >= functions.len() { return .None }
+    action_at(if side == .Left { functions[i].left.clone() } else { functions[i].right.clone() }, rest)
+}
+
+/// `root` with a different action at `steps`. `.None` removes that action. A place after the
+/// last item of a list adds an item.
+pub fn with_action_at(
+    root: oc.engine.Action,
+    steps: [PathStep],
+    next: Option<oc.engine.Action>,
+    kinds: [oc.engine.KindDescription],
+) -> oc.engine.Action {
+    if steps.is_empty() {
+        return match next { .Some(a) => a.clone(), .None => root.clone() }
+    }
+    let rest = steps[1u64..steps.len()]
+    let step = steps[0u64]
+    let out = root.clone()
+
+    let .Some(i) = step.item else {
+        if rest.is_empty() {
+            match next {
+                .Some(a) => oc.engine.settings_set(mut out.settings, step.key.clone(), a.to_value()),
+                .None => { let _had = oc.engine.settings_remove(mut out.settings, step.key) },
+            }
+        } else if action_at(root, [step.clone()]) is .Some(inner) {
+            oc.engine.settings_set(mut out.settings, step.key.clone(), with_action_at(inner, rest, next, kinds).to_value())
+        }
+        return out
+    }
+
+    let .Some(side) = step.side else {
+        let list = contained_actions(root, step.key)
+        let changed: Vec<oc.engine.Action> = []
+        for n in 0u64..list.len() {
+            if n != i {
+                changed.push(list[n].clone())
+            } else if !rest.is_empty() {
+                changed.push(with_action_at(list[n], rest, next, kinds))
+            } else if next is .Some(a) {
+                changed.push(a.clone())
+            }
+        }
+        if i == list.len() && rest.is_empty() && next is .Some(a) { changed.push(a.clone()) }
+        oc.engine.settings_set(mut out.settings, step.key.clone(), oc.engine.action_list_to_value(changed))
+        return out
+    }
+
+    let functions = contained_functions(root, step.key)
+    let changed: Vec<oc.engine.TurnFunction> = []
+    for n in 0u64..functions.len() {
+        let f = functions[n].clone()
+        if n == i {
+            let old = if side == .Left { f.left.clone() } else { f.right.clone() }
+            let new: oc.engine.Action = if !rest.is_empty() {
+                with_action_at(old, rest, next, kinds)
+            } else {
+                match next { .Some(a) => a.clone(), .None => continue }
+            }
+            match side {
+                .Left => f.left = move new,
+                .Right => f.right = move new,
+                .Pair => {
+                    f.left = mirrored(new, kinds)
+                    f.right = move new
+                },
+            }
+        }
+        changed.push(move f)
+    }
+    if i == functions.len() && rest.is_empty() && next is .Some(a) {
+        changed.push(oc.engine.TurnFunction { label: .None, left: mirrored(a, kinds), right: a.clone() })
+    }
+    oc.engine.settings_set(mut out.settings, step.key.clone(), oc.engine.turn_list_to_value(changed))
+    out
+}
+
+/// Move one item of a list of actions or of knob functions.
+pub fn with_item_moved(a: oc.engine.Action, key: str, from: u64, to: u64) -> oc.engine.Action {
+    let out = a.clone()
+    let .Some(.List(items)) = oc.engine.settings_get(a.settings, key) else { return out }
+    if from >= items.len() || to >= items.len() || from == to { return out }
+    let order: Vec<oc.engine.Value> = []
+    for i in 0u64..items.len() {
+        if i == from { continue }
+        if i == to && to < from { order.push(items[from].clone()) }
+        order.push(items[i].clone())
+        if i == to && to > from { order.push(items[from].clone()) }
+    }
+    oc.engine.settings_set(mut out.settings, key.clone(), .List(move order))
+    out
+}
+
+priv fn has_text(a: oc.engine.Action, key: str, want: str) -> bool {
+    match oc.engine.settings_get(a.settings, key) {
+        .Some(.Text(t)) => t == want,
+        _ => false,
+    }
+}
+
+priv fn same_settings_but(a: oc.engine.Action, b: oc.engine.Action, skip: str) -> bool {
+    for pair in a.settings {
+        if pair.0 == skip { continue }
+        let .Some(other) = oc.engine.settings_get(b.settings, pair.0) else { return false }
+        if other != pair.1 { return false }
+    }
+    for pair in b.settings {
+        if pair.0 != skip && oc.engine.settings_get(a.settings, pair.0) is .None { return false }
+    }
+    true
+}
+
+/// `.Some(reversed)` when the two turns can show as one card: they have the same kind and the
+/// same settings, and the two values of the direction. Two empty turns are also a pair.
+pub fn turn_pair(left: Option<oc.engine.Action>, right: Option<oc.engine.Action>, kinds: [oc.engine.KindDescription]) -> Option<bool> {
+    if left is .None && right is .None { return .Some(false) }
+    let .Some(l) = left else { return .None }
+    let .Some(r) = right else { return .None }
+    if l.kind != r.kind { return .None }
+    if kind_in(kinds, r.kind) is .Some(kd) {
+        if kd.direction is .Some(d) {
+            let is_normal = has_text(r, d.key, d.right) && has_text(l, d.key, d.left)
+            let is_reversed = has_text(r, d.key, d.left) && has_text(l, d.key, d.right)
+            if !is_normal && !is_reversed { return .None }
+            return if same_settings_but(l, r, d.key) { .Some(is_reversed) } else { .None }
+        }
+    }
+    if same_settings_but(l, r, "") { .Some(false) } else { .None }
+}
+
+/// The action of the other turn of a pair.
+pub fn mirrored(a: oc.engine.Action, kinds: [oc.engine.KindDescription]) -> oc.engine.Action {
+    let out = a.clone()
+    if kind_in(kinds, a.kind) is .Some(kd) {
+        if kd.direction is .Some(d) {
+            if has_text(a, d.key, d.right) {
+                oc.engine.settings_set(mut out.settings, d.key.clone(), .Text(d.left.clone()))
+            } else if has_text(a, d.key, d.left) {
+                oc.engine.settings_set(mut out.settings, d.key.clone(), .Text(d.right.clone()))
+            }
+        }
+    }
+    out
+}
+
+/// The action for a turn to the right, with the direction that the user chose.
+pub fn with_direction(a: oc.engine.Action, reversed: bool, kinds: [oc.engine.KindDescription]) -> oc.engine.Action {
+    let out = a.clone()
+    if kind_in(kinds, a.kind) is .Some(kd) {
+        if kd.direction is .Some(d) {
+            oc.engine.settings_set(mut out.settings, d.key.clone(), .Text(if reversed { d.left.clone() } else { d.right.clone() }))
+            apply_shown(kd, mut out.settings)
+        }
+    }
+    out
+}
+
+pub fn is_turn(g: oc.engine.GestureKind) -> bool { g == .TurnLeft || g == .TurnRight }
+
+/// Action of a gesture at the open place.
+pub fn ViewState.root_action(s: ViewState, cid: oc.core.ControlId, g: oc.engine.GestureKind) -> Option<oc.engine.Action> {
+    match s.binding_for(s.active_binding_id(cid, g)) {
+        .Some(bs) => bs.action.clone(),
+        .None => .None,
+    }
+}
+
+pub fn ViewState.action_of(s: ViewState, at: ActionPath) -> Option<oc.engine.Action> {
+    match s.root_action(at.control, at.gesture) {
+        .Some(root) => action_at(root, at.steps),
+        .None => .None,
+    }
+}
+
+/// Direction of the pair of turns, also when the user set the two cards apart.
+pub fn ViewState.turn_pair_of(s: ViewState, cid: oc.core.ControlId) -> Option<bool> {
+    if cid.kind != .Knob { return .None }
+    turn_pair(s.root_action(cid, .TurnLeft), s.root_action(cid, .TurnRight), s.kinds)
+}
+
+/// `.Some(reversed)` when the knob shows one card for the two turns.
+pub fn ViewState.joined_turn(s: ViewState, cid: oc.core.ControlId) -> Option<bool> {
+    if s.has_turn_apart(cid) { return .None }
+    s.turn_pair_of(cid)
+}
+
+/// The action that owns the two turns and the push of a knob.
+pub fn ViewState.has_knob_group(s: ViewState, cid: oc.core.ControlId) -> bool {
+    if cid.kind != .Knob { return false }
+    let .Some(push) = s.root_action(cid, .Push) else { return false }
+    let is_group = match s.kind_description(push.kind) { .Some(kd) => kd.knob_group, .None => false }
+    is_group && s.root_action(cid, .TurnLeft) == .Some(push.clone()) && s.root_action(cid, .TurnRight) == .Some(move push)
+}
+
+/// The cards of a control, with their names. One card can stand for more than one gesture.
+pub fn ViewState.gesture_cards(s: ViewState, cid: oc.core.ControlId) -> Vec<(oc.engine.GestureKind, str)> {
+    if s.has_knob_group(cid) { return [(oc.engine.GestureKind.Push, "Functions")] }
+    if s.joined_turn(cid) is .Some(_) {
+        return [(oc.engine.GestureKind.TurnRight, "Turn"), (oc.engine.GestureKind.Push, "Push")]
+    }
+    let out: Vec<(oc.engine.GestureKind, str)> = []
+    for g in gestures_for_control(s, cid) { out.push((g, gesture_short_name(g))) }
+    out
+}
+
+/// Store the new action of a card. The mirror shows it at once, so that the next letter of a
+/// typed text starts from the text that the user sees.
+pub fn ViewState.write_root(mut s: ViewState, cid: oc.core.ControlId, g: oc.engine.GestureKind, move action: Option<oc.engine.Action>, name: str) {
+    let gestures: Vec<oc.engine.GestureKind> = if s.has_knob_group(cid) {
+        [.Push, .TurnRight, .TurnLeft]
+    } else if is_turn(g) && s.joined_turn(cid) is .Some(_) {
+        [.TurnRight, .TurnLeft]
+    } else {
+        [g]
+    }
+    let is_pair = gestures.len() == 2u64
+    let source = if is_pair { oc.engine.GestureKind.TurnRight } else { g }
+    let changes: Vec<(oc.engine.BindingId, Option<oc.engine.Action>)> = []
+    for each in gestures {
+        let next: Option<oc.engine.Action> = match action {
+            .Some(a) => .Some(if is_pair && each != source { mirrored(a, s.kinds) } else { a.clone() }),
+            .None => .None,
+        }
+        changes.push((s.active_binding_id(cid, each), move next))
+    }
+    s.write_bindings(move changes, name)
+}
+
+/// Store bindings as one step of the history.
+pub fn ViewState.write_bindings(mut s: ViewState, move changes: Vec<(oc.engine.BindingId, Option<oc.engine.Action>)>, name: str) {
+    let commands: Vec<oc.engine.Command> = []
+    for change in changes {
+        s.show_binding(oc.engine.BindingState { binding: change.0, action: change.1.clone(), available: true, inert_by: .None })
+        commands.push(.SetBinding { binding: change.0, action: change.1.clone() })
+    }
+    queue_at_place(mut s, .Group { name: name.clone(), commands: move commands })
+}
+
+pub fn ViewState.write_action(mut s: ViewState, at: ActionPath, move next: Option<oc.engine.Action>, name: str) {
+    if at.steps.is_empty() {
+        s.write_root(at.control, at.gesture, move next, name)
+        return
+    }
+    let .Some(root) = s.root_action(at.control, at.gesture) else { return }
+    let changed = with_action_at(root, at.steps, next, s.kinds)
+    s.write_root(at.control, at.gesture, .Some(move changed), name)
+}
+
+/// Wait before a step of a timed list. It belongs to the list, not to the kind of the step.
+pub fn ViewState.step_delay_field(s: ViewState, at: ActionPath) -> Option<oc.engine.Field> {
+    if at.steps.is_empty() { return .None }
+    let last = at.steps[at.steps.len() - 1u64]
+    let .Some(item) = last.item else { return .None }
+    let .Some(root) = s.root_action(at.control, at.gesture) else { return .None }
+    let .Some(parent) = action_at(root, at.steps[0u64..at.steps.len() - 1u64]) else { return .None }
+    let .Some(kd) = s.kind_description(parent.kind) else { return .None }
+    let is_timed = for f in kd.fields { if f.key == last.key { break f.input is .TimedActionList } } else { false }
+    if !is_timed { return .None }
+    let between = match oc.engine.settings_get(parent.settings, "delay_ms") { .Some(.Integer(ms)) => ms, _ => STEP_DELAY_DEFAULT }
+    .Some(oc.engine.Field.step_delay(if item == 0u64 { 0 } else { between }))
+}
+
+/// The wait that a sequence uses when the user gave none.
+const STEP_DELAY_DEFAULT: i64 = 100
+
+/// Description of a field of the action at a path.
+pub fn ViewState.field_of(s: ViewState, at: ActionPath, key: str) -> Option<oc.engine.Field> {
+    if s.step_delay_field(at) is .Some(f) { if f.key == key { return .Some(f.clone()) } }
+    let .Some(a) = s.action_of(at) else { return .None }
+    let .Some(kd) = s.kind_description(a.kind) else { return .None }
+    for f in kd.fields { if f.key == key { return .Some(f.clone()) } }
+    .None
+}
+
+/// Store one setting, and remove the settings that the form no longer shows.
+pub fn ViewState.set_setting(mut s: ViewState, at: ActionPath, key: str, move value: Option<oc.engine.Value>) {
+    let .Some(a) = s.action_of(at) else { return }
+    match move value {
+        .Some(v) => oc.engine.settings_set(mut a.settings, key.clone(), move v),
+        .None => { let _had = oc.engine.settings_remove(mut a.settings, key) },
+    }
+    // A typed path is not the application that the user chose in the list.
+    if s.field_of(at, key) is .Some(f) {
+        if f.input is .Path { kind } {
+            if kind is .Application { bundle_id } { let _had = oc.engine.settings_remove(mut a.settings, bundle_id) }
+        }
+    }
+    if s.kind_description(a.kind) is .Some(kd) { apply_shown(kd, mut a.settings) }
+    s.write_action(at, .Some(move a), "Set Action")
+}
+
+/// Store a path. An application also gives its bundle identifier, if the field asks for one.
+pub fn ViewState.set_path(mut s: ViewState, at: ActionPath, key: str, path: str, bundle: Option<str>) {
+    let .Some(field) = s.field_of(at, key) else { return }
+    let .Some(a) = s.action_of(at) else { return }
+    oc.engine.settings_set(mut a.settings, key.clone(), .Text(path.clone()))
+    if field.input is .Path { kind } {
+        if kind is .Application { bundle_id } {
+            let _had = oc.engine.settings_remove(mut a.settings, bundle_id)
+            if bundle is .Some(id) {
+                if oc.engine.valid_bundle_id(id) { oc.engine.settings_set(mut a.settings, bundle_id.clone(), .Text(id.clone())) }
+            }
+        }
+    }
+    if s.kind_description(a.kind) is .Some(kd) { apply_shown(kd, mut a.settings) }
+    s.write_action(at, .Some(move a), "Set Action")
+}
+
+/// The action that the sheet edits.
+pub fn ViewState.sheet_path(s: ViewState) -> Option<ActionPath> {
+    let .Some(control) = s.selected_control else { return .None }
+    .Some(ActionPath { control, gesture: s.edited_gesture(control), steps: s.sheet_steps.clone() })
+}
+
+/// Texts of a list of texts.
+pub fn listed_values(a: oc.engine.Action, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if oc.engine.settings_get(a.settings, key) is .Some(.List(items)) {
+        for it in items { if it is .Text(t) { out.push(t.clone()) } }
+    }
+    out
+}
+
+/// Add a value to the end of a list of choices, or remove it.
+pub fn ViewState.toggle_listed(mut s: ViewState, at: ActionPath, key: str, value: str) {
+    let .Some(a) = s.action_of(at) else { return }
+    let kept: Vec<oc.engine.Value> = []
+    let was_listed = false
+    for v in listed_values(a, key) {
+        if v == value { was_listed = true } else { kept.push(.Text(v.clone())) }
+    }
+    if !was_listed { kept.push(.Text(value.clone())) }
+    s.set_setting(at, key, .Some(.List(move kept)))
+}
+
+/// Set the title that the touch bar shows for a function of a knob.
+pub fn ViewState.set_function_title(mut s: ViewState, at: ActionPath, key: str, index: u64, text: str) {
+    let .Some(a) = s.action_of(at) else { return }
+    let functions = contained_functions(a, key)
+    if index >= functions.len() { return }
+    functions[index].label = if text.is_empty() { .None } else { .Some(text.clone()) }
+    s.set_setting(at, key, .Some(oc.engine.turn_list_to_value(functions)))
+}
+
+/// Ask the actions for the values that only they know, for the fields that the sheet shows.
+pub fn ViewState.ask_runtime_choices(mut s: ViewState) {
+    if s.modal != .ActionDetails { return }
+    let .Some(at) = s.sheet_path() else { return }
+    let .Some(a) = s.action_of(at) else { return }
+    let wanted: Vec<str> = []
+    if s.kind_description(a.kind) is .Some(kd) {
+        for f in kd.fields {
+            if (f.input is .RuntimeChoice | .RuntimeChoiceList) && field_is_shown(kd, f.key, a.settings) { wanted.push(f.key.clone()) }
+        }
+    }
+    for field in wanted {
+        if s.runtime_choice(a.kind, field) is .Some(_) { continue }
+        s.request_count += 1u64
+        let id = s.request_count
+        s.runtime_choices.push(RuntimeChoices { id, kind: a.kind.clone(), field: field.clone(), options: .None })
+        s.queue(.Choices { id, action: a.clone(), field: field.clone() })
+    }
+}
+
+pub fn ViewState.runtime_choice(s: ViewState, kind: str, field: str) -> Option<view RuntimeChoices> from { s } {
+    for i in 0u64..s.runtime_choices.len() {
+        if s.runtime_choices[i].kind == kind && s.runtime_choices[i].field == field { return .Some(s.runtime_choices[i]) }
+    }
+    .None
+}
+
+/// Number of a typed text, in the range of its field. `.None` if the text is not a number.
+pub fn number_in_range(text: str, min: i64, max: i64) -> Option<i64> {
+    let t = text.trim()
+    let digits = if t.starts_with("-") { t[1u64..t.len()] } else { t }
+    if digits.is_empty() || digits.len() > 9u64 { return .None }
+    let n = 0i64
+    for b in std.bytes.of_str(digits) {
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10 + (b - 48u8).to_i64()
+    }
+    .Some(std.num.clamp(if t.starts_with("-") { -n } else { n }, min, max))
+}
+
+/// Set the kind of the action at a path. The same kind keeps its settings. True if it changed.
+pub fn ViewState.choose_kind(mut s: ViewState, at: ActionPath, kind: str) -> bool {
+    let .Some(kd) = s.kind_description(kind) else { return false }
+    let is_group = kd.knob_group
+    let action = default_action(kd)
+    let old = s.action_of(at)
+    if old is .Some(o) { if o.kind == kind { return false } }
+
+    if is_group {
+        if !at.steps.is_empty() || at.control.kind != .Knob { return false }
+        let all: Vec<(oc.engine.BindingId, Option<oc.engine.Action>)> = []
+        for g in [oc.engine.GestureKind.Push, .TurnRight, .TurnLeft] {
+            all.push((s.active_binding_id(at.control, g), .Some(action.clone())))
+        }
+        s.set_turn_apart(at.control, false)
+        s.write_bindings(move all, "Set Action")
+        s.set_open_card(at.control, .Some(.Push))
+        return true
+    }
+    if at.steps.is_empty() && s.has_knob_group(at.control) {
+        let all: Vec<(oc.engine.BindingId, Option<oc.engine.Action>)> = []
+        for g in [oc.engine.GestureKind.TurnRight, .TurnLeft, .Push] {
+            all.push((s.active_binding_id(at.control, g), if g == at.gesture { .Some(action.clone()) } else { .None }))
+        }
+        s.write_bindings(move all, "Set Action")
+        return true
+    }
+    let is_pair = if at.steps.is_empty() {
+        is_turn(at.gesture) && s.joined_turn(at.control) is .Some(_)
+    } else {
+        at.steps[at.steps.len() - 1u64].side == .Some(.Pair)
+    }
+    if is_pair { action = with_direction(action, false, s.kinds) }
+    if s.step_delay_field(at) is .Some(f) {
+        let kept: Option<oc.engine.Value> = match old {
+            .Some(o) => oc.engine.settings_get_cloned(o.settings, f.key),
+            .None => .None,
+        }
+        let next: Option<oc.engine.Value> = if kept is .Some(_) { kept.clone() } else { f.default.clone() }
+        if next is .Some(v) { oc.engine.settings_set(mut action.settings, f.key.clone(), v.clone()) }
+    }
+    s.write_action(at, .Some(move action), if old is .None && !at.steps.is_empty() { "Add Step" } else { "Set Action" })
+    true
+}

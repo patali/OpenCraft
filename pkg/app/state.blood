@@ -38,10 +38,31 @@ pub struct IconThumbSlot {
 /// Native file dialog requested by `update` and executed by the live shell loop.
 pub enum PendingDialog {
     None,
-    SurfaceImage { place: oc.engine.Place, surface: oc.core.SurfaceId },
+    SurfaceImage { place: oc.engine.Place, surface: oc.core.SurfaceId, on: bool },
     BackgroundImage { profile: str, page: u64 },
     ImportProfile,
     ExportProfile { profile: str, default_name: str },
+    /// File, folder or application for a setting of an action.
+    SettingFile { profile: str, binding: oc.engine.BindingId, at: ActionPath, key: str, is_application: bool },
+    LinkApplication { profile: str },
+}
+
+/// Text that the user types and that is not a correct value yet.
+pub struct Draft { field: str, text: str }
+
+pub struct ProfilePages { profile: str, names: Vec<str>, first: u64 }
+
+/// Values of a field that only the handler of the action knows.
+pub struct RuntimeChoices { id: u64, kind: str, field: str, options: Option<Vec<oc.engine.ChoiceOption>> }
+
+/// Work of `update` that needs macOS. The loop of the application does it.
+pub enum HostRequest {
+    /// Remember that the newest copy is the copy of a control.
+    ControlCopied,
+    Paste,
+    ShowFile { path: str },
+    CopyDiagnostics,
+    OpenLink { url: str },
 }
 
 /// Modal or popover currently open in the main window.
@@ -52,12 +73,12 @@ pub enum ActiveModal {
     Settings,
     ProfileSheet,
     ProfileSwitcher,
+    ReadyProfiles,
     IconPicker,
     FontPicker,
     ApplicationPicker,
-    FillColorPicker,
-    TitleColorPicker,
-    KnobColorPicker,
+    ColourPicker,
+    Confirm,
     KeyDesign,
     ActionDetails,
     ActionLibrary,
@@ -204,8 +225,45 @@ pub struct ViewState {
     modal_input: str = "",
     modal_target_index: u64 = 0u64,
     modal_target_profile: str = "",
-    picker_gesture: Option<oc.engine.GestureKind> = .None,
-    picker_setting_key: str = "",
+    /// Sheets below the open sheet. A picker goes back to the sheet that opened it.
+    modal_below: Vec<ActiveModal> = [],
+    colour_target: ColourTarget = .Fill,
+    app_target: Option<AppTarget> = .None,
+    removal: Removal = .None,
+
+    // Action editor.
+    /// Place of the sheet in the action of the open card.
+    sheet_steps: Vec<PathStep> = [],
+    library_for: Option<ActionPath> = .None,
+    draft: Option<Draft> = .None,
+    /// Field that gets the letters of the user.
+    typed_field: Option<str> = .None,
+    runtime_choices: Vec<RuntimeChoices> = [],
+    /// Count of the questions to the engine. It gives each question its number.
+    request_count: u64 = 0u64,
+    profile_reads: Vec<(u64, str)> = [],
+    /// Field that gets the folder that the user makes now.
+    folder_for: Option<(ActionPath, str)> = .None,
+    folder_seed: u64 = 0u64,
+    /// Hotkey field that waits for a key.
+    recording: Option<(ActionPath, str)> = .None,
+    /// Next step of a cycle, or active function of a knob, for each binding.
+    next_steps: Vec<(oc.engine.BindingId, u64)> = [],
+
+    /// Edit the On face of a control with two states.
+    edits_on_face: bool = false,
+    /// Default title style of each profile that the window read.
+    font_default_of: Option<str> = .None,
+    font_families: Vec<oc.engine.FontFamily> = [],
+    /// Pages of the profile that the window read last, for its sheet.
+    profile_pages: Option<ProfilePages> = .None,
+    title_defaults: Vec<(str, oc.engine.LabelStyle)> = [],
+    host_requests: Vec<HostRequest> = [],
+    /// Change count of the pasteboard at the last copy of a control.
+    control_copy_change: Option<i64> = .None,
+    profiles_dir: str = "",
+    log_path: str = "",
+    notices_path: Option<str> = .None,
 
     // Data catalogs loaded once from assets / OS.
     icon_names: Vec<str> = [],
@@ -233,6 +291,8 @@ pub struct ViewState {
     rig_textures: RigTextures = RigTextures {},
     /// Icon or picture of the selected key, for the preview tile.
     preview_icon: Option<TextureSlot> = .None,
+    state_textures: Option<StateTextures> = .None,
+    state_faces_dirty: bool = false,
     /// Surface that `preview_icon` shows.
     preview_of: Option<oc.core.SurfaceId> = .None,
     // Drag-and-drop state for canvas keys and sidebar pages.
@@ -255,9 +315,78 @@ pub fn ViewState.palette(s: ViewState) -> Palette {
     palette_for(s.theme_mode)
 }
 
-pub fn ViewState.default_label_style(s: ViewState) -> oc.engine.LabelStyle {
-    let _ = s
+/// Default title style of a profile. The engine sends it only on request.
+pub fn ViewState.title_default(s: ViewState, profile: str) -> oc.engine.LabelStyle {
+    for pair in s.title_defaults { if pair.0 == profile { return pair.1.clone() } }
     oc.engine.LabelStyle.empty()
+}
+
+pub fn ViewState.set_title_default(mut s: ViewState, profile: str, style: oc.engine.LabelStyle) {
+    for i in 0u64..s.title_defaults.len() {
+        if s.title_defaults[i].0 == profile {
+            s.title_defaults[i].1 = style.clone()
+            return
+        }
+    }
+    s.title_defaults.push((profile.clone(), style.clone()))
+}
+
+/// Read the default title style of a profile.
+pub fn ViewState.read_profile(mut s: ViewState, profile: str) {
+    s.request_count += 1u64
+    s.profile_reads.push((s.request_count, profile.clone()))
+    s.queue(.ReadProfile { id: s.request_count, profile: profile.clone() })
+}
+
+/// Number of a new folder. A number is not used again, because an action can still have the number
+/// of a removed folder.
+pub fn ViewState.new_folder_id(mut s: ViewState) -> u64 {
+    loop {
+        s.folder_seed = oc.engine.next_id_from_seed(s.folder_seed)
+        let taken = for f in s.folders { if f.id == s.folder_seed { break true } } else { false }
+        if !taken { return s.folder_seed }
+    }
+}
+
+/// Open a sheet. An open sheet stays below it.
+pub fn ViewState.open_modal(mut s: ViewState, m: ActiveModal) {
+    if s.modal == m { return }
+    if s.modal != .None { s.modal_below.push(s.modal) }
+    s.modal = m
+}
+
+/// Close the open sheet, and show the sheet below it.
+pub fn ViewState.close_modal(mut s: ViewState) {
+    let below = s.modal_below.len()
+    if below == 0u64 {
+        s.modal = .None
+        return
+    }
+    s.modal = s.modal_below[below - 1u64]
+    s.modal_below.truncate(below - 1u64)
+}
+
+pub fn ViewState.close_all_modals(mut s: ViewState) {
+    s.modal = .None
+    s.modal_below.clear()
+}
+
+/// Edited face of a control with two states is the On face.
+pub fn ViewState.has_two_states(s: ViewState) -> bool {
+    let .Some(cid) = s.selected_control else { return false }
+    let g: oc.engine.GestureKind = match cid.kind { .Key => .Press, .BarPanel => .Tap, _ => return false }
+    let .Some(a) = s.root_action(cid, g) else { return false }
+    match s.kind_description(a.kind) { .Some(kd) => kd.states is .Some(_), .None => false }
+}
+
+pub fn ViewState.is_on_face(s: ViewState) -> bool { s.edits_on_face && s.has_two_states() }
+
+/// Text of a field that is not a correct value yet, else the saved value.
+pub fn ViewState.typed(s: ViewState, field: str, saved: str) -> str {
+    match s.draft {
+        .Some(d) if d.field == field => d.text.clone(),
+        _ => saved.clone(),
+    }
 }
 
 pub fn ViewState.control_layout(s: ViewState, cid: oc.core.ControlId) -> Option<view oc.engine.ControlLayout> from { s } {
@@ -308,11 +437,15 @@ pub fn ViewState.surface_look(s: ViewState, sid: oc.core.SurfaceId) -> SurfaceLo
     }
 }
 
-/// Gesture that the action card edits.
+/// Gesture that the action card edits. It is always one of the cards of the control.
 pub fn ViewState.edited_gesture(s: ViewState, cid: oc.core.ControlId) -> oc.engine.GestureKind {
-    if s.selected_gesture is .Some(g) { return g }
-    let gs = gestures_for_control(s, cid)
-    if gs.len() > 0u64 { gs[0u64] } else { .Press }
+    let cards = s.gesture_cards(cid)
+    if s.selected_gesture is .Some(g) {
+        for c in cards { if c.0 == g { return g } }
+        if is_turn(g) { for c in cards { if is_turn(c.0) { return c.0 } } }
+    }
+    for c in cards { if s.root_action(cid, c.0) is .Some(_) { return c.0 } }
+    if cards.len() > 0u64 { cards[0u64].0 } else { .Press }
 }
 
 pub fn ViewState.binding_for(s: ViewState, bid: oc.engine.BindingId) -> Option<view oc.engine.BindingState> from { s } {
@@ -370,16 +503,6 @@ pub fn ViewState.set_turn_apart(mut s: ViewState, cid: oc.core.ControlId, apart:
     }
 }
 
-pub fn ViewState.gesture_is_open(s: ViewState, cid: oc.core.ControlId) -> Option<oc.engine.GestureKind> {
-    if s.selected_control == .Some(cid) {
-        return s.selected_gesture
-    }
-    for oc_entry in s.open_cards {
-        if oc_entry.control == cid { return oc_entry.gesture }
-    }
-    .None
-}
-
 pub fn ViewState.set_open_card(mut s: ViewState, cid: oc.core.ControlId, g: Option<oc.engine.GestureKind>) {
     if s.selected_control == .Some(cid) {
         s.selected_gesture = g
@@ -419,12 +542,18 @@ pub fn ViewState.touch_bar_control(s: ViewState) -> Option<oc.core.ControlId> {
 
 pub fn ViewState.select_control(mut s: ViewState, cid: oc.core.ControlId) {
     s.scope = .Control
+    s.edits_on_face = false
+    s.sheet_steps.clear()
     s.selected_control = .Some(cid)
     s.selected_surface = match s.layout {
         .Some(l) => {
             let found: Option<oc.core.SurfaceId> = .None
             for cl in l.controls {
-                if cl.id == cid { found = cl.surface; break }
+                if cl.id == cid {
+                    // A knob has no display. It shows its result on the panel above it.
+                    found = match cl.surface { .Some(own) => .Some(own), .None => cl.feedback_surface }
+                    break
+                }
             }
             found
         },
@@ -474,17 +603,10 @@ pub fn ViewState.first_assigned_gesture(s: ViewState, cid: oc.core.ControlId) ->
     if candidates.len() > 0u64 { .Some(candidates[0u64]) } else { .None }
 }
 
-/// Canonical gesture order shown in the inspector for a control.
+/// The gestures of a control, in the order of the engine.
 pub fn gestures_for_control(s: ViewState, cid: oc.core.ControlId) -> Vec<oc.engine.GestureKind> {
-    match s.control_layout(cid) {
-        .Some(cl) => match cl.id.kind {
-            .Key => [.Press, .DoublePress, .LongPress],
-            .Knob => [.TurnLeft, .TurnRight, .Push, .DoublePress, .LongPress],
-            .TouchBar => [.SwipeLeft, .SwipeRight, .Tap],
-            .BarPanel => [.Tap],
-        },
-        .None => [],
-    }
+    if s.control_layout(cid) is .None { return [] }
+    oc.engine.GestureKind.of_control(cid.kind)
 }
 
 pub fn gesture_display_name(g: oc.engine.GestureKind) -> str {
@@ -597,11 +719,17 @@ pub fn ViewState.expire_highlights(mut s: ViewState, now_ns: u64) -> bool {
 }
 
 /// Use the file of a panel for the item that asked for it. The selection can be different now.
-pub fn ViewState.use_chosen_file(mut s: ViewState, move dlg: PendingDialog, move path: str) {
+/// `application` has the name and the bundle identifier of an application.
+pub fn ViewState.use_chosen_file(mut s: ViewState, move dlg: PendingDialog, move path: str, application: Option<(str, str)>) {
     match move dlg {
         .None => {},
-        .SurfaceImage { place, surface } => {
-            s.queue(oc.engine.Command.at_place(place, .SetImage { surface, path: .Some(path) }))
+        .SurfaceImage { place, surface, on } => {
+            let cmd: oc.engine.Command = if on {
+                .OnFace { surface, edit: .SetImage { path: .Some(path) } }
+            } else {
+                .SetImage { surface, path: .Some(path) }
+            }
+            s.queue(oc.engine.Command.at_place(place, move cmd))
         },
         .BackgroundImage { profile, page } => {
             if s.active_profile != .Some(profile) { return }
@@ -615,8 +743,29 @@ pub fn ViewState.use_chosen_file(mut s: ViewState, move dlg: PendingDialog, move
             s.queue(.SetBackground { page, background: .Some(.Image { path, fit }) })
         },
         .ImportProfile => s.queue(.ImportProfile { path }),
+        .SettingFile { profile, binding, at, key, is_application: _ } => {
+            let is_there = s.active_profile == .Some(profile) && s.active_binding_id(at.control, at.gesture) == binding
+            if !is_there {
+                s.push_problem("The device shows a different page now. Choose the file again.")
+                return
+            }
+            let bundle: Option<str> = match application { .Some(a) => .Some(a.1.clone()), .None => .None }
+            s.set_path(at, key, path, bundle)
+        },
+        .LinkApplication { profile } => {
+            let (name, bundle_id): (str, str) = match application { .Some(a) => (a.0.clone(), a.1.clone()), .None => ("", "") }
+            s.link_application(profile, name, bundle_id)
+        },
         .ExportProfile { profile, default_name: _ } => s.queue(.ExportProfile { profile, path }),
     }
+}
+
+pub fn ViewState.link_application(mut s: ViewState, profile: str, name: str, bundle_id: str) {
+    if !oc.engine.valid_bundle_id(bundle_id) {
+        s.push_problem("OpenCraft cannot link this application, because it has no bundle identifier.")
+        return
+    }
+    s.queue(.LinkApplication { profile: profile.clone(), link: oc.engine.ApplicationLink { bundle_id: bundle_id.clone(), name: name.clone() } })
 }
 
 pub fn ViewState.queue(mut s: ViewState, move cmd: oc.engine.Command) {
@@ -639,6 +788,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
         },
         .Surface(surface) => {
             let sid = surface.id
+            s.state_faces_dirty = true
             match s.surface_entry_idx(sid) {
                 .Some(idx) => {
                     s.surfaces[idx].state = move surface
@@ -735,6 +885,8 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
                 s.bindings.clear()
                 s.epoch += 1u64
             }
+            let is_new = s.active_profile != .Some(active.clone())
+            if is_new { s.read_profile(active) }
             s.profiles = move profiles
             s.active_profile = .Some(move active)
             s.default_profile = .Some(move default)
@@ -751,35 +903,13 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
             s.epoch += 1u64
             s.menubar_dirty = true
         },
-        .Binding(binding) => {
-            let bid = binding.binding
-            let has_action = binding.action is .Some(_)
-            let found_idx: Option<u64> = .None
-            for i in 0u64..s.bindings.len() {
-                if s.bindings[i].binding == bid {
-                    found_idx = .Some(i)
-                    break
-                }
-            }
-            if has_action {
-                match found_idx {
-                    .Some(i) => s.bindings[i].state = move binding,
-                    .None => s.bindings.push(BindingEntry { binding: bid, state: move binding }),
-                }
-            } else if found_idx is .Some(drop_i) {
-                let kept: Vec<BindingEntry> = []
-                for i in 0u64..s.bindings.len() {
-                    if i != drop_i {
-                        kept.push(BindingEntry {
-                            binding: s.bindings[i].binding,
-                            state: s.bindings[i].state.clone(),
-                        })
-                    }
-                }
-                s.bindings = move kept
-            }
+        .Binding(binding) => s.show_binding(move binding),
+        .Step { binding, step } => {
+            let kept: Vec<(oc.engine.BindingId, u64)> = []
+            for pair in s.next_steps { if pair.0 != binding { kept.push(pair) } }
+            if step is .Some(n) { kept.push((binding, n)) }
+            s.next_steps = move kept
         },
-        .Step { binding: _, step: _ } => {},
         .Status { kind, status } => {
             s.menubar_dirty = true
             let found_idx: Option<u64> = .None
@@ -809,8 +939,29 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
             s.follow_front = enabled
             s.menubar_dirty = true
         },
-        .ProfileRead { id: _, profile: _ } => {},
-        .Choices { id: _, options: _ } => {},
+        .ProfileRead { id, profile } => {
+            let kept: Vec<(u64, str)> = []
+            let asked: Option<str> = .None
+            for r in s.profile_reads { if r.0 == id { asked = .Some(r.1.clone()) } else { kept.push(r.clone()) } }
+            s.profile_reads = move kept
+            if asked is .Some(pid) {
+                if profile is .Ok(read) {
+                    s.set_title_default(pid, read.default_label_style)
+                    let names: Vec<str> = []
+                    let first = 0u64
+                    for i in 0u64..read.pages.len() {
+                        names.push(read.pages[i].name.clone())
+                        if read.pages[i].first { first = i }
+                    }
+                    s.profile_pages = .Some(ProfilePages { profile: pid.clone(), names: move names, first })
+                }
+            }
+        },
+        .Choices { id, options } => {
+            for i in 0u64..s.runtime_choices.len() {
+                if s.runtime_choices[i].id == id { s.runtime_choices[i].options = .Some(options.clone()) }
+            }
+        },
         .Counters(_) => {},
         .ProfileExported { profile: _, path } => s.status_notice = .Some("The profile is in ${path}."),
         .ProfileImported { profile } => {
@@ -818,6 +969,16 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
             s.status_notice = .Some("OpenCraft imported the profile “${name}”.")
         },
     }
+}
+
+/// Show the state of a binding. A binding with no action goes away.
+pub fn ViewState.show_binding(mut s: ViewState, move next: oc.engine.BindingState) {
+    let kept: Vec<BindingEntry> = []
+    for e in s.bindings {
+        if e.binding != next.binding { kept.push(e.clone()) }
+    }
+    if next.action is .Some(_) { kept.push(BindingEntry { binding: next.binding, state: move next }) }
+    s.bindings = move kept
 }
 
 /// Active profile entry if loaded.
@@ -841,6 +1002,10 @@ pub fn ViewState.active_page_name(s: ViewState) -> str {
     } else {
         "Page ${idx + 1u64}"
     }
+}
+
+pub fn ViewState.active_page_id(s: ViewState) -> u64 {
+    if s.location.page < s.page_ids.len() { s.page_ids[s.location.page] } else { 0u64 }
 }
 
 /// Look up an uploaded GPU texture ID for an icon thumbnail matching `(name, color_hex)`.
@@ -867,4 +1032,13 @@ pub fn ViewState.control_at_grid(s: ViewState, row: i64, col: i64) -> Option<oc.
         },
         .None => .None,
     }
+}
+
+/// The key beside the selected key, for a move with the keyboard.
+pub fn ViewState.key_beside(s: ViewState, drow: i64, dcol: i64) -> Option<oc.core.ControlId> {
+    if s.scope != .Control { return .None }
+    let .Some(from) = s.selected_control else { return .None }
+    let .Some(cl) = s.control_layout(from) else { return .None }
+    if from.kind != .Key { return .None }
+    s.control_at_grid(cl.row.to_i64() + drow, cl.column.to_i64() + dcol)
 }

@@ -26,17 +26,27 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
         }
         v.rect("sep", ui.Box { w: .Fixed { pt: HAIRLINE }, h: z.fixed(19.0), style: line })
         v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: z.pt(8.0), align: .Center }) { mut v =>
-            if s.location.last_folder() is .Some(fid) {
-                let folder = for fe in s.folders { if fe.id == fid { break fe.name.clone() } } else { "Folder" }
+            if !s.location.open.is_empty() {
+                // The page, and each open folder. A click goes back to that level.
+                let depth = s.location.open.len()
                 studio_track(mut v, p, z, "track", .Hug) { mut v =>
-                    studio_segment(mut v, p, mode, z, "back", "‹ ${s.active_page_name()}", false, false, .CloseFolder)
-                    studio_segment(mut v, p, mode, z, "folder", folder, true, false, .SelectPage)
+                    studio_segment(mut v, p, mode, z, "back", "‹ ${s.active_page_name()}", false, false, .SelectPageIndex { index: s.location.page })
+                    for i in 0u64..depth {
+                        let fid = s.location.open[i]
+                        let folder = for fe in s.folders { if fe.id == fid { break fe.name.clone() } } else { "Folder" }
+                        let is_last = i + 1u64 == depth
+                        studio_segment(mut v, p, mode, z, "folder_${i}", folder, is_last, false, if is_last { .SelectPage } else { .CloseFoldersTo { depth: i + 1u64 } })
+                    }
                 }
             } else {
+                let count = s.pages.len()
+                // The track moves with the active page when the profile has more pages.
+                let first = if s.location.page >= PAGES_SHOWN { s.location.page + 1u64 - PAGES_SHOWN } else { 0u64 }
                 studio_track(mut v, p, z, "track", .Hug) { mut v =>
-                    for i in 0u64..std.num.min(s.pages.len(), PAGES_SHOWN) {
+                    for i in first..std.num.min(count, first + PAGES_SHOWN) {
                         studio_segment(mut v, p, mode, z, "pg_${i}", s.pages[i], s.location.page == i, false, .SelectPageIndex { index: i })
                     }
+                    if count > PAGES_SHOWN { studio_segment(mut v, p, mode, z, "more", "…", false, false, .FindPage) }
                 }
                 studio_glyph(mut v, p, z, "add_page", "plus", GLYPH, .OpenAddPage)
             }
@@ -85,7 +95,7 @@ priv fn draw_status_chip(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studi
 }
 
 /// Frosted dismissible problem and status notice pills floating above the bottom edge.
-pub fn draw_problems(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+pub fn draw_problems(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
     if s.problems.is_empty() && s.status_notice is .None { return }
     let prob_st = v.style(ui.Style {
         bg: .Some(p.destructive_tint.to_ui()),
@@ -110,7 +120,7 @@ pub fn draw_problems(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeM
     let prob_txt = text_style(mut v, p.destructive_text.to_ui(), font_help())
     let note_txt = text_style(mut v, p.text_primary.to_ui(), font_help())
 
-    v.col("messages", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+    v.col("messages", ui.Box { w: z.fixed(CARDS_W), h: .Hug, gap: SPACE_6 }) { mut v =>
         if s.status_notice is .Some(note) {
             v.row("notice", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: notice_st }) { mut v =>
                 v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>

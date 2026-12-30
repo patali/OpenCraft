@@ -1,0 +1,123 @@
+/// The sheet with all tools for the look of a key or a panel.
+namespace oc.app
+
+/// Uploaded pictures of the Off face and the On face, for the sheet.
+@derive(Copy)
+pub struct StateTextures { surface: oc.core.SurfaceId, off: u32, on: u32, w: u32, h: u32 }
+
+priv fn section_label(mut v: ui.View<Msg>, p: Palette, key: str, text: str) {
+    let st = text_style(mut v, p.text_secondary.to_ui(), font_caption())
+    v.text(key, text, st)
+}
+
+/// The two faces of a control that shows a state. A click selects the face to edit.
+priv fn draw_state_faces(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let now: Option<oc.engine.FeedbackState> = match s.selected_surface {
+        .Some(sid) => for e in s.surfaces { if e.id == sid { break match e.state.states { .Some(st) => .Some(st.now), .None => .None } } } else { .None },
+        .None => .None,
+    }
+    let faces: [(str, bool, oc.engine.FeedbackState); 2] = [("Off", false, .Off), ("On", true, .On)]
+    v.row("faces", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
+        for f in faces {
+            let selected = s.is_on_face() == f.1
+            let card = oc_card_style(mut v, p, selected)
+            let txt = text_style(mut v, p.text_primary.to_ui(), font_label())
+            v.row("face_${f.0}", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center, style: card }) { mut v =>
+                v.on_click(.SetFaceState { on: f.1 })
+                if s.state_textures is .Some(tex) {
+                    if s.selected_surface == .Some(tex.surface) {
+                        let side = KEY_PREVIEW_SIZE
+                        let clip = v.style(ui.Style { bg: .Some(p.transparent.to_ui()), radius: RADIUS_CARD, clip_children: true })
+                        let w = side * tex.w.to_f32() / tex.h.to_f32()
+                        v.stack("pic", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: side }, style: clip }) { mut v =>
+                            v.image("i", ui.Size { w, h: side }, ui.ImageId { raw: if f.1 { tex.on } else { tex.off } })
+                        }
+                    }
+                }
+                v.text("t", if now == .Some(f.2) { "${f.0} · now" } else { f.0 }, txt)
+            }
+        }
+    }
+}
+
+priv fn draw_title_tools(mut v: ui.View<Msg>, s: ViewState, p: Palette, face: oc.engine.SurfaceFace) {
+    let style = s.shown_title_style()
+    v.row("title_head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        section_label(mut v, p, "t", "Title")
+        oc_button(mut v, p, "reset", "Use the profile style", .Ghost, face.label_style != oc.engine.LabelStyle.empty(), .ResetTitleStyle)
+    }
+    oc_field(mut v, p, "face_title", "Title", face.label.clone() ?? "", |move t| Msg.SetFaceTitle { text: move t })
+    v.row("type", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+        oc_symbol_label_button(mut v, p, "font", "textformat", shortened(style.font.clone() ?? "System font", 22u64), .Standard, true, .OpenFontPicker { default_of: .None })
+        oc_number(mut v, s, p, "size", "title-size", "10 to 80", style.size.to_i64(), |move t| Msg.TypeTitleSize { text: move t })
+        oc_icon_button(mut v, p, "b", "B", style.bold, true, .ToggleFaceBold)
+        oc_icon_button(mut v, p, "i", "I", style.italic, true, .ToggleFaceItalic)
+        oc_icon_button(mut v, p, "u", "U", style.underline, true, .ToggleFaceUnderline)
+    }
+    draw_position_track(mut v, p, position_index(style.position)) { i => Msg.SetTitlePosition { position: position_at(i) } }
+}
+
+priv fn draw_image_tools(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let crop = s.shown_crop()
+    let zooms = oc.engine.image_zooms()
+    let track = oc_track_style(mut v, p)
+    v.row("zoom", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track }) { mut v =>
+        for z in zooms { oc_segment_btn(mut v, p, "z_${z}", "${z}%", crop.zoom == z, .SetImageZoom { zoom: z }) }
+    }
+    v.row("move", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4, align: .Center }) { mut v =>
+        section_label(mut v, p, "t", "Move the image")
+        let moves: [(str, str, i16, i16); 4] = [
+            ("left", "arrow.left", -IMAGE_MOVE_STEP, 0),
+            ("right", "arrow.right", IMAGE_MOVE_STEP, 0),
+            ("up", "arrow.up", 0, -IMAGE_MOVE_STEP),
+            ("down", "arrow.down", 0, IMAGE_MOVE_STEP),
+        ]
+        for m in moves { oc_symbol_button(mut v, p, m.0, m.1, 2u8, .MoveImage { dx: m.2, dy: m.3 }) }
+        oc_button(mut v, p, "reset", "Reset", .Ghost, !crop.is_fit(), .ResetImage)
+    }
+    if s.image_is_small() { oc_note(mut v, p, "small", "The image is smaller than the display. It can look soft.") }
+}
+
+pub fn draw_face_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let .Some(face) = face_of(s) else { return }
+    let .Some(sid) = s.selected_surface else { return }
+    let owner: Option<oc.core.ControlId> = s.control_of_surface(sid)
+    let title = match owner { .Some(cid) => "${display_control_label(cid)} · Appearance", .None => "Appearance" }
+    let is_own = owner == s.selected_control
+    draw_sheet(mut v, p, mode, "key_design", WIDTH_SHEET, title) { mut v =>
+        if !is_own { oc_note(mut v, p, "shared", "A knob has no display. It shows its result on this panel.") }
+        if s.has_two_states() { draw_state_faces(mut v, s, p) }
+        draw_title_tools(mut v, s, p, face)
+        v.row("inks", ui.Box { w: .Fill, h: .Hug, gap: SPACE_16, align: .Center }) { mut v =>
+            v.col("a", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
+                section_label(mut v, p, "t", "Title colour")
+                draw_colour_row(mut v, s, p, "c", .Title, "Automatic")
+            }
+            v.col("b", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
+                section_label(mut v, p, "t", "Key colour")
+                draw_colour_row(mut v, s, p, "c", .Fill, "No fill")
+            }
+        }
+        section_label(mut v, p, "pl", "Icon and image")
+        v.row("icon", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            let icon = match face.icon { .Some(ic) => ic.name.clone(), .None => "Choose icon…" }
+            oc_symbol_label_button(mut v, p, "pick", "sparkles", icon, .Standard, true, .OpenIconPicker)
+            if face.icon is .Some(_) {
+                draw_colour_row(mut v, s, p, "tint", .Icon, "Automatic")
+                oc_button(mut v, p, "none", "No icon", .Ghost, true, .ClearFaceIcon)
+            }
+        }
+        v.row("image", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            oc_symbol_label_button(mut v, p, "pick", "photo", "Choose image…", .Standard, true, .PickSurfaceImage)
+            if face.image is .Some(_) { oc_button(mut v, p, "none", "No image", .Ghost, true, .ClearSurfaceImage) }
+        }
+        if face.image is .Some(_) { draw_image_tools(mut v, s, p) }
+        oc_divider_h(mut v, p, "line")
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            // A folder is one page, so there are no other pages to copy to.
+            oc_button(mut v, p, "all", "Copy to all pages", .Standard, s.location.open.is_empty(), .CopyToAllPages)
+            v.row("gap", ui.Box { w: .Fill, h: .Hug }) { _ => }
+            oc_button(mut v, p, "clear", "Clear the control", .Destructive, true, .ClearControl)
+        }
+    }
+}

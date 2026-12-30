@@ -2,179 +2,6 @@
 /// the common tools, and the ellipsis opens the full set in a sheet.
 namespace oc.app
 
-priv fn find_setting_str(action: view oc.engine.Action, key: str, default: str) -> str {
-    for kv in action.settings {
-        if kv.0 == key {
-            return match kv.1 {
-                .Text(t) => t.clone(),
-                .Integer(n) => "${n}",
-                .Boolean(b) => if b { "true" } else { "false" },
-                _ => default.clone(),
-            }
-        }
-    }
-    default.clone()
-}
-
-priv fn find_setting_bool(action: view oc.engine.Action, key: str, default: bool) -> bool {
-    for kv in action.settings {
-        if kv.0 == key {
-            return match kv.1 {
-                .Boolean(b) => b,
-                _ => default,
-            }
-        }
-    }
-    default
-}
-
-priv fn field_is_shown(kd: view oc.engine.KindDescription, field_key: str, action: view oc.engine.Action) -> bool {
-    for rule in kd.shown_when {
-        if rule.field == field_key {
-            let cur = find_setting_str(action, rule.key, "")
-            let ok = for allowed in rule.values {
-                if cur == allowed { break true }
-            } else {
-                false
-            }
-            if !ok { return false }
-        }
-    }
-    true
-}
-
-priv fn draw_action_form(
-    mut v: ui.View<Msg>,
-    s: ViewState,
-    p: Palette,
-    mode: ThemeMode,
-    cid: oc.core.ControlId,
-    g: oc.engine.GestureKind,
-    action: view oc.engine.Action,
-) {
-    let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_caption())
-    let help_st = text_style(mut v, p.text_tertiary.to_ui(), font_badge())
-
-    match s.kind_description(action.kind) {
-        .None => {
-            v.text("unknown_kind", "Unknown action: ${action.kind}", help_st)
-        },
-        .Some(kd) => {
-            for si in 0u64..kd.fields.len() {
-                let spec = kd.fields[si]
-                if !field_is_shown(kd, spec.key, action) { continue }
-                let skey = spec.key.clone()
-                v.col_ix(si, ui.Box { w: .Fill, h: .Hug, gap: SPACE_3 }) { mut v =>
-                    match spec.input {
-                        .Toggle => {
-                            let cur = find_setting_bool(action, spec.key, false)
-                            oc_switch_row(
-                                mut v,
-                                p,
-                                mode,
-                                "tgl_${si}",
-                                spec.label,
-                                cur,
-                                .SetActionSettingBool { control: cid, gesture: g, key: skey, value: !cur },
-                            )
-                        },
-                        .Path { kind: _ } => {
-                            let cur = find_setting_str(action, spec.key, "")
-                            v.row("app_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, justify: .SpaceBetween }) { mut v =>
-                                v.text("lbl", spec.label, lbl_st)
-                                let val_text = if cur.is_empty() { "Choose…" } else { cur.clone() }
-                                oc_symbol_label_button(mut v, p, "pick", "app.badge", val_text, .Standard, true, .OpenAppPicker { gesture: g, setting_key: skey.clone() })
-                            }
-                        },
-                        .Choice { options } => {
-                            let cur = find_setting_str(action, spec.key, "")
-                            v.text("lbl", spec.label, lbl_st)
-                            let track_st = oc_track_style(mut v, p)
-                            v.row("choices", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
-                                for oi in 0u64..options.len() {
-                                    let opt = options[oi]
-                                    let active = cur == opt.value
-                                    oc_segment_btn(
-                                        mut v,
-                                        p,
-                                        "opt_${oi}",
-                                        opt.label,
-                                        active,
-                                        .SetActionSettingStr { control: cid, gesture: g, key: skey.clone(), value: opt.value.clone() },
-                                    )
-                                }
-                            }
-                        },
-                        .ActionList | .TimedActionList => {
-                            v.text("lbl", spec.label, lbl_st)
-                            let step_list: Vec<str> = []
-                            for kv in action.settings {
-                                if kv.0 == spec.key {
-                                    if kv.1 is .List(items) {
-                                        for it in items {
-                                            if it is .Table(pairs) {
-                                                let sk = for pr in pairs {
-                                                    if pr.0 == "kind" {
-                                                        break match pr.1 { .Text(t) => t.clone(), _ => "step" }
-                                                    }
-                                                } else {
-                                                    "step"
-                                                }
-                                                step_list.push(move sk)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            let slen = step_list.len()
-                            if slen == 0u64 {
-                                v.text("no_steps", "No steps yet.", help_st)
-                            } else {
-                                for ti in 0u64..slen {
-                                    let skind = step_list[ti]
-                                    let row_st = v.style(ui.Style {
-                                        bg: .Some(p.studio_tile.to_ui()),
-                                        border_w: 0.0,
-                                        radius: RADIUS_CONTROL,
-                                        corners: .Squircle,
-                                        pad: ui.Insets.xy(SPACE_8, SPACE_2),
-                                    })
-                                    let sname = match s.kind_description(skind) {
-                                        .Some(skd) => skd.name.clone(),
-                                        .None => skind.clone(),
-                                    }
-                                    v.row_ix(ti, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween, style: row_st }) { mut v =>
-                                        v.text("sn", "${ti + 1u64}. ${sname}", lbl_st)
-                                        v.row("sbtns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2 }) { mut v =>
-                                            oc_symbol_button(mut v, p, "up", "chevron.up", if ti > 0u64 { 2u8 } else { 0u8 }, .MoveStep { control: cid, gesture: g, key: skey.clone(), from: ti, to: if ti > 0u64 { ti - 1u64 } else { 0u64 } })
-                                            oc_symbol_button(mut v, p, "dn", "chevron.down", if ti + 1u64 < slen { 2u8 } else { 0u8 }, .MoveStep { control: cid, gesture: g, key: skey.clone(), from: ti, to: ti + 1u64 })
-                                            oc_symbol_button(mut v, p, "rm", "xmark", 2u8, .RemoveStep { control: cid, gesture: g, key: skey.clone(), index: ti })
-                                        }
-                                    }
-                                }
-                            }
-                            let default_step_kind = if s.kinds.len() > 0u64 { s.kinds[0u64].kind.clone() } else { "delay" }
-                            oc_symbol_label_button(mut v, p, "add_step", "plus", "Add step", .Standard, true, .AddStep { control: cid, gesture: g, key: skey.clone(), kind: default_step_kind })
-                        },
-                        _ => {
-                            let cur = find_setting_str(action, spec.key, "")
-                            let ck = skey.clone()
-                            oc_field(
-                                mut v,
-                                p,
-                                "fld_${si}",
-                                spec.label,
-                                cur,
-                                |move t| Msg.SetActionSettingStr { control: cid, gesture: g, key: ck.clone(), value: move t },
-                            )
-                        },
-                    }
-                }
-            }
-        },
-    }
-}
-
 /// Colours of a key that the card offers. The first circle of the row is the key of the theme.
 priv const QUICK_FILLS_DARK: [u32; 4] = [0x0e1216u32, 0x64748bu32, 0x8290a1u32, 0x475a70u32]
 priv const QUICK_FILLS_LIGHT: [u32; 1] = [0xada299u32]
@@ -206,27 +33,11 @@ priv fn quick_actions(mode: ThemeMode) -> Vec<QuickAction> {
 const ACTION_LINE_MAX: u64 = 21u64
 
 /// Short name of an action, and the value that it acts on.
-priv fn action_summary(s: ViewState, action: view oc.engine.Action) -> (str, str) {
-    let name = match s.kind_description(action.kind) {
-        .Some(kd) => kd.name.clone(),
-        .None => action.kind.clone(),
-    }
+priv fn action_summary(s: ViewState, action: oc.engine.Action) -> (str, str) {
+    let (name, value) = action_name_and_value(s, action)
     for mode in [ThemeMode.Dark, ThemeMode.Light] {
         for q in quick_actions(mode) {
             if q.kind == action.kind { name = q.label.clone() }
-        }
-    }
-    let value = ""
-    if s.kind_description(action.kind) is .Some(kd) {
-        for spec in kd.fields {
-            if !field_is_shown(kd, spec.key, action) { continue }
-            let raw = find_setting_str(action, spec.key, "")
-            if raw.is_empty() { continue }
-            value = match spec.input {
-                .Choice { options } => for o in options { if o.value == raw { break o.label.clone() } } else { raw },
-                _ => raw,
-            }
-            break
         }
     }
     // The field has one line. The value tells more than the name when both do not fit.
@@ -239,18 +50,6 @@ priv fn shortened(text: str, max: u64) -> str {
     if text.len() <= max { return text.clone() }
     let cut = text.floor_char_boundary(max)
     "${text[0u64..cut].trim()}…"
-}
-
-priv fn face_of(s: ViewState) -> Option<view oc.engine.SurfaceFace> from { s } {
-    let .Some(sid) = s.selected_surface else { return .None }
-    for i in 0u64..s.surfaces.len() {
-        if s.surfaces[i].id == sid { return .Some(s.surfaces[i].state.content.base) }
-    }
-    .None
-}
-
-priv fn hex_of(c: oc.engine.Color) -> u32 {
-    (c.r.to_u32() << 16u32) | (c.g.to_u32() << 8u32) | c.b.to_u32()
 }
 
 /// Tile with the symbol of the selected control. A click changes the icon.
@@ -336,31 +135,28 @@ priv fn draw_fill_swatches(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: 
     let current: Option<u32> = match fill { .Some(c) if !oc.engine.is_neutral_fill(c) => .Some(hex_of(c)), _ => .None }
     let is_quick = for hex in quick { if current == .Some(hex) { break true } } else { false }
     v.row("fills", ui.Box { w: .Fill, h: .Hug, gap: z.pt(3.6), align: .Center }) { mut v =>
-        studio_swatch(mut v, p, z, "theme", p.accent.to_ui(), current.is_none(), .ClearFaceFill)
+        studio_swatch(mut v, p, z, "theme", p.accent.to_ui(), current.is_none(), .PickColour { target: .Fill, hex: .None })
         for i in 0u64..quick.len() {
-            studio_swatch(mut v, p, z, "q_${i}", sample_color(quick[i]), current == .Some(quick[i]), .SetFaceFill { hex: quick[i] })
+            studio_swatch(mut v, p, z, "q_${i}", sample_color(quick[i]), current == .Some(quick[i]), .PickColour { target: .Fill, hex: .Some(quick[i]) })
         }
         // The last circle holds any other colour, and opens all colours.
         let other = if !is_quick && current is .Some(hex) { sample_color(hex) } else { p.studio_field.to_ui() }
-        studio_swatch(mut v, p, z, "other", other, current.is_some() && !is_quick, .OpenFillPicker)
+        studio_swatch(mut v, p, z, "other", other, current.is_some() && !is_quick, .OpenColourPicker { target: .Fill })
     }
 }
 
 priv fn draw_gesture_track(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio, cid: oc.core.ControlId) {
     let current = s.edited_gesture(cid)
     studio_track(mut v, p, z, "gestures", .Fill) { mut v =>
-        for g in gestures_for_control(s, cid) {
-            studio_segment(mut v, p, mode, z, "g_${gesture_short_name(g)}", gesture_short_name(g), g == current, true, .SelectGesture { gesture: g })
+        for c in s.gesture_cards(cid) {
+            studio_segment(mut v, p, mode, z, "g_${c.0.key()}", c.1, c.0 == current, true, .SelectGesture { gesture: c.0 })
         }
     }
 }
 
 priv fn draw_action_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio, cid: oc.core.ControlId) {
     let g = s.edited_gesture(cid)
-    let action: Option<oc.engine.Action> = match s.binding_for(s.active_binding_id(cid, g)) {
-        .Some(bs) => bs.action.clone(),
-        .None => .None,
-    }
+    let action = s.root_action(cid, g)
     let has_action = action.is_some()
     let sheet: ActiveModal = if has_action { .ActionDetails } else { .ActionLibrary }
     studio_card(mut v, p, mode, z, "action", "${display_control_label(cid)} · Action", .Some(.OpenSheet { sheet })) { mut v =>
@@ -392,7 +188,7 @@ priv fn draw_action_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Th
                 }
             }
             studio_button(mut v, p, z, "test", "Test", .Primary, has_action, .TestAction { control: cid, gesture: g })
-            studio_button(mut v, p, z, "remove", "Remove", .Ghost, has_action, .ClearAction { control: cid, gesture: g })
+            studio_button(mut v, p, z, "remove", "Remove", .Ghost, has_action, .RemoveAction { at: ActionPath.root(cid, g) })
         }
     }
 }
@@ -417,26 +213,53 @@ priv fn card_row(mut v: ui.View<Msg>, z: Studio, key: str, body: |mut ui.View<Ms
     v.row(key, ui.Box { w: .Fill, h: .Hug, gap: z.pt(7.0), align: .Center }, body)
 }
 
-priv fn draw_page_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
+/// Name of a page or a folder. A click changes it.
+priv fn draw_name_row(mut v: ui.View<Msg>, p: Palette, z: Studio, name: str, rename: Msg) {
+    card_row(mut v, z, "a") { mut v =>
+        let well = studio_well_style(mut v, p, z, true, 8.0)
+        let txt = text_style(mut v, p.text_primary.to_ui(), z.font(TYPE_BODY, ui.FACE_REGULAR))
+        v.row("name", ui.Box { w: .Fill, h: z.fixed(CELL_H), align: .Center, style: well }) { mut v =>
+            v.on_click(rename.clone())
+            v.text("t", name, txt)
+        }
+        studio_button(mut v, p, z, "rename", "Rename", .Standard, true, rename.clone())
+    }
+}
+
+priv fn draw_page_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
     let index = s.location.page
     let name = s.active_page_name()
-    studio_card(mut v, p, mode, z, "page", "Page ${index + 1u64}", .None) { mut v =>
-        card_row(mut v, z, "a") { mut v =>
-            let well = studio_well_style(mut v, p, z, true, 8.0)
-            let txt = text_style(mut v, p.text_primary.to_ui(), z.font(TYPE_BODY, ui.FACE_REGULAR))
-            v.row("name", ui.Box { w: .Fill, h: z.fixed(CELL_H), align: .Center, style: well }) { mut v =>
-                v.on_click(.OpenRenamePage { index, current: name.clone() })
-                v.text("t", name, txt)
-            }
-            studio_button(mut v, p, z, "rename", "Rename", .Standard, true, .OpenRenamePage { index, current: name.clone() })
-        }
+    studio_card(mut v, p, mode, z, "page", "Page ${index + 1u64} of ${s.pages.len()}", .None) { mut v =>
+        draw_name_row(mut v, p, z, name, .OpenRenamePage { index, current: name.clone() })
         card_row(mut v, z, "b") { mut v =>
-            studio_button(mut v, p, z, "first", if index == s.first_page { "First page" } else { "Make first" }, .Standard, index != s.first_page, .SetFirstPage { index })
             studio_button(mut v, p, z, "back", "‹", .Standard, index > 0u64, .MovePage { from: index, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
             studio_button(mut v, p, z, "next", "›", .Standard, index + 1u64 < s.pages.len(), .MovePage { from: index, to: index + 1u64 })
-            v.row("gap", ui.Box { w: .Fill, h: .Hug }) { _ => }
-            studio_button(mut v, p, z, "delete", "Delete", .Ghost, s.pages.len() > 1u64, .RemovePage { index })
+            studio_button(mut v, p, z, "first", if index == s.first_page { "First" } else { "Make first" }, .Standard, index != s.first_page, .SetFirstPage { index })
+            studio_button(mut v, p, z, "copy", "Duplicate", .Standard, true, .DuplicatePage { index })
+            studio_button(mut v, p, z, "delete", "Remove…", .Ghost, s.pages.len() > 1u64, .AskRemoval { removal: .Page { id: s.active_page_id() } })
         }
+    }
+}
+
+priv fn draw_folder_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio, id: u64) {
+    let index = for i in 0u64..s.folders.len() { if s.folders[i].id == id { break i } } else { return }
+    let name = s.folders[index].name
+    studio_card(mut v, p, mode, z, "page", "Folder ${index + 1u64} of ${s.folders.len()}", .None) { mut v =>
+        draw_name_row(mut v, p, z, name, .OpenRenameFolder { id, current: name.clone() })
+        card_row(mut v, z, "b") { mut v =>
+            studio_button(mut v, p, z, "back", "‹", .Standard, index > 0u64, .MoveFolder { id, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
+            studio_button(mut v, p, z, "next", "›", .Standard, index + 1u64 < s.folders.len(), .MoveFolder { id, to: index + 1u64 })
+            studio_button(mut v, p, z, "copy", "Duplicate", .Standard, true, .DuplicateFolder { id })
+            studio_button(mut v, p, z, "delete", "Remove…", .Ghost, true, .AskRemoval { removal: .Folder { id } })
+        }
+    }
+}
+
+priv fn draw_page_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
+    if s.location.last_folder() is .Some(id) {
+        draw_folder_card(mut v, s, p, mode, z, id)
+    } else {
+        draw_page_card(mut v, s, p, mode, z)
     }
 
     let (current, fit, has_background): (Option<u32>, oc.engine.BackgroundFit, bool) = match s.background {
@@ -449,9 +272,13 @@ priv fn draw_page_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: The
     }
     studio_card(mut v, p, mode, z, "background", "Background", .None) { mut v =>
         v.row("fills", ui.Box { w: .Fill, h: z.fixed(CELL_H), align: .Center, justify: .SpaceBetween }) { mut v =>
-            for i in 0u64..FILL_COLOURS.len() {
-                studio_swatch(mut v, p, z, "bg_${i}", sample_color(FILL_COLOURS[i]), current == .Some(FILL_COLOURS[i]), .SetBackgroundFill { hex: FILL_COLOURS[i] })
+            for i in 0u64..(FILL_COLOURS.len() - 1u64) {
+                studio_swatch(mut v, p, z, "bg_${i}", sample_color(FILL_COLOURS[i]), current == .Some(FILL_COLOURS[i]), .PickColour { target: .Background, hex: .Some(FILL_COLOURS[i]) })
             }
+            let is_sample = for hex in FILL_COLOURS[0u64..(FILL_COLOURS.len() - 1u64)] { if current == .Some(hex) { break true } } else { false }
+            // The last circle holds any other colour, and opens the picker.
+            let other = match current { .Some(hex) if !is_sample => sample_color(hex), _ => p.studio_field.to_ui() }
+            studio_swatch(mut v, p, z, "other", other, current is .Some(_) && !is_sample, .OpenColourPicker { target: .Background })
         }
         card_row(mut v, z, "b") { mut v =>
             studio_button(mut v, p, z, "image", "Image…", .Standard, true, .PickBackgroundImage)
@@ -475,7 +302,7 @@ priv fn draw_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
     studio_card(mut v, p, mode, z, "device", "Device", .None) { mut v =>
         v.row("a", ui.Box { w: .Fill, h: z.fixed(CELL_H), align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("n", device, name)
-            if s.firmware is .Some(fw) { v.text("f", "Firmware ${fw}", quiet) }
+            v.text("f", "Firmware: ${s.firmware.clone() ?? "Not available"}", quiet)
         }
         if settings is .Some(ds) {
             v.row("b", ui.Box { w: .Fill, h: z.fixed(CELL_H), gap: z.pt(10.0), align: .Center }) { mut v =>
@@ -490,14 +317,9 @@ priv fn draw_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
 
     studio_card(mut v, p, mode, z, "display", "Brightness and sleep", .None) { mut v =>
         if settings is .Some(ds) {
-            studio_track(mut v, p, z, "bright", .Fill) { mut v =>
-                let steps: [u8; 5] = [10u8, 25u8, 50u8, 75u8, 100u8]
-                for b in steps {
-                    studio_segment(mut v, p, mode, z, "b_${b}", "${b}%", ds.brightness == b, true, .SetBrightness { value: b })
-                }
-            }
+            studio_slider(mut v, p, z, SLIDER_W, "bright", "Brightness", s.lowest_brightness(), 100u8, ds.brightness) { n => Msg.SetBrightness { value: n } }
             studio_track(mut v, p, z, "sleep", .Fill) { mut v =>
-                let times: [(u16, str); 4] = [(0u16, "Never"), (5u16, "5 min"), (15u16, "15 min"), (60u16, "1 hour")]
+                let times: [(u16, str); 7] = [(0u16, "Never"), (1u16, "1"), (5u16, "5"), (10u16, "10"), (15u16, "15"), (30u16, "30"), (60u16, "60 min")]
                 for t in times {
                     studio_segment(mut v, p, mode, z, "s_${t.0}", t.1, ds.screen_off_minutes == t.0, true, .SetScreenOff { minutes: t.0 })
                 }
@@ -520,9 +342,11 @@ priv fn draw_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
                 }
                 v.row("rings", ui.Box { w: .Fill, h: z.fixed(CELL_H), gap: z.pt(10.0), align: .Center }) { mut v =>
                     for k in 0u64..ds.knob_lights.colors.len() {
-                        studio_swatch(mut v, p, z, "k_${k}", engine_color(ds.knob_lights.colors[k]), now == .Colors, .OpenKnobColorPicker { index: k })
+                        studio_swatch(mut v, p, z, "k_${k}", engine_color(ds.knob_lights.colors[k]), now == .Colors, .OpenColourPicker { target: .Knob { index: k } })
                     }
-                    if now != .Colors { v.text("h", "Used in the Colours mode", quiet) }
+                    if now != .Off {
+                        studio_slider(mut v, p, z, SLIDER_W_SHORT, "light", "Light", 1u8, 100u8, ds.knob_lights.brightness) { n => Msg.SetKnobLightBrightness { value: n } }
+                    }
                 }
             }
         } else {
@@ -542,93 +366,6 @@ pub fn draw_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode
                 draw_quick_card(mut v, s, p, mode, z, cid)
             },
             _ => draw_page_cards(mut v, s, p, mode, z),
-        }
-    }
-}
-
-// --- Sheets with the full set of tools -----------------------------------------------------
-
-priv fn sheet_header(mut v: ui.View<Msg>, p: Palette, title: str) {
-    let st = text_style(mut v, p.text_primary.to_ui(), font_heading())
-    v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-        v.text("t", title, st)
-        oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, .CloseModal)
-    }
-}
-
-/// Title, colours, icon, picture and type of the selected key or panel.
-pub fn draw_key_design_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dim = modal_overlay_style(mut v, p)
-    let card = modal_card_style(mut v, p, mode)
-    let lbl = text_style(mut v, p.text_secondary.to_ui(), font_caption())
-    let .Some(face) = face_of(s) else { return }
-    let title = match s.selected_control { .Some(cid) => "${display_control_label(cid)} · Appearance", .None => "Appearance" }
-    v.col("key_design", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: WIDTH_SHEET }, h: .Hug, gap: SPACE_14, style: card }) { mut v =>
-            sheet_header(mut v, p, title)
-            v.text("tl", "Title", lbl)
-            v.row("type", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-                oc_field(mut v, p, "face_title", "Key title", face.label.clone() ?? "", |move t| Msg.SetFaceTitle { text: move t })
-                oc_icon_button(mut v, p, "b", "B", face.label_style.bold ?? false, true, .ToggleFaceBold)
-                oc_icon_button(mut v, p, "i", "I", face.label_style.italic ?? false, true, .ToggleFaceItalic)
-                oc_icon_button(mut v, p, "u", "U", face.label_style.underline ?? false, true, .ToggleFaceUnderline)
-                oc_symbol_button(mut v, p, "font", "textformat", 2u8, .OpenFontPicker)
-                oc_symbol_button(mut v, p, "tcol", "paintpalette", 2u8, .OpenTitleColorPicker)
-            }
-            v.text("pl", "Icon and image", lbl)
-            v.row("pictures", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-                let icon = match face.icon { .Some(ic) => ic.name.clone(), .None => "Choose icon…" }
-                oc_symbol_label_button(mut v, p, "icon", "sparkles", icon, .Standard, true, .OpenIconPicker)
-                if face.icon.is_some() { oc_button(mut v, p, "no_icon", "Remove icon", .Ghost, true, .ClearFaceIcon) }
-                oc_symbol_label_button(mut v, p, "image", "photo", "Choose image…", .Standard, true, .PickSurfaceImage)
-                if face.image.is_some() { oc_button(mut v, p, "no_image", "Remove image", .Ghost, true, .ClearSurfaceImage) }
-            }
-            v.row("fl", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("t", "Key colour", lbl)
-                oc_button(mut v, p, "clear", "Use the theme", .Ghost, face.color.is_some(), .ClearFaceFill)
-            }
-            oc_swatch_matrix(mut v, p, "fills", FILL_COLOURS, FILL_COLOURS.len(), WIDTH_SQUARE_BUTTON, |hex| Msg.SetFaceFill { hex })
-        }
-    }
-}
-
-/// All settings of the action of the edited gesture.
-pub fn draw_action_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let .Some(cid) = s.selected_control else { return }
-    let g = s.edited_gesture(cid)
-    let dim = modal_overlay_style(mut v, p)
-    let card = modal_card_style(mut v, p, mode)
-    let name = text_style(mut v, p.text_primary.to_ui(), font_label())
-    v.col("action_sheet", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: WIDTH_SHEET }, h: .Hug, gap: SPACE_14, style: card }) { mut v =>
-            sheet_header(mut v, p, "${display_control_label(cid)} · ${gesture_display_name(g)}")
-            if s.binding_for(s.active_binding_id(cid, g)) is .Some(bs) {
-                if bs.action is .Some(a) {
-                    v.row("kind", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                        v.text("n", match s.kind_description(a.kind) { .Some(kd) => kd.name.clone(), .None => a.kind.clone() }, name)
-                        oc_button(mut v, p, "change", "Change action…", .Standard, true, .OpenSheet { sheet: .ActionLibrary })
-                    }
-                    v.scroll("form", ui.Box { w: .Fill, h: .Hug, max_h: HEIGHT_SHEET_FORM, gap: SPACE_10 }) { mut v =>
-                        draw_action_form(mut v, s, p, mode, cid, g, a)
-                    }
-                    v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                        oc_symbol_label_button(mut v, p, "rm", "trash", "Remove", .Destructive, true, .ClearAction { control: cid, gesture: g })
-                        oc_symbol_label_button(mut v, p, "test", "play.fill", "Test", .Primary, true, .TestAction { control: cid, gesture: g })
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// All actions of the engine, with search.
-pub fn draw_library_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dim = modal_overlay_style(mut v, p)
-    let card = modal_card_style(mut v, p, mode)
-    v.col("library_sheet", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: WIDTH_SHEET }, h: .Fixed { pt: HEIGHT_LIBRARY_SHEET }, gap: SPACE_8, style: card }) { mut v =>
-            sheet_header(mut v, p, "Actions")
-            draw_library(mut v, s, p)
         }
     }
 }

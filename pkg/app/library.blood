@@ -22,23 +22,16 @@ pub fn draw_library(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
     let hdr_st = text_style(mut v, p.text_tertiary.to_ui(), font_section())
     let row_title_st = text_style(mut v, p.text_primary.to_ui(), font_label())
     let row_sub_st = text_style(mut v, p.text_secondary.to_ui(), font_caption())
-    let target_ctl = s.selected_control
-    let target_gesture: oc.engine.GestureKind = match s.selected_gesture {
-        .Some(g) => g,
-        .None => match target_ctl {
-            .Some(cid) => {
-                let gs = gestures_for_control(s, cid)
-                if gs.len() > 0u64 { gs[0u64] } else { .Press }
-            },
-            .None => .Press,
-        },
-    }
+    let target: Option<ActionPath> = if s.library_for is .Some(_) { s.library_for.clone() } else { s.sheet_path() }
+    // An action that owns the two turns and the push fits only a whole knob.
+    let takes_group = match target { .Some(at) => at.steps.is_empty() && at.control.kind == .Knob, .None => false }
 
     v.col("library", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10 }) { mut v =>
         oc_field(mut v, p, "lib_search", "Search actions…", s.library_query, |move t| Msg.SetLibraryQuery { text: move t })
         v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12 }) { mut v =>
             let groups: Vec<str> = []
             for kd in s.kinds {
+                if kd.knob_group && !takes_group { continue }
                 if !fuzzy_matches(s.library_query, kd.name) && !fuzzy_matches(s.library_query, kd.group) {
                     continue
                 }
@@ -58,7 +51,7 @@ pub fn draw_library(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
                         v.text("gh", gname.upper(), hdr_st)
                         let idx = 0u64
                         for kd in s.kinds {
-                            if kd.group != gname { continue }
+                            if kd.group != gname || (kd.knob_group && !takes_group) { continue }
                             if !fuzzy_matches(s.library_query, kd.name) && !fuzzy_matches(s.library_query, kd.group) {
                                 continue
                             }
@@ -77,9 +70,7 @@ pub fn draw_library(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
                                 corners: .Squircle,
                             })
                             v.row_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center, style: row_st }) { mut v =>
-                                if target_ctl is .Some(cid) {
-                                    v.on_click(.AssignAction { control: cid, gesture: target_gesture, kind: kd.kind.clone() })
-                                }
+                                if target is .Some(_) { v.on_click(.ChooseKind { kind: kd.kind.clone() }) }
                                 v.row("tile", ui.Box { w: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY + SPACE_2 }, h: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY + SPACE_2 }, align: .Center, justify: .Center, style: tile_st }) { mut v =>
                                     oc_symbol(mut v, "g", kind_tile_symbol(kd.group), SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 2u8, p.text_on_tile.to_ui())
                                 }

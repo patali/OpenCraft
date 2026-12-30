@@ -1,6 +1,35 @@
 /// Message vocabulary connecting `pkg/ui` views to `ViewState` and queued engine commands.
 namespace oc.app
 
+/// Thing that a colour picker changes.
+@derive(Eq, Show)
+pub enum ColourTarget {
+    Fill,
+    Title,
+    Icon,
+    Knob { index: u64 },
+    Background,
+    Profile { id: str },
+    DefaultTitle { profile: str },
+    Setting { at: ActionPath, key: str },
+}
+
+/// Thing that gets the application that the user chooses.
+@derive(Eq, Show)
+pub enum AppTarget {
+    Setting { at: ActionPath, key: str },
+    Link { profile: str },
+}
+
+/// Removal that the user must confirm.
+@derive(Eq, Show)
+pub enum Removal {
+    None,
+    Page { id: u64 },
+    Folder { id: u64 },
+    Profile { id: str },
+}
+
 /// User or shell interaction dispatched through `update(mut s, move msg, mut cmds)`.
 pub enum Msg {
     Noop,
@@ -14,7 +43,6 @@ pub enum Msg {
     SetRightTab { tab: RightPanelTab },
     SetControlSubTab { tab: ControlSubTab },
     SelectGesture { gesture: oc.engine.GestureKind },
-    ToggleGesture { gesture: oc.engine.GestureKind },
     SetTurnsApart { control: oc.core.ControlId, apart: bool },
 
     // Profiles, pages, folders
@@ -25,42 +53,81 @@ pub enum Msg {
     OpenRenameProfile { id: str, current: str },
     OpenProfileSheet { id: str },
     OpenProfileSwitcher,
-    RemoveProfile { id: str },
+    DuplicateProfile { id: str },
+    SetProfileFirstPage { profile: str, index: u64 },
+    UnlinkApplication { profile: str, bundle_id: str },
+    ChangeDefaultTitle { profile: str, change: oc.engine.LabelChange },
+    TypeDefaultTitleSize { profile: str, text: str },
+    ResetDefaultTitle { profile: str },
+    AddReadyProfile { index: u64 },
+    AskRemoval { removal: Removal },
+    ConfirmRemoval,
     SelectPageIndex { index: u64 },
     SetFirstPage { index: u64 },
     OpenAddPage,
     OpenRenamePage { index: u64, current: str },
     MovePage { from: u64, to: u64 },
-    RemovePage { index: u64 },
+    DuplicatePage { index: u64 },
     OpenFolder { id: u64 },
     CloseFolder,
+    /// Close the folders above a level of the folder path.
+    CloseFoldersTo { depth: u64 },
+    /// Open the palette with the pages.
+    FindPage,
     OpenAddFolder,
     OpenRenameFolder { id: u64, current: str },
-    RemoveFolder { id: u64 },
+    DuplicateFolder { id: u64 },
+    MoveFolder { id: u64, to: u64 },
 
     // Surface / face editing
     SetFaceTitle { text: str },
-    ClearFaceTitle,
-    SetFaceFill { hex: u32 },
-    ClearFaceFill,
     SetFaceIcon { name: str },
     ClearFaceIcon,
-    SetFaceIconColor { hex: u32 },
-    SelectIconColor { hex: u32 },
     PickSurfaceImage,
     ClearSurfaceImage,
     ToggleFaceBold,
     ToggleFaceItalic,
     ToggleFaceUnderline,
-    SetFaceFontSize { size: u8 },
-    SetFaceFont { family: str },
+    SetTitlePosition { position: Option<oc.engine.LabelPosition> },
+    TypeTitleSize { text: str },
+    ResetTitleStyle,
+    /// Edit the On face of a control with two states, or its Off face.
+    SetFaceState { on: bool },
+    /// The font of the face, or of the default title style of the open profile sheet.
+    SetFont { family: Option<str> },
+    SetImageZoom { zoom: u16 },
+    MoveImage { dx: i16, dy: i16 },
+    ResetImage,
+
+    // Colours. A picker names the thing that it changes.
+    OpenColourPicker { target: ColourTarget },
+    PickColour { target: ColourTarget, hex: Option<u32> },
+    TypeColour { target: ColourTarget, text: str },
 
     // Action binding editing (Rule 8: strictly driven by KindDescription)
     AssignAction { control: oc.core.ControlId, gesture: oc.engine.GestureKind, kind: str },
-    ClearAction { control: oc.core.ControlId, gesture: oc.engine.GestureKind },
-    SetActionSettingStr { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, value: str },
-    SetActionSettingBool { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, value: bool },
-    SetActionSettingInt { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, value: i64 },
+    /// Open the library for the action at a path.
+    ChooseActionFor { at: ActionPath },
+    ChooseKind { kind: str },
+    RemoveAction { at: ActionPath },
+    EnterAction { step: PathStep },
+    LeaveAction,
+    SetSetting { at: ActionPath, key: str, value: Option<oc.engine.Value> },
+    TypeSetting { at: ActionPath, key: str, text: str },
+    /// Change one line of a text with more than one line.
+    TypeLine { at: ActionPath, key: str, line: u64, text: str },
+    TypeNumber { at: ActionPath, key: str, text: str },
+    /// Add a value to a list of choices, or remove it.
+    ToggleListed { at: ActionPath, key: str, value: str },
+    MoveItem { at: ActionPath, key: str, from: u64, to: u64 },
+    SetFunctionTitle { at: ActionPath, key: str, index: u64, text: str },
+    SetDirection { at: ActionPath, reversed: bool },
+    /// Edit the two turns of a knob function as one action, or one of them.
+    SetFunctionSide { side: TurnSide },
+    RecordHotkey { at: ActionPath, key: str },
+    ChooseFile { at: ActionPath, key: str },
+    AddFolderFor { at: ActionPath, key: str },
+    Resolve { kind: str },
     TestAction { control: oc.core.ControlId, gesture: oc.engine.GestureKind },
 
     // Device settings
@@ -69,10 +136,8 @@ pub enum Msg {
     ToggleHaptic,
     SetKnobLightMode { mode: oc.engine.KnobLightMode },
     SetKnobLightBrightness { value: u8 },
-    SetKnobLightColor { index: u64, hex: u32 },
 
     // Page background
-    SetBackgroundFill { hex: u32 },
     PickBackgroundImage,
     SetBackgroundFit { fit: oc.engine.BackgroundFit },
     ClearBackground,
@@ -90,17 +155,13 @@ pub enum Msg {
     DragPageMove { index: u64, drow: i64 },
     DragPageEnd,
 
-    // Multi-action step list editing
-    MoveStep { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, from: u64, to: u64 },
-    RemoveStep { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, index: u64 },
-    AddStep { control: oc.core.ControlId, gesture: oc.engine.GestureKind, key: str, kind: str },
-
     // Edit & clipboard
     Undo,
     Redo,
     CopyControl,
     PasteControl,
     ClearControl,
+    CopyToAllPages,
 
     // Modals, pickers, palette
     OpenSheet { sheet: ActiveModal },
@@ -109,6 +170,7 @@ pub enum Msg {
     SetPaletteQuery { text: str },
     PaletteMove { delta: i64 },
     PaletteAccept,
+    PaletteRun { index: u64 },
     OpenSettings { pane: SettingsPane },
     SetSettingsPane { pane: SettingsPane },
     SetShellAppearance { appearance: ShellAppearance },
@@ -119,14 +181,12 @@ pub enum Msg {
     OpenIconPicker,
     SetIconQuery { text: str },
     SetIconTabRecent { recent: bool },
-    OpenFontPicker,
+    OpenFontPicker { default_of: Option<str> },
     SetFontQuery { text: str },
-    OpenAppPicker { gesture: oc.engine.GestureKind, setting_key: str },
+    OpenAppPicker { target: AppTarget },
     SetAppQuery { text: str },
-    SelectApp { value: str },
-    OpenFillPicker,
-    OpenTitleColorPicker,
-    OpenKnobColorPicker { index: u64 },
+    ChooseApp { index: u64 },
+    ChooseOtherApp,
     SetModalInput { text: str },
     ConfirmModal,
     CloseModal,
@@ -139,5 +199,29 @@ pub enum Msg {
     // Status & lifecycle
     DismissProblem { index: u64 },
     ClearNotice,
+    ShowFile { path: str },
+    CopyDiagnostics,
+    OpenLink { url: str },
     Quit,
+}
+
+/// Field of a change to a text. All the letters that go to one field are one step of the history.
+pub fn Msg.typed_field(m: Msg) -> Option<str> {
+    match m {
+        .SetFaceTitle { .. } => .Some("title"),
+        .TypeSetting { at, key, .. } | .TypeLine { at, key, .. } | .TypeNumber { at, key, .. } => .Some("${at.id()}/${key}"),
+        .SetFunctionTitle { at, key, index, .. } => .Some("${at.id()}/${key}.${index}.title"),
+        .TypeColour { target, .. } => .Some(target.field()),
+        .TypeTitleSize { .. } => .Some("title-size"),
+        .TypeDefaultTitleSize { .. } => .Some("default-title-size"),
+        _ => .None,
+    }
+}
+
+/// Name of the text field of a colour.
+pub fn ColourTarget.field(t: ColourTarget) -> str {
+    match t {
+        .Setting { at, key } => "${at.id()}/${key}",
+        _ => "colour",
+    }
 }

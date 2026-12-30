@@ -82,7 +82,7 @@ pub fn load_starters(assets_dir: str) -> Vec<StarterOption> needs { std.sys.Fs }
     out
 }
 
-priv fn scan_apps_dir(dir: str, mut out: Vec<InstalledApp>) needs { std.sys.Fs } {
+priv fn scan_apps_dir(dir: str, mut out: Vec<InstalledApp>) needs { std.sys.Fs, oc.sys.Native } {
     if !oc.engine.fs_exists(dir) { return }
     let entries_opt: Option<Vec<std.sys.DirEntry>> = try { std.sys.Fs.list(dir)? }
     let .Some(entries) = move entries_opt else { return }
@@ -96,14 +96,15 @@ priv fn scan_apps_dir(dir: str, mut out: Vec<InstalledApp>) needs { std.sys.Fs }
                 false
             }
             if !dup {
-                out.push(InstalledApp { name, bundle_id: "", path })
+                let bundle_id = match oc.sys.application_info(path) { .Some(info) => info.1.clone(), .None => "" }
+                out.push(InstalledApp { name, bundle_id, path })
             }
         }
     }
 }
 
 /// Scan standard macOS application directories for the Application picker.
-pub fn scan_installed_apps(home: str) -> Vec<InstalledApp> needs { std.sys.Fs } {
+pub fn scan_installed_apps(home: str) -> Vec<InstalledApp> needs { std.sys.Fs, oc.sys.Native } {
     let out: Vec<InstalledApp> = []
     scan_apps_dir("/Applications", mut out)
     scan_apps_dir("/System/Applications", mut out)

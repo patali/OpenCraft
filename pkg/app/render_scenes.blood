@@ -1,0 +1,85 @@
+/// Scenes for `--headless-render`. Each one shows a part of the window with real kinds of actions.
+namespace oc.app
+
+/// Bring the window to the scene with this name. False if there is no such scene.
+pub fn ViewState.show_scene(mut s: ViewState, name: str) -> bool {
+    let key = oc.core.ControlId.new(.Key, 7u8)
+    let knob = oc.core.ControlId.new(.Knob, 2u8)
+    match name {
+        "none" | "live" => {},
+        "palette" => s.modal = .Palette,
+        "icons" => s.modal = .IconPicker,
+        "fonts" => s.modal = .FontPicker,
+        "applications" => s.modal = .ApplicationPicker,
+        "colour" => s.modal = .ColourPicker,
+        "settings" => s.modal = .Settings,
+        "settings-general" => s.show_settings(.General),
+        "settings-shortcuts" => s.show_settings(.Shortcuts),
+        "settings-about" => s.show_settings(.About),
+        "first-start" => s.modal = .FirstStart,
+        "ready" => s.modal = .ReadyProfiles,
+        "library" => s.modal = .ActionLibrary,
+        "style" => s.modal = .KeyDesign,
+        "style-states" => {
+            s.show_new_action(key, .Press, oc.actions.KIND_TOGGLE)
+            s.modal = .KeyDesign
+        },
+        "details" => s.modal = .ActionDetails,
+        "toggle" => s.show_new_action(key, .Press, oc.actions.KIND_TOGGLE),
+        "sequence" => {
+            s.show_new_action(key, .Press, oc.actions.KIND_SEQUENCE)
+            let list = ActionPath.root(key, .Press)
+            for i in 0u64..3u64 {
+                let _set = s.choose_kind(list.child(PathStep.at("actions", i)), if i == 1u64 { oc.actions.KIND_PAGE } else { oc.actions.KIND_OPEN_APPLICATION })
+            }
+        },
+        "sequence-step" => {
+            let _list = s.show_scene("sequence")
+            s.sheet_steps = [PathStep.at("actions", 1u64)]
+        },
+        "functions" => {
+            s.show_new_action(knob, .Push, oc.actions.KIND_KNOB_FUNCTIONS)
+            let _set = s.choose_kind(ActionPath.root(knob, .Push).child(PathStep.turn("functions", 0u64, .Pair)), oc.actions.KIND_DEVICE_BRIGHTNESS)
+        },
+        "function" => {
+            let _knob = s.show_scene("functions")
+            s.sheet_steps = [PathStep.turn("functions", 0u64, .Pair)]
+        },
+        "knob" => s.select_control(knob),
+        "bar" => s.select_control(oc.core.ControlId.new(.BarPanel, 2u8)),
+        "unassigned" => if s.selected_control is .Some(cid) { s.set_open_card(cid, .Some(.DoublePress)) },
+        "profiles" => s.modal = .ProfileSwitcher,
+        "profile" => {
+            if s.active_profile is .Some(id) { s.modal_target_profile = id.clone() }
+            s.modal = .ProfileSheet
+        },
+        "removal" => {
+            s.removal = .Page { id: s.active_page_id() }
+            s.modal = .Confirm
+        },
+        "sidebar" => s.shell.panes.sidebar_visible = true,
+        "focus" => s.shell.panes.inspector_visible = false,
+        "device" => s.select_device(),
+        "page" => s.select_page(),
+        "folder" => {
+            if s.folders.len() > 0u64 { s.location.open = [s.folders[0u64].id] }
+            s.select_page()
+        },
+        "problem" => s.push_problem("The device shows a different page now. Choose the file again."),
+        _ => return false,
+    }
+    true
+}
+
+priv fn ViewState.show_settings(mut s: ViewState, pane: SettingsPane) {
+    s.modal = .Settings
+    s.shell.settings_pane = pane
+}
+
+/// A control with a new action, and the sheet of that action.
+priv fn ViewState.show_new_action(mut s: ViewState, control: oc.core.ControlId, gesture: oc.engine.GestureKind, kind: str) {
+    s.select_control(control)
+    let _set = s.choose_kind(ActionPath.root(control, gesture), kind)
+    s.set_open_card(control, .Some(gesture))
+    s.modal = .ActionDetails
+}
