@@ -804,7 +804,7 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
 
         v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.shell.panes.sidebar_visible {
-                v.row("workspace", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets.all(STUDIO_GAP) }) { mut v =>
+                v.row("workspace", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: STUDIO_GAP, top: WINDOW_BUTTONS_H, right: STUDIO_GAP, bottom: STUDIO_GAP, specified: true } }) { mut v =>
                     draw_sidebar(mut v, s, p, mode)
                     draw_sidebar_edge(mut v, p)
                 }

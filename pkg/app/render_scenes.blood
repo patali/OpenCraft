@@ -89,7 +89,11 @@ pub fn ViewState.show_scene(mut s: ViewState, name: str) -> bool {
         "message" => s.tell("Key 8 is copied"),
         "focus" => s.shell.panes.inspector_visible = false,
         "device" => s.select_device(),
-        "page" => s.select_page(),
+        "page" => {
+            // A page that is not the first one has the longer button text.
+            s.first_page = s.pages.len() - 1u64
+            s.select_page()
+        },
         "folder" => {
             if s.folders.len() > 0u64 { s.location.open = [s.folders[0u64].id] }
             s.select_page()

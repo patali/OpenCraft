@@ -222,7 +222,7 @@ priv fn card_row(mut v: ui.View<Msg>, z: Studio, key: str, body: |mut ui.View<Ms
 }
 
 /// Name of a page or a folder. A click changes it.
-priv fn draw_name_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studio, item: Named, name: str) {
+priv fn draw_name_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studio, item: Named, name: str, after: |mut ui.View<Msg>| -> ()) {
     card_row(mut v, z, "a") { mut v =>
         if s.editing_name(item, .Card) {
             draw_name_field(mut v, s, p, z.fixed(CELL_H), z.font(TYPE_BODY, ui.FACE_REGULAR))
@@ -235,6 +235,7 @@ priv fn draw_name_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studio, 
                 v.text("t", name, txt)
             }
         }
+        after(mut v)
     }
 }
 
@@ -242,11 +243,12 @@ priv fn draw_page_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Them
     let index = s.location.page
     let name = s.active_page_name()
     studio_card(mut v, p, mode, z, "page", "Page ${index + 1u64} of ${s.pages.len()}", .None) { mut v =>
-        draw_name_row(mut v, s, p, z, .Page { id: s.active_page_id() }, name)
+        draw_name_row(mut v, s, p, z, .Page { id: s.active_page_id() }, name) { mut v =>
+            studio_button(mut v, p, z, "first", if index == s.first_page { "First" } else { "Make first" }, .Standard, index != s.first_page, .SetFirstPage { index })
+        }
         card_row(mut v, z, "b") { mut v =>
             studio_symbol_button(mut v, p, z, "back", "chevron.left", "Move the page up", index > 0u64, .MovePage { from: index, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
             studio_symbol_button(mut v, p, z, "next", "chevron.right", "Move the page down", index + 1u64 < s.pages.len(), .MovePage { from: index, to: index + 1u64 })
-            studio_button(mut v, p, z, "first", if index == s.first_page { "First" } else { "Make first" }, .Standard, index != s.first_page, .SetFirstPage { index })
             studio_button(mut v, p, z, "copy", "Duplicate", .Standard, true, .DuplicatePage { index })
             studio_button(mut v, p, z, "delete", "Remove…", .Ghost, s.pages.len() > 1u64, .AskRemoval { removal: .Page { id: s.active_page_id() } })
         }
@@ -257,7 +259,7 @@ priv fn draw_folder_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Th
     let index = for i in 0u64..s.folders.len() { if s.folders[i].id == id { break i } } else { return }
     let name = s.folders[index].name
     studio_card(mut v, p, mode, z, "page", "Folder ${index + 1u64} of ${s.folders.len()}", .None) { mut v =>
-        draw_name_row(mut v, s, p, z, .Folder { id }, name)
+        draw_name_row(mut v, s, p, z, .Folder { id }, name) { mut v => }
         card_row(mut v, z, "b") { mut v =>
             studio_symbol_button(mut v, p, z, "back", "chevron.left", "Move the folder up", index > 0u64, .MoveFolder { id, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
             studio_symbol_button(mut v, p, z, "next", "chevron.right", "Move the folder down", index + 1u64 < s.folders.len(), .MoveFolder { id, to: index + 1u64 })

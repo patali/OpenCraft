@@ -323,12 +323,53 @@ test "a click on the drawn deck selects the control painted there" {
     }
 }
 
+test "the pointer drags an action from the library onto a key" {
+    for size in [(WINDOW_WIDTH, WINDOW_HEIGHT), (1280.0, 860.0)] {
+        for has_sidebar in [false, true] {
+            let s = make_sample_state()
+            s.shell.panes.sidebar_visible = has_sidebar
+            s.view_size = ui.Size { w: size.0, h: size.1 }
+            s.modal = .ActionLibrary
+            let sh = ui.FakeShell {}
+            let scene = ui.Scene.open<Msg>(256u64, size.0, size.1)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let row = ui.key("root").child("library_sheet").child("mid").child("card").child("body").child("library").child("lib_scroll").child("group_System").index(0u64)
+            let .Some(r) = scene.rect_of(row) else { assert false; return }
+
+            let rig = deck_rig(s.theme_mode)
+            let z = studio_of(s, size.0, size.1)
+            let layout = oc.engine.DeviceLayout.from_descriptor(oc.core.descriptors()[0u64])
+            let key = oc.core.ControlId.new(.Key, 10u8)
+            let .Some(slot) = surface_slot(layout, oc.core.SurfaceId.new(.KeyFace, 10u8), rig) else { assert false; return }
+            let to_x = z.mid_x + slot.u * rig.scale_at(slot.row.y) * z.f
+            let to_y = z.deck_y + (slot.row.y + slot.row.h * 0.4) * z.f
+            let from_x = r.x + SPACE_24
+            let from_y = r.y + r.h * 0.5
+            scene.input_with(mut s, .Move { x: from_x, y: from_y }, draw, update)
+            scene.input_with(mut s, .Down { x: from_x, y: from_y }, draw, update)
+            for i in 1u64..11u64 {
+                let part = i.to_f32() / 10.0
+                scene.input_with(mut s, .Move { x: from_x + (to_x - from_x) * part, y: from_y + (to_y - from_y) * part }, draw, update)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            }
+            assert s.action_drag is .Some(_)
+            scene.input_with(mut s, .Up { x: to_x, y: to_y }, draw, update)
+            assert s.action_drag is .None
+            assert s.selected_control == .Some(key)
+            assert s.root_action(key, .Press) is .Some(_) || !s.pending_commands.is_empty()
+        }
+    }
+}
+
 test "a click on a page in the sidebar shows that page" {
     let s = make_sample_state()
     s.shell.panes.sidebar_visible = true
     let sh = ui.FakeShell {}
     let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(panel) = scene.rect_of(ui.key("root").child("shell").child("workspace").child("sidebar")) else { assert false; return }
+    // The close, minimise and zoom buttons end 23 points below the top edge of the window.
+    assert panel.y > 23.0
     let row = ui.key("root").child("shell").child("workspace").child("sidebar").child("tree").child("page_1")
     let .Some(r) = scene.rect_of(row) else { assert false; return }
     s.pending_commands.clear()
@@ -501,7 +542,7 @@ test "the help line follows the drag, the selection and the open folder" {
     send(mut s, .SelectPage)
     s.location = oc.engine.Location { page: 0u64, open: [10u64] }
     assert s.help_text().contains("“Home”")
-    assert s.help_text().contains("no Back key")
+    assert s.help_text().contains("No Back key")
 }
 
 test "the icon picker has the groups of the icons, a search and the newest icons" {

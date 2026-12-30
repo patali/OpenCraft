@@ -28,8 +28,10 @@ pub fn ViewState.help_text(s: ViewState) -> str {
     if s.scope == .Device { return HELP_DEVICE }
     if s.scope == .Page {
         if s.location.last_folder() is .None { return HELP_BACKGROUND }
-        let back = if s.location_has_back() { "" } else { " This folder has no Back key. On the device, “Next page” or a different profile closes it." }
-        return "The knobs, the touch bar and the background are those of page “${s.page_name(s.location.page)}”.${back}"
+        let page = s.page_name(s.location.page)
+        if s.location_has_back() { return "The knobs, the touch bar and the background are those of page “${page}”." }
+        // One line of the status line holds this text.
+        return "No Back key: “Next page” or a different profile closes it. Knobs, bar, background: page “${page}”."
     }
     HELP_NORMAL
 }
