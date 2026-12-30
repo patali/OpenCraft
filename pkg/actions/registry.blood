@@ -6,11 +6,40 @@ pub const GROUP_NAVIGATION: str = "Navigation"
 pub const GROUP_LOGIC: str = "Logic"
 pub const GROUP_DEVICE: str = "Device"
 
-pub const NO_PERMISSION_TEXT: str =
-    "OpenCraft needs Accessibility permission to send keys or mouse events. Allow it in System Settings, under Privacy & Security, then Accessibility."
+pub const PERMISSION_STATUS_TEXT: str = "OpenCraft needs the Accessibility permission to send keys and mouse events."
+pub const PERMISSION_BUTTON: str = "Give the permission"
 
+/// The problem of an action that did not send its keys or mouse events. All kinds send the same
+/// text, so that the window shows it one time.
+pub fn no_permission_text() -> str {
+    "OpenCraft did not send the keys or mouse events, because it does not have the Accessibility permission. Select the control, and click \"${PERMISSION_BUTTON}\" below the action."
+}
+
+/// The text for a setting that an action cannot use: the name of the kind, the label of the field,
+/// and what the user must do.
 pub fn setting_problem(kind: str, field_key: str) -> str {
-    "Action ${kind}: check the value of field \"${field_key}\"."
+    let name = "This action"
+    let what = "correct the settings"
+    for d in all_kind_descriptions() {
+        if d.kind != kind { continue }
+        name = d.name.clone()
+        for f in d.fields {
+            if f.key == field_key { what = field_advice(f) }
+        }
+    }
+    "${name}: ${what}."
+}
+
+priv fn field_advice(f: oc.engine.Field) -> str {
+    match f.input {
+        .Integer { min, max } => "set the field \"${f.label}\" to a number from ${min} to ${max}",
+        .Choice { .. } | .RuntimeChoice | .RuntimeChoiceList | .Profile | .Folder => "select a value in the field \"${f.label}\"",
+        .Toggle => "set the field \"${f.label}\" to On or Off",
+        .Hotkey => "record a hotkey in the field \"${f.label}\"",
+        .TurnList => "select the functions in the field \"${f.label}\" again",
+        .Action | .ActionList | .TimedActionList => "select the action in the field \"${f.label}\" again",
+        .Text | .LongText | .Colour | .Path { .. } => "type a value in the field \"${f.label}\"",
+    }
 }
 
 pub fn make_field(move key: str, move label: str, move input: oc.engine.InputType) -> oc.engine.Field {
@@ -56,6 +85,14 @@ pub fn setting_get(settings: [(str, oc.engine.Value)], key: str) -> Option<view 
 pub fn read_nonblank(kind: str, settings: [(str, oc.engine.Value)], key: str) -> Result<str, str> {
     match setting_get(settings, key) {
         .Some(.Text(s)) if !s.trim().is_empty() => .Ok(s.clone()),
+        _ => .Err(setting_problem(kind, key)),
+    }
+}
+
+/// Text that can be only spaces.
+pub fn read_required_text(kind: str, settings: [(str, oc.engine.Value)], key: str) -> Result<str, str> {
+    match setting_get(settings, key) {
+        .Some(.Text(s)) if !s.is_empty() => .Ok(s.clone()),
         _ => .Err(setting_problem(kind, key)),
     }
 }
@@ -118,28 +155,26 @@ pub fn expand_home_setting(path: str) -> str needs { std.sys.Env } {
     }
 }
 
-/// Complete ordered list of all 27 built-in action kind descriptions.
+/// All 27 built-in action kinds. The library shows the groups in the order of their first kind.
 pub fn all_kind_descriptions() -> Vec<oc.engine.KindDescription> {
     [
-        // Open group (4)
         desc_open_application(),
         desc_quit_application(),
         desc_open_url(),
         desc_shell_command(),
-        // Key group (6)
         desc_hotkey(),
         desc_hold_hotkey(),
         desc_type_text(),
         desc_media_key(),
         desc_mouse(),
         desc_mac_function(),
-        // Audio / Sound group (5)
         desc_volume(),
+        desc_screen_off(),
+        desc_device_brightness(),
         desc_microphone_mute(),
         desc_sound_output(),
         desc_play_sound(),
         desc_stop_sound(),
-        // Flow / Navigation / Logic / Device group (10)
         desc_page(),
         desc_profile(),
         desc_open_folder(),
@@ -148,9 +183,6 @@ pub fn all_kind_descriptions() -> Vec<oc.engine.KindDescription> {
         desc_sequence(),
         desc_cycle(),
         desc_knob_functions(),
-        desc_screen_off(),
-        desc_device_brightness(),
-        // Time group (2)
         desc_timer(),
         desc_clock(),
     ]

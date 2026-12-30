@@ -4,7 +4,7 @@ An action is the work that OpenCraft does when you operate a control. This
 chapter gives each action kind and its settings. The procedure to set an
 action is in [Configure a key](first-key.md#4-set-an-action).
 
-The action kinds are in four groups. The [library](#the-library) and the
+The action kinds are in five groups. The [library](#the-library) and the
 menu of the action kinds show the groups and the kinds in this order:
 
 | Group | Action kind | Needs the Accessibility permission |
@@ -15,15 +15,21 @@ menu of the action kinds show the groups and the kinds in this order:
 | System | [Run a shell command](#run-a-shell-command) | No |
 | System | [Send a hotkey](#send-a-hotkey) | Yes |
 | System | [Hold a hotkey](#hold-a-hotkey) | Yes |
+| System | [Type text](#type-text) | Yes |
 | System | [Mouse event](#mouse-event) | Yes |
 | System | [Mac system function](#mac-system-function) | Only for Launchpad, Screenshot, Lock and Show desktop |
-| System | [Type text](#type-text) | Yes |
 | Media | [Media key](#media-key) | Yes |
 | Media | [Sound volume](#sound-volume) | No |
+| Media | [Microphone mute](#microphone-mute) | No |
+| Media | [Sound output](#sound-output) | No |
+| Media | [Play a sound](#play-a-sound) | No |
+| Media | [Stop all sound](#stop-all-sound) | No |
 | Device | [Screen off](#screen-off) | No |
 | Device | [Device brightness](#device-brightness) | No |
 | Navigation | [Change the page](#change-the-page) | No |
 | Navigation | [Select a profile](#select-a-profile) | No |
+| Navigation | [Open a folder](#open-a-folder) | No |
+| Navigation | [Back](#back) | No |
 | Logic | [Toggle](#toggle) | Only for the actions that it contains |
 | Logic | [Sequence of actions](#sequence-of-actions) | Only for the actions that it contains |
 | Logic | [Action cycle](#action-cycle) | Only for the actions that it contains |

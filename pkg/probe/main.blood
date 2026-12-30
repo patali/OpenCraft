@@ -1,9 +1,5 @@
 namespace oc.probe
 
-priv fn usage_text() -> str {
-    "opencraft-probe (Blood) - StreamDock hardware bring-up\n\nUSAGE:\n    opencraft-probe <command> [options]\n\nCOMMANDS:\n    list | ls            Enumerate HID devices and flag known controllers\n    identify | info      Open the device, show its identity, firmware, surfaces and controls\n    test                 Draw slot numbers on surfaces, then show decoded input events\n    listen               Show decoded input events only\n    draw <slot> <rrggbb> Paint the surface of one slot a solid colour\n    clear [slot]         Clear one slot, or all slots\n    background | bg      Draw a test pattern or --file <path> on the background\n    raw                  Hexdump raw input reports (--save <file>, --note <text>, --draw)\n    record               Record each gesture to --out <dir> (--from <step>)\n    send <name> [args]   Send one command: brightness, knob-colors, knob-brightness,\n                         sleep, keep-alive, start, commit, haptic on|off\n    bars                 Draw each bar panel with an edge diagnostic pattern\n    wide <slot>          Send a pattern wider than the surface (--size <w>x<h>)\n    repaint              Draw two icon sets repeatedly and print timing summary\n    help                 Show this help text\n\nOPTIONS:\n    --seconds <n>        Listen duration (default: 30 for test, 15 for listen, 10 for raw)\n    --brightness <0-100> Display brightness for start sequence (default: 80)\n    --mode <0-9>         Send MOD before start sequence in test\n    --keep               In test: leave pattern on screen instead of sending DC+HAN\n    --no-wake-draw       Skip redraw on detected sleep wake\n    --verbose            Also print acknowledgements\n    --keep-alive <n>     Keep-alive interval in seconds (0 disables)\n    --hold <n>           Hold connection after draw/send commands\n    --no-init            Skip start sequence before drawing\n    --file <path>        Image file for background\n    --quality <1-100>    JPEG quality\n    --with-surfaces      Also draw slot numbers after background\n    --clear              Clear background\n    --init               Send start sequence before background\n    --each <n>           Seconds between send steps (default: 5)\n    --wait-key           Wait for a key press before each step\n    --size <w>x<h>       Image size for wide\n    --format png|jpeg    Override format for wide/repaint\n    --with-bars          Also draw edge pattern on other bar panels in wide\n    --count <n>          Number of repaints (default: 20)\n    --one <slot>         Repaint only one slot\n    --pause <ms>         Pause between repaints (default: 0)\n    --out <dir>          Output directory for record\n    --from <step>        Starting step (1-based) for record\n\nNOTE: quit VSD Craft first. Two applications must not operate one device at the same time."
-}
-
 pub fn describe_descriptor(d: oc.core.Descriptor) -> str {
     let out = "\n  surfaces: ${d.surfaces.len()}\n"
     for s in d.surfaces {
@@ -11,7 +7,7 @@ pub fn describe_descriptor(d: oc.core.Descriptor) -> str {
             .Some(sl) => "slot ${pad_left("$sl", 2u64)}",
             .None => "no slot",
         }
-        out.push("    ${pad_right(s.id.label(), 14u64)} ${slot_txt}  ${pad_left("${s.width}", 3u64)} x ${pad_right("${s.height}", 3u64)}  at ${pad_left("${s.x}", 3u64)}, ${pad_right("${s.y}", 3u64)}  ${pad_right(s.format.name(), 4u64)}  turned ${s.rotation.degrees()} deg\n")
+        out.push("    ${pad_right(s.id.label(), 14u64)} ${slot_txt}  ${pad_left("${s.width}", 3u64)} x ${pad_right("${s.height}", 3u64)}  at ${pad_left("${s.x}", 3u64)}, ${pad_right("${s.y}", 3u64)}  ${pad_right(s.format.name(), 4u64)}  turned ${s.rotation.degrees()}°\n")
     }
     out.push("\n  controls: ${d.controls.len()}\n")
     for c in d.controls {
@@ -39,31 +35,41 @@ pub fn describe_descriptor(d: oc.core.Descriptor) -> str {
     out
 }
 
+/// The control, the gesture and the coordinates of `ev` in columns. A control with a surface also
+/// gets its slot, because `test` draws the slot number on each surface.
 pub fn describe_event(d: oc.core.Descriptor, ev: oc.core.InputEvent) -> str {
     let detail = match ev.gesture {
-        .Tap { x } | .TouchStart { x } => " x=${x}",
-        .TouchPoint { x, y } => " (${x}, ${y})",
+        .Tap { x } | .TouchStart { x } => "x=${x}",
+        .TouchPoint { x, y } => "(${x}, ${y})",
         _ => "",
     }
-    let slot_txt = match d.control(ev.control) {
-        .Some(c) => match c.surface {
-            .Some(sid) => match d.surface(sid) {
-                .Some(s) => match s.slot {
-                    .Some(sl) => " [slot ${sl}]",
-                    .None => "",
-                },
-                .None => "",
-            },
-            .None => "",
-        },
-        .None => "",
+    let slot_txt = ""
+    if d.control(ev.control) is .Some(c) && c.surface is .Some(id) && d.surface(id) is .Some(s) && s.slot is .Some(slot) {
+        slot_txt = "slot ${slot}"
     }
-    "${ev.control.label()}${slot_txt}: ${ev.gesture.name()}${detail}"
+    let line = "${pad_right(ev.control.label(), 12u64)} ${pad_right(ev.gesture.name(), 12u64)} ${pad_right(detail, 11u64)} ${slot_txt}"
+    line.trim_end()
 }
 
 priv fn open_first_device() -> oc.core.Device needs { oc.core.HidTransport, std.sys.Stdio } fails { Error } {
     let found = try { oc.core.HidTransport.list_devices()? } catch { e => fail .Device { err: e } }
-    let chosen = try { oc.core.select_device(found)? } catch { e => fail .Device { err: e } }
+    let chosen = try {
+        oc.core.select_device(found)?
+    } catch {
+        oc.core.DeviceError.DeviceNotFound => {
+            eprintln("No known StreamDock device found.\n")
+            eprintln("Checklist:")
+            eprintln("  - is the device plugged in?")
+            eprintln("  - is VSD Craft still running and holding the interface?")
+            eprintln("  - run 'opencraft-probe list' to see what is on the bus")
+            fail .Io { message: "device not found" }
+        },
+        oc.core.DeviceError.NoVendorInterface => {
+            explain_no_vendor_interface(found)
+            fail .Device { err: .NoVendorInterface }
+        },
+        e => fail .Device { err: e },
+    }
     println("  device : ${chosen.label()} (0x${format_hex_upper4(chosen.vid)}:0x${format_hex_upper4(chosen.pid)})")
     if chosen.serial is .Some(ser) {
         println("  serial : ${ser}")
@@ -72,13 +78,45 @@ priv fn open_first_device() -> oc.core.Device needs { oc.core.HidTransport, std.
     try { oc.core.Device.open(chosen)? } catch { e => fail .Device { err: e } }
 }
 
+priv fn explain_no_vendor_interface(found: [oc.core.Found]) needs { std.sys.Stdio } {
+    eprintln("A known StreamDock device is connected, but it has no vendor interface.\n")
+    eprintln("Interfaces of the known device:")
+    for f in found {
+        if f.descriptor().is_some() {
+            eprintln("  - interface ${f.interface} / usage page 0x${format_hex_upper4(f.usage_page)}")
+        }
+    }
+    eprintln("\nOpenCraft opens only the vendor interface. It does not open the")
+    eprintln("keyboard interface, and it does not need Input Monitoring.")
+    eprintln("Connect the device again. If the error stays, run")
+    eprintln("'opencraft-probe list' and look at the interfaces.")
+}
+
+/// The firmware version as text for a person and for the header of a recording.
+priv fn firmware_text(dev: oc.core.Device) -> str needs { oc.core.HidTransport } {
+    let version = try { dev.firmware_version()? }
+    match move version {
+        .Ok(v) if !v.is_empty() => v,
+        _ => "(unavailable)",
+    }
+}
+
+priv fn size_against_limit(data: [u8]) -> str {
+    let side = if data.len() > 0xFFFFu64 { "above" } else { "below" }
+    "${data.len()} bytes (${side} the 2-byte length limit of 65535)"
+}
+
+priv fn brightness_of(args: Args) -> u8 fails { Error } {
+    args.number("--brightness", 0u64, 100u64)?.unwrap_or(DEFAULT_BRIGHTNESS.to_u64()).to_u8()
+}
+
 priv fn begin_draw(dev: oc.core.Device, args: Args) needs { oc.core.HidTransport, std.sys.Stdio } fails { Error } {
     if args.has("--no-init") {
         println("  start  : none (--no-init)")
     } else {
-        let b = args.number("--brightness", 0u64, 100u64)?.unwrap_or(DEFAULT_BRIGHTNESS.to_u64()).to_u8()
+        let b = brightness_of(args)?
         try { dev.start(b)? } catch { e => fail .Device { err: e } }
-        println("  start  : DIS, brightness ${b}%, clear all slots, commit")
+        println("  start  : DIS, brightness ${b}%, the clear command for all slots, the commit")
     }
 }
 
@@ -95,7 +133,7 @@ priv fn cmd_list() needs { oc.core.HidTransport, std.sys.Stdio } fails { Error }
         }
         let vp = "${format_hex_upper4(f.vid)}:${format_hex_upper4(f.pid)}"
         let up = "0x${format_hex_upper4(f.usage_page)}"
-        println("${pad_right(truncate_text(f.product, 22u64), 22u64)} ${pad_right(vp, 10u64)} ${pad_right("${f.interface}", 6u64)} ${pad_right(up, 7u64)} ${state}")
+        println("${pad_right(cut_text(f.product, 22u64), 22u64)} ${pad_right(vp, 10u64)} ${pad_right("${f.interface}", 6u64)} ${pad_right(up, 7u64)} ${state}")
     }
     println("\n${found.len()} HID device(s) on the bus.")
 }
@@ -104,12 +142,8 @@ priv fn cmd_identify() needs { oc.core.HidTransport, std.sys.Stdio } fails { Err
     let dev = open_first_device()?
     defer dev.close()
     println("  packet : ${dev.descriptor.packet_size} bytes")
-    let fw_res = try { dev.firmware_version()? }
-    match move fw_res {
-        .Ok(v) if !v.is_empty() => println("  firmware: ${v}"),
-        _ => println("  firmware: (unavailable)"),
-    }
-    println(describe_descriptor(dev.descriptor))
+    println("  firmware: ${firmware_text(dev)}")
+    print(describe_descriptor(dev.descriptor))
 }
 
 priv fn cmd_draw(rest: [str]) needs { oc.core.HidTransport, std.sys.Stdio } fails { Error } {
@@ -135,7 +169,10 @@ priv fn cmd_draw(rest: [str]) needs { oc.core.HidTransport, std.sys.Stdio } fail
 }
 
 priv fn cmd_clear(rest: [str]) needs { oc.core.HidTransport, std.sys.Stdio } fails { Error } {
-    let slot_opt: Option<u8> = if rest.is_empty() { .None } else { .Some(parse_slot(rest[0])?) }
+    let slot_opt: Option<u8> = .None
+    if !rest.is_empty() {
+        slot_opt = .Some(try { parse_slot(rest[0])? } catch { _ => fail .Usage { message: "usage: opencraft-probe clear [slot]" } })
+    }
     let dev = open_first_device()?
     defer dev.close()
     match slot_opt {
@@ -156,14 +193,14 @@ priv fn cmd_clear(rest: [str]) needs { oc.core.HidTransport, std.sys.Stdio } fai
 }
 
 priv fn cmd_background(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Fs, std.sys.Stdio } fails { Error } {
-    let args = Args.parse(
-        rest,
-        ["--file", "--quality", "--hold", "--keep-alive"],
-        ["--with-surfaces", "--clear", "--init"],
-    )?
-    let quality = args.number("--quality", 1u64, 100u64)?.unwrap_or(oc.core.BACKGROUND_JPEG_QUALITY.to_u64()).to_u8()
-    let file_bytes: Option<Vec<u8>> = match args.text("--file") {
-        .Some(path) => .Some(try { std.sys.Fs.read(path)? } catch { e => fail .Io { message: "cannot read ${path}: $e" } }),
+    let quality = std.num.min(std.num.max(flag_u64(rest, "--quality") ?? oc.core.BACKGROUND_JPEG_QUALITY.to_u64(), 1u64), 100u64).to_u8()
+    let file_path = flag_str(rest, "--file")
+    if file_path.is_none() && has_flag(rest, "--file") {
+        fail .Usage { message: "usage: opencraft-probe background --file <path>" }
+    }
+    // Read the file before the device opens, so that a wrong path stops the command early.
+    let file_bytes: Option<Vec<u8>> = match file_path {
+        .Some(path) => .Some(try { std.sys.Fs.read(path)? } catch { e => fail .Io { message: "cannot read ${path}: ${e.kind.message()}" } }),
         .None => .None,
     }
     let dev = open_first_device()?
@@ -171,7 +208,7 @@ priv fn cmd_background(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepC
     let .Some(bg) = dev.descriptor.background() else {
         fail .Usage { message: "this device has no background in its descriptor" }
     }
-    if args.has("--clear") {
+    if has_flag(rest, "--clear") {
         try {
             dev.clear_background()?
             dev.commit()?
@@ -185,10 +222,10 @@ priv fn cmd_background(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepC
         .Some(raw) => try { oc.core.render_background_file(raw, bg, quality)? } catch { e => fail .Device { err: e } },
         .None => try { oc.core.render_background_test(bg, quality)? } catch { e => fail .Device { err: e } },
     }
-    let limit_txt = if data.len() > 0xFFFFu64 { "above" } else { "below" }
-    println("  background: ${bg.width}x${bg.height} ${bg.format.name()}, quality ${quality}, ${data.len()} bytes (${limit_txt} 65535)")
-    if args.has("--init") {
+    println("  background: ${bg.width}x${bg.height} ${bg.format.name()}, quality ${quality}, ${size_against_limit(data)}")
+    if has_flag(rest, "--init") {
         try { dev.start(DEFAULT_BRIGHTNESS)? } catch { e => fail .Device { err: e } }
+        println("  init   : DIS, brightness ${DEFAULT_BRIGHTNESS}%, the clear command for all slots, the commit")
     }
     try {
         dev.send_background(data)?
@@ -197,176 +234,276 @@ priv fn cmd_background(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepC
         e => fail .Device { err: e }
     }
     println("  drawn  : background committed")
-    if args.has("--with-surfaces") {
+    if has_flag(rest, "--with-surfaces") {
         oc.core.SleepClock.sleep_ms(1000u64)
         let n = draw_slot_surfaces(dev)?
         println("  drawn  : ${n} surfaces committed on top")
     }
-    if args.number("--hold", 0u64, MAX_HOLD_SECS)? is .Some(sec) {
-        let ka = args.number("--keep-alive", 0u64, MAX_HOLD_SECS)?
-        let keeper = Keeper.new(ka)
+    if file_bytes.is_none() {
+        println("\nThe test pattern, upright: red square at the top left, green at the top right,")
+        println("blue at the bottom left, yellow at the bottom right. A white 1-pixel line at the edge.")
+        println("A grey line each 40 pixels. The text \"x,y\" gives the coordinates of a bright crossing.")
+    }
+    if flag_u64(rest, "--hold") is .Some(sec) {
+        let keeper = Keeper.new(.None)
         hold_connection(dev, sec, mut keeper)?
     }
 }
 
-priv fn cmd_test_or_listen(rest: [str], draw_mode: bool) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Stdio } fails { Error } {
-    let default_secs: u64 = if draw_mode { 30u64 } else { 15u64 }
-    let seconds = flag_u64(rest, "--seconds").unwrap_or(default_secs)
-    let brightness = flag_u64(rest, "--brightness").unwrap_or(DEFAULT_BRIGHTNESS.to_u64()).to_u8()
-    let mode: Option<u8> = match flag_u64(rest, "--mode") {
-        .Some(m) => .Some(m.to_u8()),
-        .None => .None,
-    }
-    let keep = has_flag(rest, "--keep")
-    let no_wake_draw = has_flag(rest, "--no-wake-draw")
-    let verbose = has_flag(rest, "--verbose")
-    let keep_alive = keep_alive_flag(rest)?
+/// What `test`, `listen` and `raw` do with the link.
+priv struct LinkRun {
+    seconds: u64,
+    until_enter: bool,
+    /// Draw the test pattern after each connection.
+    pattern: Option<Pattern>,
+    /// Draw it also after a sleep of the computer, as the engine does.
+    wake_draw: bool,
+    show: ReportView,
+}
 
-    let dev = open_first_device()?
-    let desc = dev.descriptor.clone()
-    let link = oc.core.Link.from_device(move dev)
-    defer link.close()
-    if keep_alive is .Some(secs) {
-        let iv: Option<u64> = if secs == 0u64 { .None } else { .Some(secs * 1_000_000_000u64) }
-        link.set_keep_alive_interval_ns(iv)
-    }
-    println("  alive  : ${describe_keep_alive(keep_alive)}")
-    let deadline = oc.core.SleepClock.now_ns() + seconds * 1_000_000_000u64
-    let last_err = ""
+@derive(Copy)
+priv struct Pattern {
+    mode: Option<u8>,
+    brightness: u8,
+}
 
-    while oc.core.SleepClock.now_ns() < deadline {
-        let ev_res = try { link.next_event(100u64)? }
-        match move ev_res {
+priv enum ReportView {
+    Events { verbose: bool },
+    /// Print the bytes, and add each report to the file `save`.
+    Bytes { save: Option<str> },
+}
+
+priv fn stamp(start_ns: u64) -> str needs { oc.core.SleepClock } {
+    "[${pad_left(one_decimal(oc.core.SleepClock.now_ns() - start_ns, 1_000_000_000u64), 6u64)}s]"
+}
+
+/// Draw the pattern and print the result. A failure does not stop the command: the link reports a
+/// lost device, and the next connection draws again.
+priv fn draw_on_link(mut link: oc.core.Link, pattern: Pattern, start_ns: u64) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Stdio } {
+    let drawn_at = oc.core.SleepClock.now_ns()
+    let result = try {
+        let dev = try { link.device_view()? } catch { e => fail Error.Device { err: e } }
+        draw_test_pattern(dev, pattern.mode, pattern.brightness)?
+    }
+    match move result {
+        .Ok(n) => {
+            link.finish_device_op(.None)
+            let ms = (oc.core.SleepClock.now_ns() - drawn_at) / 1_000_000u64
+            println("  ${stamp(start_ns)} drawn  : ${n} surfaces committed in ${ms} ms")
+        },
+        .Err(e) => {
+            if e is .Device { err } { link.finish_device_op(.Some(err.clone())) }
+            eprintln("  ${stamp(start_ns)} (draw failed: ${e.describe()})")
+        },
+    }
+}
+
+priv fn print_event(d: oc.core.Descriptor, data: [u8], verbose: bool) needs { std.sys.Stdio } {
+    match oc.core.decode(d, data) {
+        .Ack => if verbose { println("  ack") },
+        // Show it always: it can be a code that nobody measured yet.
+        .Unknown(raw) => println("  ? ${format_hex_spaced(raw[0u64..std.num.min(raw.len(), 24u64)])}"),
+        .Input(ev) => println("  ${describe_event(d, ev)}"),
+    }
+}
+
+priv fn append_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    let written = try { std.sys.Fs.write_all(fd, std.bytes.of_str(text))? }
+    std.sys.Fs.close(move fd)?
+    written?
+}
+
+/// Operate the link until the time ends or the person pushes Enter. Return the number of input
+/// reports.
+priv fn run_link(
+    mut link: oc.core.Link,
+    desc: oc.core.Descriptor,
+    run: LinkRun,
+) -> u64 needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let start = oc.core.SleepClock.now_ns()
+    let deadline = start + run.seconds * 1_000_000_000u64
+    let first = true
+    let lost_at: Option<u64> = .None
+    let last_error = ""
+    let reports: u64 = 0u64
+
+    while !(run.until_enter && EnterKey.take() == .Pressed) {
+        let now = oc.core.SleepClock.now_ns()
+        if now >= deadline { break }
+        let wait_ms = std.num.min((deadline - now) / 1_000_000u64, 100u64)
+        let event = try { link.next_event(wait_ms)? }
+        match move event {
             .Ok(.Connected) => {
-                last_err = ""
-                if draw_mode {
-                    let d = try { link.device_view()? } catch { e => fail .Device { err: e } }
-                    let n = draw_test_pattern(d, mode, brightness)?
-                    println("  drawn  : ${n} surfaces committed")
+                last_error = ""
+                if lost_at is .Some(lost) {
+                    let gone = one_decimal(oc.core.SleepClock.now_ns() - lost, 1_000_000_000u64)
+                    println("  ${stamp(start)} connected again, ${gone}s after the disconnection")
+                    lost_at = .None
                 }
+                if run.pattern is .Some(p) { draw_on_link(mut link, p, start) }
+                if first { println("") }
+                first = false
             },
             .Ok(.Woke { slept_ns }) => {
-                println("  wake detected: slept ${slept_ns / 1_000_000_000u64}s")
-                if draw_mode && !no_wake_draw && link.is_connected() {
-                    let d = try { link.device_view()? } catch { e => fail .Device { err: e } }
-                    let _ = draw_test_pattern(d, mode, brightness)?
+                println("  ${stamp(start)} wake detected: the computer slept ${one_decimal(slept_ns, 1_000_000_000u64)}s")
+                if run.wake_draw && link.is_connected() && run.pattern is .Some(p) {
+                    draw_on_link(mut link, p, start)
                 }
             },
             .Ok(.Disconnected) => {
-                last_err = ""
-                println("  disconnected. Waiting to reconnect.")
+                lost_at = .Some(oc.core.SleepClock.now_ns())
+                last_error = ""
+                println("  ${stamp(start)} disconnected. Waiting for the device to connect again.")
             },
             .Ok(.Input(data)) => {
-                match oc.core.decode(desc, data) {
-                    .Ack => if verbose { println("  ack") },
-                    .Unknown(raw) => {
-                        let end = std.num.min(raw.len(), 24u64)
-                        println("  ? ${oc.core.format_hex(raw[0u64..end])}")
+                reports += 1u64
+                match run.show {
+                    .Events { verbose } => print_event(desc, data, verbose),
+                    .Bytes { save } => {
+                        println("[${data.len()}] ${format_hex_spaced(data[0u64..std.num.min(data.len(), 32u64)])}")
+                        if save is .Some(path) {
+                            let ms = (oc.core.SleepClock.now_ns() - start) / 1_000_000u64
+                            try {
+                                append_text(path, "${oc.core.format_report_line(ms, data)}\n")?
+                            } catch {
+                                e => fail .Io { message: "cannot write ${path}: ${e.kind.message()}" }
+                            }
+                        }
                     },
-                    .Input(ev) => println("  ${describe_event(desc, ev)}"),
                 }
             },
             .Ok(.Timeout) => {},
             .Err(e) => {
-                let msg = e.describe()
-                if msg != last_err {
-                    eprintln("  (error, continuing: ${msg})")
-                    last_err = msg
+                let message = e.describe()
+                if message != last_error {
+                    eprintln("  ${stamp(start)} (error, continuing: ${message})")
+                    last_error = message
                 }
             },
         }
     }
-
-    if draw_mode {
-        if keep {
-            println("\nLeaving the test pattern on screen.")
-        } else {
-            let stopped = try { link.stop()? } catch { e => fail .Device { err: e } }
-            if stopped {
-                println("\nStopping: sent DC and HAN. The displays are dark.")
-            }
-        }
-    }
+    reports
 }
 
-priv fn cmd_raw(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Fs, std.sys.Stdio } fails { Error } {
-    let seconds = flag_u64(rest, "--seconds").unwrap_or(10u64)
-    let save_path = flag_str(rest, "--save")
-    let note = flag_str(rest, "--note").unwrap_or("")
-    let draw = has_flag(rest, "--draw")
-    let no_wake_draw = has_flag(rest, "--no-wake-draw")
+/// The link of `dev` with the interval of `--keep-alive`.
+priv fn link_with_keep_alive(move dev: oc.core.Device, setting: Option<u64>) -> oc.core.Link needs { oc.core.HidTransport, oc.core.SleepClock } {
+    let link = oc.core.Link.from_device(move dev)
+    if setting is .Some(secs) { link.set_keep_alive_interval_ns(.Some(secs * 1_000_000_000u64)) }
+    link
+}
+
+/// Close the device and send nothing. `Link.close` sends the stop sequence, and that sequence
+/// removes the pattern that `test --keep` must leave on the displays.
+priv fn release_link(move link: oc.core.Link) needs { oc.core.HidTransport } {
+    let device = std.mem.replace(mut link.device, .None)
+    if move device is .Some(d) { d.close() }
+    link.close()
+}
+
+priv fn cmd_test(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let seconds = flag_u64(rest, "--seconds") ?? 30u64
+    let brightness = flag_in_range(rest, "--brightness", 100u64)? ?? DEFAULT_BRIGHTNESS
+    let mode = flag_in_range(rest, "--mode", 9u64)?
     let keep_alive = keep_alive_flag(rest)?
 
     let dev = open_first_device()?
-    let fw_res = try { dev.firmware_version()? }
-    let fw = match move fw_res {
-        .Ok(v) => v,
-        .Err(_) => "(unavailable)",
-    }
-    let model = dev.descriptor.name
-    let buf = oc.core.recording_header(note, model, if fw.is_empty() { "(unavailable)" } else { fw })
-
-    let link = oc.core.Link.from_device(move dev)
-    defer link.close()
-    if keep_alive is .Some(secs) {
-        let iv: Option<u64> = if secs == 0u64 { .None } else { .Some(secs * 1_000_000_000u64) }
-        link.set_keep_alive_interval_ns(iv)
-    }
+    let desc = dev.descriptor.clone()
+    let link = link_with_keep_alive(move dev, keep_alive)
+    defer release_link(move link)
+    if mode is .Some(m) { println("  mode   : MOD ${m} before each draw") }
     println("  alive  : ${describe_keep_alive(keep_alive)}")
-    println("Hexdumping raw input reports for ${seconds}s.\n")
-    let start = oc.core.SleepClock.now_ns()
-    let deadline = start + seconds * 1_000_000_000u64
-    let saved: u64 = 0u64
-
-    while oc.core.SleepClock.now_ns() < deadline {
-        let ev_res = try { link.next_event(100u64)? }
-        match move ev_res {
-            .Ok(.Connected) => {
-                if draw {
-                    let d = try { link.device_view()? } catch { e => fail .Device { err: e } }
-                    let _ = draw_test_pattern(d, .None, DEFAULT_BRIGHTNESS)?
-                }
-            },
-            .Ok(.Woke { slept_ns }) => {
-                println("  wake detected: slept ${slept_ns / 1_000_000_000u64}s")
-                if draw && !no_wake_draw && link.is_connected() {
-                    let d = try { link.device_view()? } catch { e => fail .Device { err: e } }
-                    let _ = draw_test_pattern(d, .None, DEFAULT_BRIGHTNESS)?
-                }
-            },
-            .Ok(.Disconnected) => println("  disconnected. Waiting to reconnect."),
-            .Ok(.Input(data)) => {
-                let ms = (oc.core.SleepClock.now_ns() - start) / 1_000_000u64
-                let show_n = std.num.min(data.len(), 32u64)
-                println("[${data.len()}] ${format_hex_spaced(data[0u64..show_n])}")
-                if save_path.is_some() {
-                    buf.push("${oc.core.format_report_line(ms, data)}\n")
-                    saved += 1u64
-                }
-            },
-            .Ok(.Timeout) => {},
-            .Err(e) => eprintln("  (error, continuing: ${e.describe()})"),
-        }
-    }
-    if save_path is .Some(path) {
-        try { std.sys.write_text(path, buf)? } catch { e => fail .Io { message: "cannot write ${path}: $e" } }
-        println("\nSaved ${saved} report(s) to ${path}")
+    println("  light  : brightness ${brightness}%\n")
+    println("Each key face and each bar panel shows its slot number after the draw.")
+    println("Press keys / turn knobs / swipe the touch bar for ${seconds}s.")
+    println("You can disconnect and connect the cable. The probe draws again.\n")
+    let _ = run_link(mut link, desc, LinkRun {
+        seconds,
+        until_enter: false,
+        pattern: .Some(Pattern { mode, brightness }),
+        wake_draw: !has_flag(rest, "--no-wake-draw"),
+        show: .Events { verbose: has_flag(rest, "--verbose") },
+    })?
+    if has_flag(rest, "--keep") {
+        println("\nLeaving the test pattern on screen.")
+    } else if try { link.stop()? } catch { e => fail .Device { err: e } } {
+        println("\nStopping: sent DC and HAN. The displays are dark.")
+    } else {
+        println("\nThe device is not connected. Nothing to send.")
     }
 }
 
-priv fn cmd_record(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Fs, std.sys.Stdio } fails { Error } {
+priv fn cmd_listen(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let seconds = flag_u64(rest, "--seconds") ?? 15u64
+    let keep_alive = keep_alive_flag(rest)?
+    let dev = open_first_device()?
+    let desc = dev.descriptor.clone()
+    let link = link_with_keep_alive(move dev, keep_alive)
+    defer release_link(move link)
+    println("  alive  : ${describe_keep_alive(keep_alive)}")
+    println("Listening for ${seconds}s. Ctrl-C to stop.\n")
+    let _ = run_link(mut link, desc, LinkRun {
+        seconds,
+        until_enter: false,
+        pattern: .None,
+        wake_draw: false,
+        show: .Events { verbose: has_flag(rest, "--verbose") },
+    })?
+}
+
+priv fn cmd_raw(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let seconds = flag_u64(rest, "--seconds") ?? 10u64
+    let save = flag_str(rest, "--save")
+    let until_enter = has_flag(rest, "--until-enter")
+    let keep_alive = keep_alive_flag(rest)?
+
+    let dev = open_first_device()?
+    let desc = dev.descriptor.clone()
+    let header = oc.core.recording_header(flag_str(rest, "--note") ?? "", desc.name, firmware_text(dev))
+    let link = link_with_keep_alive(move dev, keep_alive)
+    defer release_link(move link)
+    // The file is there from the start, so that a stop of the command keeps the reports.
+    if save is .Some(path) {
+        try { std.sys.write_text(path, header)? } catch { e => fail .Io { message: "cannot write ${path}: ${e.kind.message()}" } }
+    }
+    println("  alive  : ${describe_keep_alive(keep_alive)}")
+    if until_enter {
+        EnterKey.discard_typed()
+        println("Hexdumping raw input reports. Press Enter to stop (${seconds}s at most).\n")
+    } else {
+        println("Hexdumping raw input reports for ${seconds}s.\n")
+    }
+    let pattern: Option<Pattern> = if has_flag(rest, "--draw") {
+        .Some(Pattern { mode: .None, brightness: DEFAULT_BRIGHTNESS })
+    } else {
+        .None
+    }
+    let reports = run_link(mut link, desc, LinkRun {
+        seconds,
+        until_enter,
+        pattern,
+        wake_draw: !has_flag(rest, "--no-wake-draw"),
+        show: .Bytes { save: save.clone() },
+    })?
+    if save is .Some(path) {
+        println("\nSaved ${reports} report(s) to ${path}")
+    }
+}
+
+priv fn cmd_record(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Fs, std.sys.Stdio } fails { Error } {
     let .Some(out_dir) = flag_str(rest, "--out") else {
         fail .Usage { message: "record needs --out <directory>" }
     }
-    let from_step = std.num.max(flag_u64(rest, "--from").unwrap_or(1u64), 1u64)
-    let dev = open_first_device()?
-    defer dev.close()
-    let fw_res = try { dev.firmware_version()? }
-    let fw = match move fw_res {
-        .Ok(v) => v,
-        .Err(_) => "(unavailable)",
+    let from_step = std.num.max(flag_u64(rest, "--from") ?? 1u64, 1u64)
+    // The serial number must not show, because a person can copy the screen into an issue. Thus
+    // this command does not use `open_first_device`.
+    let dev = try {
+        oc.core.Device.open(oc.core.select_device(oc.core.HidTransport.list_devices()?)?)?
+    } catch {
+        e => fail .Device { err: e }
     }
-    let model = dev.descriptor.name
+    defer dev.close()
+    let firmware = firmware_text(dev)
     let steps = record_steps(dev.descriptor)
     if steps.is_empty() {
         fail .Usage { message: "This device has no control to record." }
@@ -374,31 +511,9 @@ priv fn cmd_record(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock
     if from_step > steps.len() {
         fail .Usage { message: "--from must be from 1 to ${steps.len()}" }
     }
-    try { std.sys.Fs.make_dir_all(out_dir)? } catch { e => fail .Io { message: "cannot create ${out_dir}: $e" } }
+    try { std.sys.Fs.make_dir_all(out_dir)? } catch { e => fail .Io { message: "cannot create ${out_dir}: ${e.kind.message()}" } }
     let _ = draw_test_pattern(dev, .None, DEFAULT_BRIGHTNESS)?
-    let keeper = Keeper.new(.None)
-    println("Do what each line says. Then wait for the next line.")
-    println("${record_introduction(steps)}\n")
-
-    for idx in (from_step - 1u64)..steps.len() {
-        let st = steps[idx]
-        let num = idx + 1u64
-        println("[${pad_left("$num", 2u64)}/${steps.len()}] ${st.prompt}")
-        let reports = run_record_step(dev, mut keeper, st.end)?
-        let path = std.path.join(out_dir, "${format_two_digits(num)}-${st.name}.txt")
-        if reports.is_empty() {
-            println("  NO REPORT")
-            continue
-        }
-        let body = oc.core.recording_header(st.prompt, model, fw)
-        for pair in reports {
-            body.push("${oc.core.format_report_line(pair.0, pair.1)}\n")
-        }
-        try { std.sys.write_text(path, body)? } catch { e => fail .Io { message: "cannot write ${path}: $e" } }
-        println("  ok (${reports.len()})")
-    }
-    try { dev.clear_all()? } catch { e => fail .Device { err: e } }
-    println("\nDone. The files are in ${out_dir}.")
+    record_gestures(dev, steps, from_step, out_dir, firmware)?
 }
 
 priv fn cmd_send(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Stdio } fails { Error } {
@@ -408,15 +523,16 @@ priv fn cmd_send(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, 
         ["--draw", "--wait-key"],
     )?
     if args.positional.is_empty() {
-        fail .Usage { message: "usage: opencraft-probe send <name> [args] [--hold <s>] [--keep-alive <n>]" }
+        fail .Usage { message: "usage: opencraft-probe send <name> [args] [--hold <s>] [--keep-alive <n>]\nnames: brightness <0-100>..., knob-colors <rrggbb>..., knob-brightness <0-100>..., sleep, keep-alive, start, commit, haptic on|off" }
     }
     let kind = SendKind.parse(args.positional[0])?
     let values = args.positional[1u64..args.positional.len()]
-    let _ = build_send_steps(kind, values, .None)?
     let hold_s = args.number("--hold", 0u64, MAX_HOLD_SECS)?.unwrap_or(0u64)
     let ka = args.number("--keep-alive", 0u64, MAX_HOLD_SECS)?
-    let brightness = args.number("--brightness", 0u64, 100u64)?.unwrap_or(DEFAULT_BRIGHTNESS.to_u64()).to_u8()
+    let brightness = brightness_of(args)?
     let each_ms = args.number("--each", 0u64, MAX_HOLD_SECS)?.unwrap_or(5u64) * 1000u64
+    // Check the arguments before the device opens.
+    let _ = build_send_steps(kind, values, .None)?
 
     let dev = open_first_device()?
     defer dev.close()
@@ -435,6 +551,7 @@ priv fn cmd_bars(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, 
     let args = Args.parse(rest, ["--hold", "--keep-alive", "--brightness"], ["--no-init"])?
     let hold_s = args.number("--hold", 0u64, MAX_HOLD_SECS)?.unwrap_or(0u64)
     let ka = args.number("--keep-alive", 0u64, MAX_HOLD_SECS)?
+    let _ = brightness_of(args)?
     let dev = open_first_device()?
     defer dev.close()
     let keeper = Keeper.new(ka)
@@ -445,7 +562,16 @@ priv fn cmd_bars(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, 
     println("  ${keeper.describe()}")
     begin_draw(dev, args)?
     draw_image_batch(dev, images)?
-    println("  drawn  : ${images.len()} bar panels, committed")
+    let sizes: Vec<str> = []
+    for p in bar_panels(dev.descriptor) { sizes.push("${p.width}x${p.height}") }
+    println("  drawn  : ${images.len()} bar panels (${std.text.join(sizes, ", ")}), committed")
+    println("
+Each bar panel has a white border of 1 pixel, its own fill colour, its slot
+number, and its size as text. The marks in the corners, as the device must show
+them (upright): red at the top left, green at the top right, blue at the
+bottom left, yellow at the bottom right.
+Look at: a space between the panels, if the border shows on all 4 sides of
+each panel, and the corner marks.")
     hold_connection(dev, hold_s, mut keeper)?
 }
 
@@ -455,12 +581,13 @@ priv fn cmd_wide(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, 
         ["--hold", "--keep-alive", "--size", "--format", "--quality", "--brightness"],
         ["--with-bars", "--no-init"],
     )?
+    let usage = "usage: opencraft-probe wide <slot> --size <w>x<h> [--format png|jpeg] [--quality <1-100>] [--with-bars] [--hold <s>]"
     if args.positional.len() != 1u64 {
-        fail .Usage { message: "usage: opencraft-probe wide <slot> --size <w>x<h> [--format png|jpeg] [--quality <1-100>]" }
+        fail .Usage { message: usage }
     }
-    let slot = parse_slot(args.positional[0])?
+    let slot = try { parse_slot(args.positional[0])? } catch { _ => fail .Usage { message: usage } }
     let .Some(size_txt) = args.text("--size") else {
-        fail .Usage { message: "--size is necessary (for example 352x112)" }
+        fail .Usage { message: "--size is necessary: the size is not from the descriptor.\n${usage}" }
     }
     let sz = parse_size(size_txt)?
     let fmt_opt: Option<oc.core.ImageFormat> = match args.text("--format") {
@@ -470,6 +597,7 @@ priv fn cmd_wide(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, 
     let quality = args.number("--quality", 1u64, 100u64)?.unwrap_or(oc.core.SLOT_JPEG_QUALITY.to_u64()).to_u8()
     let hold_s = args.number("--hold", 0u64, MAX_HOLD_SECS)?.unwrap_or(0u64)
     let ka = args.number("--keep-alive", 0u64, MAX_HOLD_SECS)?
+    let _ = brightness_of(args)?
 
     let dev = open_first_device()?
     defer dev.close()
@@ -480,7 +608,7 @@ priv fn cmd_wide(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, 
     let fmt = fmt_opt ?? s.format
     let img = oc.core.wide_pattern(sz.0, sz.1, s.width)
     let data = try { oc.core.encode_as(s, img, fmt, quality)? } catch { e => fail .Device { err: e } }
-    println("  image  : ${sz.0}x${sz.1} ${fmt.name()} for ${s.id.label()} (slot ${slot}), ${data.len()} bytes")
+    println("  image  : ${sz.0}x${sz.1} ${fmt.name()} for ${s.id.label()} (slot ${slot}, ${s.width}x${s.height} in the descriptor), ${size_against_limit(data)}")
     let images: Vec<(u8, Vec<u8>)> = []
     if args.has("--with-bars") {
         for pair in move bar_edge_images(dev.descriptor)? {
@@ -494,6 +622,12 @@ priv fn cmd_wide(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, 
     begin_draw(dev, args)?
     draw_image_batch(dev, images)?
     println("  drawn  : ${images.len()} image(s), committed")
+    println("
+The image has a thick white line at each multiple of ${s.width} pixels (the width of
+the surface in the descriptor), a thin line at each multiple of ${s.width / 4u16} pixels, and
+the x coordinate as text at each multiple of ${s.width / 2u16} pixels. Look at: how much of
+the image shows, where it is cut, if it goes over the next panel, and if the
+device shows anything wrong.")
     hold_connection(dev, hold_s, mut keeper)?
 }
 
@@ -503,66 +637,98 @@ priv fn cmd_repaint(rest: [str]) needs { oc.core.HidTransport, oc.core.SleepCloc
         ["--hold", "--keep-alive", "--count", "--format", "--quality", "--one", "--pause", "--brightness"],
         ["--wait-key", "--no-init"],
     )?
-    let count = args.number("--count", 1u64, 10_000u64)?.unwrap_or(20u64)
+    let count = args.number("--count", 1u64, 100_000u64)?.unwrap_or(20u64)
     let fmt_opt: Option<oc.core.ImageFormat> = match args.text("--format") {
         .Some(t) => .Some(parse_format(t)?),
         .None => .None,
     }
     let quality = args.number("--quality", 1u64, 100u64)?.unwrap_or(oc.core.SLOT_JPEG_QUALITY.to_u64()).to_u8()
-    let only: Option<u8> = match args.text("--one") {
-        .Some(t) => .Some(parse_slot(t)?),
+    let only: Option<u8> = match args.number("--one", 0u64, 255u64)? {
+        .Some(n) => .Some(n.to_u8()),
         .None => .None,
     }
     let pause_ms = args.number("--pause", 0u64, 60_000u64)?.unwrap_or(0u64)
     let hold_s = args.number("--hold", 0u64, MAX_HOLD_SECS)?.unwrap_or(0u64)
     let ka = args.number("--keep-alive", 0u64, MAX_HOLD_SECS)?
+    let _ = brightness_of(args)?
 
     let dev = open_first_device()?
     defer dev.close()
-    let keeper = Keeper.new(ka)
+    // The time to make and encode the images is not in the measurement.
     let sets = build_repaint_sets(dev.descriptor, only, fmt_opt, quality)?
-    let lens_a: Vec<u64> = []
-    for p in sets.0 { lens_a.push(p.1.len()) }
-    let rpt_a = reports_per_repaint(lens_a, dev.descriptor.packet_size)
+    describe_repaint(dev.descriptor, sets.0, sets.1, fmt_opt, quality)
+
+    let keeper = Keeper.new(ka)
     println("  ${keeper.describe()}")
-    println("  sets   : ${sets.0.len()} surface(s), ${rpt_a} output report(s) per repaint")
     begin_draw(dev, args)?
     if args.has("--wait-key") {
-        println("  Press a key on the device to start.")
+        println("\nPress a key on the device to start the repaints.")
         wait_for_key(dev, mut keeper, WAIT_KEY_LIMIT_NS)?
     }
-    let total_ms: u64 = 0u64
-    let min_ms: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
-    let max_ms: u64 = 0u64
-    for i in 0u64..count {
-        if i > 0u64 && pause_ms > 0u64 {
-            let _ = idle_wait(dev, mut keeper, pause_ms)?
-        }
-        let t0 = oc.core.SleepClock.now_ns()
-        if i % 2u64 == 0u64 {
-            draw_image_batch(dev, sets.0)?
-        } else {
-            draw_image_batch(dev, sets.1)?
-        }
-        let ms = (oc.core.SleepClock.now_ns() - t0) / 1_000_000u64
-        total_ms += ms
-        if ms < min_ms { min_ms = ms }
-        if ms > max_ms { max_ms = ms }
-        println("  [${i + 1u64}/${count}] ${ms} ms")
+    println("\nRepainting ${count} times. The time is the time of the writes.\n")
+    let result = run_repaints(dev, sets.0, sets.1, count, pause_ms, mut keeper)?
+    if summarize_times(result.times_ns) is .Some(t) {
+        println("\n  repaints : ${result.times_ns.len()}\n  minimum  : ${milliseconds(t.min)}\n  median   : ${milliseconds(t.median)}\n  maximum  : ${milliseconds(t.max)}")
     }
-    println("  summary: avg ${total_ms / count} ms, min ${min_ms} ms, max ${max_ms} ms")
+    println("  input reports during the repaints: ${result.acks} acknowledgement(s), ${result.other} other")
+    let last_set = if count % 2u64 == 1u64 { "A" } else { "B" }
+    println("  The last repaint drew set ${last_set}.")
     hold_connection(dev, hold_s, mut keeper)?
 }
 
-priv fn dispatch(cmd: str, rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Fs, std.sys.Stdio } fails { Error } {
+/// Print the formats and the sizes of the two sets of a repaint.
+priv fn describe_repaint(
+    d: oc.core.Descriptor,
+    set_a: [(u8, Vec<u8>)],
+    set_b: [(u8, Vec<u8>)],
+    format: Option<oc.core.ImageFormat>,
+    quality: u8,
+) needs { std.sys.Stdio } {
+    let jpeg_used = format == .Some(.Jpeg)
+    if format.is_none() {
+        for s in d.slot_surfaces() {
+            if s.format == .Jpeg { jpeg_used = true }
+        }
+    }
+    let format_txt = match format {
+        .Some(f) => "${f.name()} (set with --format)",
+        .None => "from the descriptor",
+    }
+    let quality_txt = if jpeg_used { ", JPEG quality ${quality}" } else { "" }
+    println("  format : ${format_txt}${quality_txt}")
+    println("  images : two sets, A and B. A repaint draws one set, then the other.")
+    print_set_size(d, "A", set_a)
+    print_set_size(d, "B", set_b)
+    for pair in set_a {
+        let id = match d.surface_at_slot(pair.0) {
+            .Some(s) => s.id.label(),
+            .None => "",
+        }
+        println("           slot ${pad_left("${pair.0}", 2u64)}  ${pad_right(id, 12u64)} ${pad_left("${pair.1.len()}", 6u64)} bytes")
+    }
+}
+
+priv fn print_set_size(d: oc.core.Descriptor, name: str, set: [(u8, Vec<u8>)]) needs { std.sys.Stdio } {
+    let lens: Vec<u64> = []
+    let total: u64 = 0u64
+    for pair in set {
+        lens.push(pair.1.len())
+        total += pair.1.len()
+    }
+    let reports = reports_per_repaint(lens, d.packet_size)
+    let report_size = 1u64 + d.packet_size
+    println("  set ${name}  : ${set.len()} image(s), ${total} bytes of image data, ${reports} reports of ${report_size} bytes (${reports * report_size} bytes written)")
+}
+
+priv fn dispatch(cmd: str, rest: [str]) needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Fs, std.sys.Stdio } fails { Error } {
     if cmd == "list" || cmd == "ls" {
         cmd_list()?
     } else if cmd == "identify" || cmd == "info" {
         cmd_identify()?
     } else if cmd == "test" {
-        cmd_test_or_listen(rest, true)?
+        cmd_test(rest)?
     } else if cmd == "listen" {
-        cmd_test_or_listen(rest, false)?
+        cmd_listen(rest)?
     } else if cmd == "draw" {
         cmd_draw(rest)?
     } else if cmd == "clear" {
@@ -581,29 +747,43 @@ priv fn dispatch(cmd: str, rest: [str]) needs { oc.core.HidTransport, oc.core.Sl
         cmd_wide(rest)?
     } else if cmd == "repaint" {
         cmd_repaint(rest)?
-    } else if cmd == "help" || cmd == "--help" || cmd == "-h" {
-        println(usage_text())
-    } else {
-        fail .Usage { message: "unknown command: ${cmd}\n\n${usage_text()}" }
+    }
+}
+
+priv fn is_command(cmd: str) -> bool {
+    let names = ["list", "ls", "identify", "info", "test", "listen", "draw", "clear", "background", "bg", "raw", "record", "send", "bars", "wide", "repaint"]
+    for n in names {
+        if n == cmd { return true }
+    }
+    false
+}
+
+/// Run one command, print its error, and return the exit status.
+priv fn run_command(cmd: str, rest: [str]) -> u8 needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Fs, std.sys.Stdio } {
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        println(USAGE)
+        return 0u8
+    }
+    if !is_command(cmd) {
+        eprintln("unknown command: ${cmd}\n")
+        println(USAGE)
+        return 1u8
+    }
+    let result = try { dispatch(cmd, rest)? }
+    match move result {
+        .Ok(()) => 0u8,
+        .Err(e) => {
+            eprintln("\n  error: ${e.describe()}\n")
+            1u8
+        },
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    provide { oc.hid.Native, oc.hid.HidTransport.Live, oc.hid.SleepClock.Live } {
+    provide { oc.hid.Native, oc.hid.HidTransport.Live, oc.hid.SleepClock.Live, EnterNative, EnterKey.Live } {
         let all_args = std.os.args()
-        let cmd = if all_args.len() >= 1u64 { all_args[0].clone() } else { "help" }
-        let rest: Vec<str> = if all_args.len() >= 2u64 {
-            all_args[1u64..all_args.len()].to_vec()
-        } else {
-            []
-        }
-        let r = try { dispatch(cmd, rest)? }
-        match move r {
-            .Ok(()) => 0u8,
-            .Err(e) => {
-                eprintln("\n  error: ${e.describe()}\n")
-                1u8
-            },
-        }
+        let cmd = if all_args.is_empty() { "help" } else { all_args[0].clone() }
+        let rest: Vec<str> = if all_args.is_empty() { [] } else { all_args[1u64..all_args.len()].to_vec() }
+        run_command(cmd, rest)
     }
 }

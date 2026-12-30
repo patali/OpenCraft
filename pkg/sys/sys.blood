@@ -4,34 +4,33 @@ pub extern service Native {
     fn local_time(@ptr mut out7: [i32]) -> () = "oc_sys_local_time"
     fn can_send_keys() -> i32 = "oc_sys_can_send_keys"
     fn ask_to_send_keys() -> () = "oc_sys_ask_to_send_keys"
-    fn hotkey_send(mod_mask: u32, keycode: i32) -> i32 = "oc_sys_hotkey_send"
-    fn hotkey_down(mod_mask: u32, keycode: i32) -> i32 = "oc_sys_hotkey_down"
-    fn hotkey_up(mod_mask: u32, keycode: i32) -> i32 = "oc_sys_hotkey_up"
-    fn type_text(utf8: [u8]) -> i32 = "oc_sys_type_text"
-    fn paste_text(utf8: [u8]) -> i32 = "oc_sys_paste_text"
+    fn hotkey(mod_mask: u32, keycode: i32, edges: i32) -> i32 = "oc_sys_hotkey"
+    fn hotkey_outline(mod_mask: u32, keycode: i32, edges: i32, mut buf: [u8]) -> i64 = "oc_sys_hotkey_outline"
+    fn send_text(utf8: [u8], paste: i32, return_after: i32) -> i32 = "oc_sys_send_text"
     fn media_key(nx_key_type: i32) -> i32 = "oc_sys_media_key"
-    fn mouse_click(button: i32, count: i32) -> i32 = "oc_sys_mouse_click"
-    fn mouse_move(x: i32, y: i32, relative: i32) -> i32 = "oc_sys_mouse_move"
-    fn mouse_scroll(x: i32, y: i32) -> i32 = "oc_sys_mouse_scroll"
-    fn mouse_drag(button: i32, x: i32, y: i32) -> i32 = "oc_sys_mouse_drag"
+    fn mouse(work: i32, button: i32, x: i32, y: i32) -> i32 = "oc_sys_mouse"
+    fn mouse_outline(work: i32, button: i32, x: i32, y: i32, mut buf: [u8]) -> i64 = "oc_sys_mouse_outline"
     fn mac_function(fn_id: i32) -> i32 = "oc_sys_mac_function"
+    fn next_failure(@ptr mut out_pair: [i32]) -> i32 = "oc_sys_next_failure"
+    fn finish_input() -> () = "oc_sys_finish_input"
+    fn errno_text(number: i32, mut buf: [u8]) -> i64 = "oc_sys_errno_text"
     fn volume_get(@ptr mut out_pair: [i32]) -> i32 = "oc_sys_volume_get"
     fn volume_set(level: u8) -> i32 = "oc_sys_volume_set"
     fn volume_set_muted(muted: i32) -> i32 = "oc_sys_volume_set_muted"
     fn mic_muted_get(@ptr mut out_state: [i32]) -> i32 = "oc_sys_mic_muted_get"
     fn mic_muted_set(muted: i32) -> i32 = "oc_sys_mic_muted_set"
-    fn output_devices_tsv(mut buf: [u8]) -> i64 = "oc_sys_output_devices_tsv"
-    fn default_output_tsv(mut buf: [u8]) -> i64 = "oc_sys_default_output_tsv"
+    fn output_devices_tsv(mut buf: [u8], @ptr mut status: [i32]) -> i64 = "oc_sys_output_devices_tsv"
+    fn default_output_tsv(mut buf: [u8], @ptr mut status: [i32]) -> i64 = "oc_sys_default_output_tsv"
     fn set_output(uid: [u8]) -> i32 = "oc_sys_set_output"
     fn play_bell() -> i32 = "oc_sys_play_bell"
-    fn play_sound(file: [u8], volume: u8, device: [u8]) -> i32 = "oc_sys_play_sound"
+    fn play_sound(file: [u8], volume: u8, device: [u8], @ptr mut read_code: [i32]) -> i32 = "oc_sys_play_sound"
     fn stop_sounds() -> i32 = "oc_sys_stop_sounds"
-    fn open_application(app: [u8], args_tsv: [u8]) -> i32 = "oc_sys_open_application"
+    fn open_application(app: [u8], args: [u8]) -> i32 = "oc_sys_open_application"
     fn open_file(path: [u8]) -> i32 = "oc_sys_open_file"
     fn open_url(url: [u8], app: [u8]) -> i32 = "oc_sys_open_url"
     fn quit_application(query: [u8], force: i32) -> i32 = "oc_sys_quit_application"
     fn start_shell_command(cmd: [u8]) -> i32 = "oc_sys_start_shell_command"
-    fn shell_command_end(pid: i32, @ptr mut code_out: [i32]) -> i32 = "oc_sys_shell_command_end"
+    fn shell_command_end(id: i32, @ptr mut code_out: [i32]) -> i32 = "oc_sys_shell_command_end"
     fn application_copies(bundle_id: [u8], mut buf: [u8]) -> i64 = "oc_sys_application_copies"
     fn getpid() -> i32 = "oc_sys_getpid"
     fn lock_acquire(path: [u8]) -> i32 = "oc_sys_lock_acquire"
@@ -50,7 +49,7 @@ pub extern service Native {
     fn menu_show(rows: [u8]) -> () = "oc_sys_menu_show"
     fn menu_outline(rows: [u8], mut buf: [u8]) -> i64 = "oc_sys_menu_outline"
     fn signal_open(pid: i32) -> i32 = "oc_sys_signal_open"
-    fn hotkey_record(on: i32) -> () = "oc_sys_hotkey_record"
+    fn hotkey_record(keys: [u8]) -> () = "oc_sys_hotkey_record"
     fn open_panel(request: [u8], title: [u8], exts_csv: [u8]) -> () = "oc_sys_open_panel"
     fn save_panel(request: [u8], title: [u8], default_name: [u8]) -> () = "oc_sys_save_panel"
     fn pasteboard_set_text(text: [u8]) -> () = "oc_sys_pasteboard_set_text"
@@ -84,14 +83,26 @@ priv fn native_text(cap: u64, fill: |mut [u8]| -> i64) -> Option<str> {
     .Some(std.text.from_utf8_lossy(buf[0u64..n.to_u64()]))
 }
 
-priv fn sys_err(code: i32) -> oc.actions.SysError {
+/// The error of a code from `src/sys_macos.c`. An `errno` is -2000 minus the number.
+priv fn sys_err(code: i32) -> oc.actions.SysError needs { Native } {
     match code {
-        -1 => .NotSupported,
-        -2 => .NoVolume,
-        -3 => .NoInputMute,
-        -4 => .NotRunning,
-        -5 => .SleepNotAllowed,
-        _ => .System { code },
+        -1001 => .NotSupported,
+        -1002 => .NoVolume,
+        -1003 => .NoInputMute,
+        -1004 => .NotRunning,
+        -1005 => .SleepNotAllowed,
+        -1006 => .System { code: 0 },
+        -1007 => .Io { message: "nothing exists at this path" },
+        -1008 => .Io { message: "the path is not a file" },
+        -1009 => .Io { message: "macOS cannot make a URL of the path" },
+        -1010 => .Io { message: "macOS cannot read the file as sound" },
+        -1011 => .Io { message: "macOS cannot start the sound" },
+        c if c <= -2000 && c > -3000 => {
+            let number = -2000 - c
+            let text = native_text(256u64) { mut buf => Native.errno_text(number, mut buf) }
+            .Io { message: text ?? "os error $number" }
+        },
+        c => .System { code: c },
     }
 }
 
@@ -117,6 +128,17 @@ priv fn hotkey_keycode(hk: oc.actions.Hotkey) -> i32 fails { oc.actions.SysError
     }
 }
 
+/// Edges of a hotkey for `Native.hotkey`.
+priv const HOTKEY_DOWN: i32 = 1
+priv const HOTKEY_UP: i32 = 2
+priv const HOTKEY_DOWN_UP: i32 = 3
+
+priv fn send_edges(hotkey: oc.actions.Hotkey, edges: i32) -> () needs { Native } fails { oc.actions.SysError } {
+    let kc = hotkey_keycode(hotkey)?
+    let rc = Native.hotkey(hotkey_mod_mask(hotkey), kc, edges)
+    if rc != 0 { fail sys_err(rc) }
+}
+
 priv fn media_key_code(k: oc.actions.MediaKey) -> i32 {
     match k {
         .VolumeUp => 0,
@@ -135,6 +157,16 @@ priv fn mouse_button_code(b: oc.actions.MouseButton) -> i32 {
         .Left => 0,
         .Right => 1,
         .Middle => 2,
+    }
+}
+
+/// Work, button, x and y of a mouse operation for `Native.mouse`.
+priv fn mouse_work(event: oc.actions.MouseEvent) -> (i32, i32, i32, i32) {
+    match event {
+        .Click { button, count } => (0, mouse_button_code(button), count.to_i32(), 0),
+        .Move { x, y, relative } => (if relative { 2 } else { 1 }, 0, x, y),
+        .Scroll { x, y } => (3, 0, x, y),
+        .Drag { button, x, y } => (4, mouse_button_code(button), x, y),
     }
 }
 
@@ -178,30 +210,20 @@ pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
     }
 
     fn send_hotkey(hotkey: oc.actions.Hotkey) -> () fails { oc.actions.SysError } {
-        let kc = hotkey_keycode(hotkey)?
-        let rc = Native.hotkey_send(hotkey_mod_mask(hotkey), kc)
-        if rc != 0 { fail sys_err(rc) }
+        send_edges(hotkey, HOTKEY_DOWN_UP)?
     }
 
     fn hotkey_down(hotkey: oc.actions.Hotkey) -> () fails { oc.actions.SysError } {
-        let kc = hotkey_keycode(hotkey)?
-        let rc = Native.hotkey_down(hotkey_mod_mask(hotkey), kc)
-        if rc != 0 { fail sys_err(rc) }
+        send_edges(hotkey, HOTKEY_DOWN)?
     }
 
     fn hotkey_up(hotkey: oc.actions.Hotkey) -> () fails { oc.actions.SysError } {
-        let kc = hotkey_keycode(hotkey)?
-        let rc = Native.hotkey_up(hotkey_mod_mask(hotkey), kc)
-        if rc != 0 { fail sys_err(rc) }
+        send_edges(hotkey, HOTKEY_UP)?
     }
 
     fn mouse_event(event: oc.actions.MouseEvent) -> () fails { oc.actions.SysError } {
-        let rc = match event {
-            .Click { button, count } => Native.mouse_click(mouse_button_code(button), count.to_i32()),
-            .Move { x, y, relative } => Native.mouse_move(x, y, if relative { 1 } else { 0 }),
-            .Scroll { x, y } => Native.mouse_scroll(x, y),
-            .Drag { button, x, y } => Native.mouse_drag(mouse_button_code(button), x, y),
-        }
+        let (work, button, x, y) = mouse_work(event)
+        let rc = Native.mouse(work, button, x, y)
         if rc != 0 { fail sys_err(rc) }
     }
 
@@ -210,13 +232,13 @@ pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
         if rc != 0 { fail sys_err(rc) }
     }
 
-    fn type_text(text: str) -> () fails { oc.actions.SysError } {
-        let rc = Native.type_text(std.bytes.of_str(text))
+    fn type_text(text: str, return_after: bool) -> () fails { oc.actions.SysError } {
+        let rc = Native.send_text(std.bytes.of_str(text), 0, if return_after { 1 } else { 0 })
         if rc != 0 { fail sys_err(rc) }
     }
 
-    fn paste_text(text: str) -> () fails { oc.actions.SysError } {
-        let rc = Native.paste_text(std.bytes.of_str(text))
+    fn paste_text(text: str, return_after: bool) -> () fails { oc.actions.SysError } {
+        let rc = Native.send_text(std.bytes.of_str(text), 1, if return_after { 1 } else { 0 })
         if rc != 0 { fail sys_err(rc) }
     }
 
@@ -256,8 +278,9 @@ pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
 
     fn output_devices() -> Vec<oc.actions.OutputDevice> fails { oc.actions.SysError } {
         let buf: Vec<u8> = Vec.filled(16384u64, 0u8)
-        let n = Native.output_devices_tsv(mut buf.view_of_mut())
-        if n < 0 { fail sys_err(n.to_i32()) }
+        let status: [i32; 1] = [0]
+        let n = Native.output_devices_tsv(mut buf.view_of_mut(), mut status)
+        if n < 0 { fail sys_err(status[0]) }
         if n == 0 { return [] }
         let text = std.text.from_utf8_lossy(buf[0u64..n.to_u64()])
         let out: Vec<oc.actions.OutputDevice> = []
@@ -276,8 +299,9 @@ pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
 
     fn default_output() -> oc.actions.OutputDevice fails { oc.actions.SysError } {
         let buf: Vec<u8> = Vec.filled(2048u64, 0u8)
-        let n = Native.default_output_tsv(mut buf.view_of_mut())
-        if n <= 0 { fail .NoVolume }
+        let status: [i32; 1] = [0]
+        let n = Native.default_output_tsv(mut buf.view_of_mut(), mut status)
+        if n <= 0 { fail sys_err(status[0]) }
         let text = std.text.from_utf8_lossy(buf[0u64..n.to_u64()])
         let parts = text.split("\t")
         if parts.len() < 2u64 { fail .NoVolume }
@@ -296,7 +320,9 @@ pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
 
     fn play_sound(file: str, volume: u8, device: Option<str>) -> () fails { oc.actions.SysError } {
         let dev = device ?? ""
-        let rc = Native.play_sound(std.bytes.of_str(file), volume, std.bytes.of_str(dev))
+        let read_code: [i32; 1] = [0]
+        let rc = Native.play_sound(std.bytes.of_str(file), volume, std.bytes.of_str(dev), mut read_code)
+        if read_code[0] != 0 { fail .Io { message: "macOS cannot read the file as sound (code ${read_code[0]})" } }
         if rc != 0 { fail sys_err(rc) }
     }
 
@@ -318,7 +344,8 @@ pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
     }
 
     fn open_application(application: str, arguments: [str]) -> () fails { oc.actions.SysError } {
-        let joined = std.text.join(arguments.to_vec(), "\t")
+        let joined = ""
+        for a in arguments { joined.push("${a}\0") }
         let rc = Native.open_application(std.bytes.of_str(application), std.bytes.of_str(joined))
         if rc != 0 { fail sys_err(rc) }
     }
@@ -340,18 +367,38 @@ pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
     }
 
     fn start_shell_command(command: str) -> i32 fails { oc.actions.SysError } {
-        let pid = Native.start_shell_command(std.bytes.of_str(command))
-        if pid <= 0 { fail .System { code: pid } }
-        pid
+        let id = Native.start_shell_command(std.bytes.of_str(command))
+        if id <= 0 { fail sys_err(id) }
+        id
     }
 
-    fn shell_command_end(pid: i32) -> Option<i32> {
+    fn shell_command_end(id: i32) -> Option<oc.actions.ShellEnd> {
         let code: [i32; 1] = [0]
-        match Native.shell_command_end(pid, mut code) {
+        match Native.shell_command_end(id, mut code) {
             0 => .None,
-            1 => .Some(code[0]),
-            _ => .Some(-1),
+            1 => .Some(.Exit { code: code[0] }),
+            2 => .Some(.Signal),
+            3 => .Some(.NotStarted { error: sys_err(code[0]) }),
+            _ => .Some(.Lost { error: sys_err(code[0]) }),
         }
+    }
+
+    fn next_failure() -> Option<oc.actions.LateFailure> {
+        let pair: [i32; 2] = [0, 0]
+        if Native.next_failure(mut pair) == 0 { return .None }
+        let work: oc.actions.LateWork = match pair[0] {
+            0 => .Input,
+            1 => .MacFunction,
+            2 => .OpenApplication,
+            3 => .OpenFile,
+            4 => .OpenUrl,
+            _ => .Quit,
+        }
+        .Some(oc.actions.LateFailure { work, error: sys_err(pair[1]) })
+    }
+
+    fn finish_input() -> () {
+        Native.finish_input()
     }
 }
 
@@ -604,9 +651,13 @@ pub fn signal_open(pid: i32) -> bool needs { Native } {
     Native.signal_open(pid) != 0
 }
 
-/// Take the next key press as `ShellEvent.Hotkey`, or stop that.
+/// Take the next push of a key that OpenCraft can send as `ShellEvent.Hotkey`, or stop that.
 pub fn record_hotkey(on: bool) needs { Native } {
-    Native.hotkey_record(if on { 1 } else { 0 })
+    let keys: Vec<u8> = []
+    if on {
+        for code in 0u16..128u16 { keys.push(if oc.actions.keycode_to_key_name(code).is_some() { 1u8 } else { 0u8 }) }
+    }
+    Native.hotkey_record(keys.view_of())
 }
 
 /// Show an open panel for files with one of the extensions of `exts_csv` ("app" for applications).

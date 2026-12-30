@@ -270,7 +270,7 @@ pub fn read_sequence_steps(settings: [(str, oc.engine.Value)]) -> Result<Vec<(oc
         let ms: i64 = match delay_val {
             .None => if i == 0u64 { 0 } else { default_delay },
             .Some(.Integer(n)) if n >= 0 && n <= SEQUENCE_DELAY_LIMIT => n,
-            _ => return .Err(setting_problem(KIND_SEQUENCE, step_field.key)),
+            _ => return .Err("Sequence of actions: set the field \"${step_field.label}\" of step ${i + 1u64} to a number from 0 to ${SEQUENCE_DELAY_LIMIT}."),
         }
         // Strip step delay before forwarding action to the engine.
         let kept: Vec<(str, oc.engine.Value)> = []
@@ -295,23 +295,54 @@ pub fn read_cycle_steps(settings: [(str, oc.engine.Value)]) -> Result<Vec<oc.eng
     }
 }
 
+/// The functions, each with a trimmed label or none.
 pub fn read_knob_functions(settings: [(str, oc.engine.Value)]) -> Result<Vec<oc.engine.TurnFunction>, str> {
-    match setting_get(settings, "functions") {
-        .None => .Ok([]),
-        .Some(v) => match decode_turn_list(v) {
-            .Some(list) => .Ok(move list),
-            .None => .Err(setting_problem(KIND_KNOB_FUNCTIONS, "functions")),
-        },
+    let .Some(v) = setting_get(settings, "functions") else { return .Ok([]) }
+    let .Some(list) = decode_turn_list(v) else { return .Err(setting_problem(KIND_KNOB_FUNCTIONS, "functions")) }
+    for i in 0u64..list.len() {
+        let label = (list[i].label ?? "").trim().clone()
+        list[i].label = if label.is_empty() { .None } else { .Some(move label) }
     }
+    .Ok(move list)
 }
 
+/// Only the push of the knob has a label, because the three gestures share one panel.
+pub fn knob_feedback(gesture: oc.engine.GestureKind, functions: [oc.engine.TurnFunction], index: u64) -> oc.engine.Feedback {
+    let fb = oc.engine.Feedback.empty()
+    fb.step = .Some(index)
+    if gesture == .Push { fb.label = .Some(functions[index].label.clone() ?? "Function ${index + 1u64}") }
+    fb
+}
+
+/// The two actions and the label for "on" of a toggle.
+pub struct ToggleSettings {
+    pub on: Option<oc.engine.Action>,
+    pub off: Option<oc.engine.Action>,
+    pub on_label: Option<str>,
+}
+
+pub fn read_toggle_settings(settings: [(str, oc.engine.Value)]) -> Result<ToggleSettings, str> {
+    let on_label: Option<str> = match setting_get(settings, "on_label") {
+        .None => .None,
+        .Some(.Text(s)) => if s.trim().is_empty() { .None } else { .Some(s.clone()) },
+        _ => return .Err(setting_problem(KIND_TOGGLE, "on_label")),
+    }
+    let on = read_nested_action(KIND_TOGGLE, settings, "on")?
+    let off = read_nested_action(KIND_TOGGLE, settings, "off")?
+    .Ok(ToggleSettings { on: move on, off: move off, on_label: move on_label })
+}
+
+/// The feedback has the two states, so that the editor and the key can show each of them.
 pub fn toggle_feedback(on: bool, on_label: Option<str>) -> oc.engine.Feedback {
     let fb = oc.engine.Feedback.empty()
-    fb.state = .Some(if on { .On } else { .Off })
     if on {
-        if on_label is .Some(lbl) {
-            fb.label = .Some(lbl.clone())
-        }
+        fb.state = .Some(.On)
+        fb.label = on_label.clone()
+        fb.other_state = .Some(.Off)
+    } else {
+        fb.state = .Some(.Off)
+        fb.other_state = .Some(.On)
+        fb.other_label = on_label.clone()
     }
     fb
 }

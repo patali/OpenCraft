@@ -6,4 +6,10 @@ Package {
         Dep { name: "oc.core" }
         Dep { name: "oc.hid", allow_ffi: true }
     ]
+    ffi: Ffi {
+        symbols: ["oc_probe_*"]
+        macos: Link {
+            c_sources: ["src/enter_macos.c"]
+        }
+    }
 }

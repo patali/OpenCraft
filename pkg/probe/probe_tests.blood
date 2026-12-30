@@ -106,7 +106,9 @@ test "descriptor description and fake transport probe commands" {
         assert text.contains("slot 11")
 
         let ev = oc.core.InputEvent { control: oc.core.ControlId.new(.Key, 1u8), gesture: .Press }
-        assert describe_event(dev.descriptor, ev) == "key 1 [slot 11]: press"
+        assert describe_event(dev.descriptor, ev) == "key 1        press                    slot 11"
+        let turn = oc.core.InputEvent { control: oc.core.ControlId.new(.Knob, 2u8), gesture: .TurnLeft }
+        assert describe_event(dev.descriptor, turn) == "knob 2       turn left"
 
         // Exercise draw_test_pattern, bar_edge_images, and build_repaint_sets against fake.
         let drawn = draw_test_pattern(dev, .None, 80u8)?
@@ -125,5 +127,334 @@ test "descriptor description and fake transport probe commands" {
         assert !keeper.is_due(0u64)
         assert keeper.is_due(10_000_000_000u64)
         assert keeper.tick(dev, 10_000_000_000u64)?
+    }
+}
+
+/// A device, a clock and a keyboard for one command. Each question for the time takes 10 ms, so a
+/// time limit ends without a wait. At `recover_ns` the failures of the device go away.
+priv struct Bench {
+    now_ns: u64,
+    recover_ns: Option<u64>,
+    presses: Vec<EnterPress>,
+}
+
+priv fn new_bench() -> std.sync.Mutex<Bench> {
+    std.sync.Mutex.new(Bench { now_ns: 0u64, recover_ns: .None, presses: [] })
+}
+
+priv fn drop_bench(move m: std.sync.Mutex<Bench>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+priv layer BenchClock(bench: view std.sync.Mutex<Bench>, hid: view std.sync.Mutex<oc.core.FakeHidState>): oc.core.SleepClock {
+    fn now_ns() -> u64 {
+        let state = bench.with { b =>
+            b.now_ns += 10_000_000u64
+            (b.now_ns, b.recover_ns)
+        }
+        if state.1 is .Some(at) && state.0 >= at {
+            hid.with { h =>
+                h.disconnected = false
+                h.clear_errors()
+            }
+        }
+        state.0
+    }
+    fn sleep_ms(ms: u64) -> () {
+        bench.with { b => b.now_ns += ms * 1_000_000u64 }
+    }
+    fn asleep_ns() -> Option<u64> {
+        .Some(0u64)
+    }
+}
+
+priv layer BenchEnter(bench: view std.sync.Mutex<Bench>): EnterKey {
+    fn discard_typed() -> () {}
+    fn take() -> EnterPress {
+        bench.with { b => b.presses.remove(0u64) ?? .Waiting }
+    }
+}
+
+priv fn fake_n4() -> std.sync.Mutex<oc.core.FakeHidState> {
+    let h = oc.core.FakeHidState.new()
+    h.devices.push(fake_found())
+    std.sync.Mutex.new(move h)
+}
+
+/// An input report for the control code `code` and the state `state`.
+priv fn input_report(code: u8, state: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(512u64, 0u8)
+    out[0] = 65u8
+    out[1] = 67u8
+    out[2] = 75u8
+    out[5] = 79u8
+    out[6] = 75u8
+    out[9] = code
+    out[10] = state
+    out
+}
+
+priv fn sent(writes: [Vec<u8>], op: str) -> bool {
+    for w in writes {
+        if w.len() > 6u64 + op.len() && w[6u64..6u64 + op.len()] == std.bytes.of_str(op) { return true }
+    }
+    false
+}
+
+test "test continues after a draw that failed, and prints the events in columns" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    hid.with { h =>
+        h.fail_write_at = .Some(3u64)
+        h.push_input(input_report(1u8, 1u8))
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        assert run_command("test", ["--seconds", "1", "--mode", "2", "--brightness", "40"]) == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("  mode   : MOD 2 before each draw\n  alive  : keep-alive each 10 s\n  light  : brightness 40%\n\nEach key face")
+        assert out.contains("  key 1        press                    slot 11\n")
+        assert !out.contains("surfaces committed")
+        assert out.ends_with("\nStopping: sent DC and HAN. The displays are dark.\n")
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("s] (draw failed: transport error: write failed)")
+    }
+    assert hid.with { h => sent(h.writes, "HAN") }
+}
+
+test "test --keep sends no stop sequence and closes the device" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        assert run_command("test", ["--seconds", "1", "--keep"]) == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("s] drawn  : 14 surfaces committed in ")
+        assert out.ends_with("\nLeaving the test pattern on screen.\n")
+    }
+    assert !hid.with { h => sent(h.writes, "HAN") }
+    assert hid.with { h => h.close_count } == 1u64
+}
+
+test "listen says when the device goes and comes back, and prints an error one time" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    hid.with { h => h.read_error = .Some("noise") }
+    bench.with { b => b.recover_ns = .Some(500_000_000u64) }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        assert run_command("listen", ["--seconds", "1"]) == 0u8
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert std.text.count(err, "(error, continuing: transport error: noise)") == 1u64
+
+        std.sys.Stdio.Capture.clear_stdout()
+        hid.with { h => h.disconnected = true }
+        bench.with { b => b.recover_ns = .Some(b.now_ns + 200_000_000u64) }
+        // The first report on the new connection shows that the command reads again.
+        assert run_command("listen", ["--seconds", "4"]) == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("Listening for 4s. Ctrl-C to stop.\n")
+        assert out.contains("s] disconnected. Waiting for the device to connect again.\n")
+        assert out.contains("s] connected again, ")
+        assert out.contains("s after the disconnection\n")
+        assert !out.contains("drawn")
+    }
+}
+
+test "raw saves each report and stops at Enter" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    hid.with { h =>
+        h.push_input(input_report(1u8, 1u8))
+        h.push_input(input_report(1u8, 0u8))
+    }
+    bench.with { b => b.presses = [.Waiting, .Waiting, .Waiting, .Closed, .Pressed] }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        assert run_command("raw", ["--save", "/one.txt", "--note", "key 1", "--until-enter", "--seconds", "600"]) == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("Hexdumping raw input reports. Press Enter to stop (600s at most).\n")
+        assert out.contains("[512] 41 43 4B 00 00 4F 4B 00 00 01 01 ")
+        assert out.ends_with("\nSaved 2 report(s) to /one.txt\n")
+        let saved = oc.core.parse_recording(std.sys.Fs.read_text("/one.txt")?)?
+        assert saved.note == "key 1"
+        assert saved.reports.len() == 2u64
+        assert saved.reports[1].bytes == input_report(1u8, 0u8)
+
+        assert run_command("raw", ["--save", "/none/one.txt"]) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("error: cannot write /none/one.txt: ")
+    }
+    // Enter stopped the command long before its time limit.
+    assert bench.with { b => b.now_ns } < 60_000_000_000u64
+}
+
+test "record ends a step at Enter, removes the file of an empty step, and says how to continue" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    hid.with { h => h.push_input(input_report(1u8, 1u8)) }
+    // Each step first drops the old Enter keys, until none waits.
+    bench.with { b => b.presses = [.Pressed, .Waiting, .Waiting, .Waiting, .Pressed, .Waiting, .Pressed] }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        std.sys.Fs.make_dir_all("/rec")?
+        std.sys.write_text("/rec/36-swipe-right-20.txt", "old")?
+        assert run_command("record", ["--out", "/rec", "--from", "35"]) == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("[35/36] Touch bar: swipe LEFT 20 times. Then push a knob.  . ok (1)\n")
+        assert out.contains("[36/36] Touch bar: swipe RIGHT 20 times. Then push a knob.   NO REPORT\n")
+        assert out.ends_with("\nDone. The files are in /rec.\nSteps with no report: [36]. That is also a result.\n")
+        assert std.sys.Fs.exists("/rec/35-swipe-left-20.txt")?
+        assert !std.sys.Fs.exists("/rec/36-swipe-right-20.txt")?
+
+        hid.with { h => h.next_read_error = .Some("gone") }
+        assert run_command("record", ["--out", "/rec", "--from", "2"]) == 1u8
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("error: transport error: gone\n\n  To continue: opencraft-probe record --out /rec --from 2\n")
+    }
+}
+
+test "a step that waits for Enter ends after a quiet time when standard input is closed" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    bench.with { b => b.presses = [.Closed, .Closed] }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        let dev = oc.core.Device.open(fake_found())?
+        defer dev.close()
+        std.sys.Fs.make_dir_all("/rec")?
+        let steps = [RecordStep { name: "swipe", prompt: "Swipe. Then push Enter.", end: .Enter }]
+        record_gestures(dev, steps, 1u64, "/rec", "1.0")?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert std.text.count(out, "Enter is not available.") == 1u64
+        assert out.contains(" NO REPORT\n")
+    }
+    assert bench.with { b => b.now_ns } < 5_000_000_000u64
+}
+
+test "a device that is not there gives the checklist, and list cuts a long name" {
+    let hid = std.sync.Mutex.new(oc.core.FakeHidState.new())
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        assert run_command("identify", []) == 1u8
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.starts_with("No known StreamDock device found.\n\nChecklist:\n  - is the device plugged in?\n")
+        assert err.ends_with("\n  error: device not found\n\n")
+
+        let other = fake_found()
+        other.product = "Käyboard with a very long name"
+        other.usage_page = 1u16
+        hid.with { h => h.devices.push(other.clone()) }
+        assert run_command("list", []) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\nKäyboard with a very ~ 5548:1023  0      0x0001  supported (other iface)\n")
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_command("identify", []) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Interfaces of the known device:\n  - interface 0 / usage page 0x0001\n")
+
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_command("paint", []) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()? == "unknown command: paint\n\n"
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("    --until-enter        Stop when you press Enter")
+    }
+}
+
+test "a wrong option stops a command before the device opens" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        assert run_command("repaint", ["--brightness", "101"]) == 1u8
+        assert run_command("bars", ["--brightness", "101"]) == 1u8
+        assert run_command("wide", ["2", "--size", "352x112", "--brightness", "101"]) == 1u8
+        assert run_command("test", ["--brightness", "101"]) == 1u8
+        assert run_command("repaint", ["--count", "100001"]) == 1u8
+        assert run_command("send", ["knob-colors", "red"]) == 1u8
+        assert run_command("background", ["--file", "/none.png"]) == 1u8
+        assert run_command("clear", ["all"]) == 1u8
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert std.text.count(err, "--brightness needs a whole number from 0 to 100, not \"101\"") == 4u64
+        assert err.contains("--count needs a whole number from 1 to 100000, not \"100001\"")
+        assert err.contains("colour \"red\": colour must be 6 hex digits, e.g. ff8800")
+        assert err.contains("cannot read /none.png: No such file or directory")
+        assert err.contains("usage: opencraft-probe clear [slot]")
+    }
+    assert hid.with { h => h.open_count } == 0u64
+}
+
+test "repaint prints the sets, each time, the summary and the acknowledgements" {
+    assert summarize_times([]) == .None
+    assert summarize_times([5u64, 1u64, 9u64, 3u64]) == .Some(TimeSummary { min: 1u64, median: 4u64, max: 9u64 })
+    assert milliseconds(12_349_999u64) == "12.3 ms"
+    assert milliseconds(12_350_000u64) == "12.4 ms"
+
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    hid.with { h =>
+        h.push_input(input_report(0xFFu8, 0u8))
+        h.push_input(input_report(1u8, 1u8))
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        assert run_command("repaint", ["--one", "11", "--format", "png", "--count", "3"]) == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("  format : PNG (set with --format)\n  images : two sets, A and B.")
+        assert out.contains("  set B  : 1 image(s), ")
+        assert out.contains("           slot 11  key face 1 ")
+        assert out.contains("  repaint   1  set A  10.0 ms\n  repaint   2  set B  10.0 ms\n  repaint   3  set A  10.0 ms\n")
+        assert out.contains("\n  repaints : 3\n  minimum  : 10.0 ms\n  median   : 10.0 ms\n  maximum  : 10.0 ms\n")
+        assert out.ends_with("  input reports during the repaints: 1 acknowledgement(s), 1 other\n  The last repaint drew set A.\n")
+
+        assert run_command("repaint", ["--one", "5"]) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("slot 5 does not exist on this device (slots: ")
+    }
+}
+
+test "a hold prints the time when the connection fails" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        let dev = oc.core.Device.open(fake_found())?
+        defer dev.close()
+        let keeper = Keeper.new(.None)
+        hold_connection(dev, 61u64, mut keeper)?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("  [   60s] connection is up, 0 input report(s) so far\n  held for 61s")
+        hid.with { h => h.disconnected = true }
+        let ended = try { hold_connection(dev, 61u64, mut keeper)? }
+        assert ended == .Err(Error.Device { err: .Disconnected })
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("  the connection failed 0.1s after the hold started: the device is disconnected\n")
+    }
+}
+
+test "bars and wide explain what a person must look at" {
+    let hid = fake_n4()
+    defer drop_hid(move hid)
+    let bench = new_bench()
+    defer drop_bench(move bench)
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, oc.core.HidTransport.Fake(hid), BenchClock(bench, hid), BenchEnter(bench) } {
+        assert run_command("bars", ["--no-init"]) == 0u8
+        assert run_command("wide", ["2", "--size", "352x112", "--with-bars"]) == 0u8
+        assert run_command("background", ["--init"]) == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("  drawn  : 4 bar panels (176x112, 176x112, 176x112, 176x112), committed\n\nEach bar panel has a white border")
+        assert out.contains("  image  : 352x112 ")
+        assert out.contains(" (slot 2, 176x112 in the descriptor), ")
+        assert out.contains(" bytes (below the 2-byte length limit of 65535)\n")
+        assert out.contains("at each multiple of 176 pixels (the width of\nthe surface in the descriptor), a thin line at each multiple of 44 pixels")
+        assert out.contains("  drawn  : 4 image(s), committed\n")
+        assert out.contains("  init   : DIS, brightness 80%, the clear command for all slots, the commit\n")
+        assert out.contains("\nThe test pattern, upright: red square at the top left")
     }
 }

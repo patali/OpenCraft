@@ -1,0 +1,36 @@
+namespace oc.probe
+
+/// What standard input holds at this moment.
+@derive(Copy, Eq, Show)
+pub enum EnterPress {
+    Pressed,
+    Waiting,
+    /// Standard input is closed: Enter cannot arrive.
+    Closed,
+}
+
+/// The Enter key of the person. No operation waits.
+pub service EnterKey {
+    /// Drop the lines that the person typed before the probe needed them.
+    fn discard_typed() -> ()
+    /// Take one Enter key.
+    fn take() -> EnterPress
+}
+
+pub extern service EnterNative {
+    fn discard_typed() -> () = "oc_probe_enter_discard_typed"
+    fn take() -> i32 = "oc_probe_enter_take"
+}
+
+pub layer EnterKey.Live: EnterKey needs { EnterNative } {
+    fn discard_typed() -> () {
+        EnterNative.discard_typed()
+    }
+    fn take() -> EnterPress {
+        match EnterNative.take() {
+            1 => .Pressed,
+            0 => .Waiting,
+            _ => .Closed,
+        }
+    }
+}
