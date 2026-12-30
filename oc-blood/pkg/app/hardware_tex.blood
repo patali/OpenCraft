@@ -62,7 +62,7 @@ pub fn build_knob_pbr_rgba(size: u32) -> Vec<u8> {
 
     for yi in 0u32..size {
         let py = (yi.to_f32() + 0.5 - half) * inv_half
-        let dy_cap = py + 0.045
+        let dy_cap = py + 0.055
         for xi in 0u32..size {
             let px = (xi.to_f32() + 0.5 - half) * inv_half
             let r = dist2(px, py)
@@ -96,7 +96,7 @@ pub fn build_knob_pbr_rgba(size: u32) -> Vec<u8> {
                 let ux = px * inv_r
                 let uy = py * inv_r
                 let knurl = knurl_sin48(ux, uy) * 0.5 + 0.5
-                let wall_light = 0.09 + 0.10 * (1.0 - clamp01(px * px)) + 0.045 * knurl - 0.04 * clamp01(py)
+                let wall_light = 0.16 + 0.14 * (1.0 - clamp01(px * px)) + 0.055 * knurl - 0.04 * clamp01(py)
                 let wr = wall_light * 0.92
                 let wg = wall_light * 0.97
                 let wb = clamp01(wall_light * 1.06)
@@ -226,15 +226,14 @@ priv fn squircle_sdf(px: f32, py: f32, hx: f32, hy: f32, rad: f32) -> f32 {
     outer + inside - rad
 }
 
-/// Sculpted 3D chamfered bevel + curved backlit glass lens overlay for physical keycaps & bar panels.
-/// Straight-alpha RGBA8 designed to composite directly over colorful rendered key artwork.
+/// Smooth convex optical pillow shading for physical keycaps & bar panels (zero inner lines).
+/// Straight-alpha RGBA8 designed to composite directly over rendered key artwork.
 pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
     let count = w.to_u64() * h.to_u64()
     let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
     let hx = w.to_f32() * 0.5
     let hy = h.to_f32() * 0.5
     let min_dim = if w < h { w.to_f32() } else { h.to_f32() }
-    let bevel_w = min_dim * 0.135
     let rad = if corner_r < min_dim * 0.45 { corner_r } else { min_dim * 0.45 }
     let eps: f32 = 1.0
 
@@ -243,7 +242,6 @@ pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
         let y_norm = py / hy
         for xi in 0u32..w {
             let px = xi.to_f32() + 0.5 - hx
-            let x_norm = px / hx
             let d = squircle_sdf(px, py, hx, hy, rad)
             if d > 0.5 {
                 push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
@@ -262,51 +260,40 @@ pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
             let cb: f32 = 0.0
             let ca: f32 = 0.0
 
-            // Composite a white highlight layer (sr,sg,sb = 1) or dark shadow layer (0) over (cr,cg,cb,ca).
-            if inset <= bevel_w {
-                let t = clamp01(inset / bevel_w)
-                let edge_fall = 1.0 - t
-                // Top bevel: luminous overhead catchlight + sharp inner chamfer ridge
-                if ny < 0.0 {
-                    let top_w = clamp01(-ny)
-                    let ridge = 1.0 - smoothstep(0.0, 0.16, if t - 0.80 < 0.0 { -(t - 0.80) } else { t - 0.80 })
-                    let hi_a = clamp01((0.40 * edge_fall * edge_fall + 0.18 * ridge + 0.16 * (1.0 - smoothstep(0.0, 0.14, t))) * top_w)
+            // Smooth monotonic top pillow catchlight (no ridge, no inner outline)
+            if ny < 0.0 {
+                let t_top = 1.0 - smoothstep(0.0, 10.0, inset)
+                let hi_a = clamp01(t_top * t_top * t_top * 0.14 * clamp01(-ny))
+                if hi_a > 0.001 {
                     cr = 1.0
                     cg = 1.0
                     cb = 1.0
                     ca = hi_a
                 }
-                // Side bevels: crisp physical molded wall
-                let side_w = clamp01((if nx < 0.0 { -nx } else { nx }) - 0.25) * 1.33
-                if side_w > 0.01 {
-                    let outer_dk = (1.0 - smoothstep(0.0, 0.45, t)) * 0.26 * side_w
-                    let inner_hi = smoothstep(0.50, 0.90, t) * (1.0 - smoothstep(0.90, 1.0, t)) * 0.12 * side_w
-                    if outer_dk > inner_hi {
-                        let sa = outer_dk
-                        let inv_s = 1.0 - sa
-                        let na = sa + ca * inv_s
-                        if na > 0.0001 {
-                            cr = (cr * ca * inv_s) / na
-                            cg = (cg * ca * inv_s) / na
-                            cb = (cb * ca * inv_s) / na
-                            ca = na
-                        }
-                    } else if inner_hi > 0.001 {
-                        let sa = inner_hi
-                        let inv_s = 1.0 - sa
-                        let na = sa + ca * inv_s
-                        if na > 0.0001 {
-                            cr = (sa + cr * ca * inv_s) / na
-                            cg = (sa + cg * ca * inv_s) / na
-                            cb = (sa + cb * ca * inv_s) / na
-                            ca = na
-                        }
+            }
+
+            // Soft continuous side curve shading
+            let abs_nx = if nx < 0.0 { -nx } else { nx }
+            if abs_nx > 0.3 {
+                let t_side = 1.0 - smoothstep(0.0, 7.0, inset)
+                let side_a = clamp01(t_side * t_side * 0.14 * clamp01(abs_nx - 0.3) * 1.4)
+                if side_a > 0.001 {
+                    let inv_s = 1.0 - side_a
+                    let na = side_a + ca * inv_s
+                    if na > 0.0001 {
+                        cr = (cr * ca * inv_s) / na
+                        cg = (cg * ca * inv_s) / na
+                        cb = (cb * ca * inv_s) / na
+                        ca = na
                     }
                 }
-                // Bottom bevel: deep molded shadow lip anchoring key into recessed socket
-                if ny > 0.0 {
-                    let bot_w = clamp01(ny)
-                    let dk_a = clamp01((0.64 * edge_fall * edge_fall + 0.18 * (1.0 - smoothstep(0.0, 0.22, t))) * bot_w)
+            }
+
+            // Smooth continuous bottom curved underside shadow
+            if ny > 0.0 {
+                let t_bot = 1.0 - smoothstep(0.0, 16.0, inset)
+                let dk_a = clamp01(t_bot * t_bot * 0.46 * clamp01(ny))
+                if dk_a > 0.001 {
                     let inv_d = 1.0 - dk_a
                     let na = dk_a + ca * inv_d
                     if na > 0.0001 {
@@ -318,13 +305,10 @@ pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
                 }
             }
 
-            // Domed optical glass reflection across upper ~46% of keycap face
-            let curve = y_norm + 0.16 * x_norm * x_norm
-            if curve < 0.04 {
-                let top_fade = 1.0 - smoothstep(-0.20, 0.04, curve)
-                let edge_mask = smoothstep(0.0, bevel_w * 0.65, inset)
-                let center_boost = 0.72 + 0.28 * (1.0 - clamp01(x_norm * x_norm))
-                let sheen_a = clamp01(top_fade * (0.04 + 0.12 * clamp01(-y_norm * 0.9)) * edge_mask * center_boost)
+            // Subtle monotonic upper satin glass sheen (no horizon line or inner border)
+            if y_norm < -0.05 {
+                let s = clamp01((-y_norm - 0.05) / 0.95)
+                let sheen_a = s * s * 0.085
                 if sheen_a > 0.001 {
                     let inv_sh = 1.0 - sheen_a
                     let na = sheen_a + ca * inv_sh
@@ -337,33 +321,19 @@ pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
                 }
             }
 
-            // Subtle lower optical glass depth vignette above bottom bevel
-            if y_norm > 0.44 {
-                let bot_t = smoothstep(0.44, 0.96, y_norm)
-                let vig_a = bot_t * bot_t * 0.18
-                if vig_a > 0.001 {
-                    let inv_v = 1.0 - vig_a
-                    let na = vig_a + ca * inv_v
+            // Delicate outer grazing top lip highlight only on the outermost 2.4px
+            if ny < 0.15 {
+                let edge = 1.0 - smoothstep(0.0, 2.4, inset)
+                let rim_a = clamp01(edge * clamp01(0.28 - 0.34 * ny))
+                if rim_a > 0.001 {
+                    let inv_r = 1.0 - rim_a
+                    let na = rim_a + ca * inv_r
                     if na > 0.0001 {
-                        cr = (cr * ca * inv_v) / na
-                        cg = (cg * ca * inv_v) / na
-                        cb = (cb * ca * inv_v) / na
+                        cr = (rim_a + cr * ca * inv_r) / na
+                        cg = (rim_a + cg * ca * inv_r) / na
+                        cb = (rim_a + cb * ca * inv_r) / na
                         ca = na
                     }
-                }
-            }
-
-            // Crisp hairline rim around exact outer keycap edge
-            let outer_edge = 1.0 - smoothstep(0.0, 2.0, inset)
-            if outer_edge > 0.01 && ny < 0.1 {
-                let rim_a = outer_edge * clamp01(0.45 - 0.55 * ny)
-                let inv_r = 1.0 - rim_a
-                let na = rim_a + ca * inv_r
-                if na > 0.0001 {
-                    cr = (rim_a + cr * ca * inv_r) / na
-                    cg = (rim_a + cg * ca * inv_r) / na
-                    cb = (rim_a + cb * ca * inv_r) / na
-                    ca = na
                 }
             }
 
@@ -396,15 +366,15 @@ pub fn build_backdrop_glow_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
             let gauss = std.f64.pow(e_base, (-3.2 * d2).to_f64()).to_f32()
             let fall = gauss * one_m * one_m
             if dark {
-                // Concept 3 luminous midnight sapphire studio glow
+                // Neutral Apple Space-Graphite studio overhead light (zero blue/navy tint cast)
                 let core = clamp01(1.0 - d2 * 1.4)
-                let r = (16.0 + 16.0 * core) / 255.0
-                let g = (42.0 + 44.0 * core) / 255.0
-                let b = (82.0 + 78.0 * core) / 255.0
-                push_rgba(mut buf, r, g, b, clamp01(fall * 0.88))
+                let r = (36.0 + 16.0 * core) / 255.0
+                let g = (38.0 + 16.0 * core) / 255.0
+                let b = (44.0 + 18.0 * core) / 255.0
+                push_rgba(mut buf, r, g, b, clamp01(fall * 0.85))
             } else {
-                // Crisp Apple studio alabaster spotlight
-                push_rgba(mut buf, 1.0, 1.0, 1.0, clamp01(fall * 0.90))
+                // Crisp Apple studio white spotlight
+                push_rgba(mut buf, 1.0, 1.0, 1.0, clamp01(fall * 0.88))
             }
         }
     }

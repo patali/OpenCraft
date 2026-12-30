@@ -222,12 +222,14 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
 
     let skirt_st = v.style(ui.Style {
         bg: .Some(p.device_key_skirt.to_ui()),
+        border: .Some(p.rim_whisper.to_ui()),
+        border_w: 0.5,
         radius: RADIUS_GLASS_CARD + SPACE_2,
         corners: .Squircle,
-        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0, specified: true },
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: KEY_PLINTH_LIP, specified: true },
         shadow_blur: SPACE_10,
         shadow_dy: SPACE_4,
-        shadow_alpha: 0.45,
+        shadow_alpha: 0.50,
     })
     let face_st = v.style(ui.Style {
         bg: .Some(p.device_display.to_ui()),
@@ -257,7 +259,7 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
         if s.selected_surface is .Some(_) {
             v.row("face_main", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
                 // Raised 3D beveled keycap preview matching the hardware twin
-                v.col("prev_skirt", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW + 4.0 }, style: skirt_st }) { mut v =>
+                v.col("prev_skirt", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW + KEY_PLINTH_LIP }, style: skirt_st }) { mut v =>
                     v.on_click(.OpenIconPicker)
                     v.stack("prev_face", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW }, align: .Center, justify: .Center, style: face_st }) { mut v =>
                         match preview_tex {
@@ -695,12 +697,12 @@ pub fn draw_bento_dock(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Them
                 }
                 if selected_coord_badge(s) is .Some(coord) {
                     let coord_st = v.style(ui.Style {
-                        bg: .Some(p.accent_tint.to_ui()),
+                        bg: .Some(p.surface_tile.to_ui()),
                         border_w: 0.0,
                         corners: .Capsule,
                         pad: ui.Insets.xy(SPACE_8, SPACE_2),
                     })
-                    let coord_txt = text_style(mut v, p.accent_text.to_ui(), font_badge())
+                    let coord_txt = text_style(mut v, p.text_secondary.to_ui(), font_badge())
                     v.row("coord_badge", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: coord_st }) { mut v =>
                         v.text("t", coord, coord_txt)
                     }

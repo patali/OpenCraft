@@ -35,10 +35,6 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
     let status_pill_st = v.style(ui.Style {
         bg: .Some(if dev_selected {
             p.accent_tint.to_ui()
-        } else if s.no_device_mode {
-            p.neutral_tint.to_ui()
-        } else if s.connected {
-            p.success_tint.to_ui()
         } else {
             p.neutral_tint.to_ui()
         }),
@@ -57,10 +53,6 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
     }
     let status_lbl_c = if dev_selected {
         p.accent_text.to_ui()
-    } else if s.no_device_mode {
-        p.warning.to_ui()
-    } else if s.connected {
-        p.success_text.to_ui()
     } else {
         p.text_secondary.to_ui()
     }
@@ -122,12 +114,12 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                             for i in 0u64..max_pages {
                                 let is_cur = s.location.page == i
                                 let pg_bg = if is_cur {
-                                    p.accent.to_ui()
+                                    if s.scope == .Page { p.accent.to_ui() } else { p.bg_segment_on.to_ui() }
                                 } else {
                                     p.transparent.to_ui()
                                 }
                                 let pg_ink = if is_cur {
-                                    p.text_on_accent.to_ui()
+                                    if s.scope == .Page { p.text_on_accent.to_ui() } else { p.text_on_segment.to_ui() }
                                 } else {
                                     p.text_secondary.to_ui()
                                 }

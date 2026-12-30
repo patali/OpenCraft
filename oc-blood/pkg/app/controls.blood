@@ -111,7 +111,7 @@ pub fn oc_button(
             p.transparent.to_ui(),
         ),
         .Destructive => (
-            p.destructive_tint.to_ui(),
+            p.surface_tile.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_text.to_ui(),
@@ -173,7 +173,7 @@ pub fn oc_symbol_label_button(
             p.transparent.to_ui(),
         ),
         .Destructive => (
-            p.destructive_tint.to_ui(),
+            p.surface_tile.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_text.to_ui(),

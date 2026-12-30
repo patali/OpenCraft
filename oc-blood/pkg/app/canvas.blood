@@ -93,15 +93,17 @@ priv fn draw_surface_slot(
         shadow_dy: 0.0,
         shadow_alpha: if is_selected || is_lit { 0.65 } else { 0.0 },
     })
-    // Raised 3D physical keycap skirt extruded downward
+    // Raised 3D physical keycap sidewall extruded visibly out of the recessed socket
     let skirt_st = v.style(ui.Style {
         bg: .Some(p.device_key_skirt.to_ui()),
+        border: .Some(p.rim_whisper.to_ui()),
+        border_w: 0.5,
         radius: inner_radius + SPACE_1,
         corners: .Squircle,
         pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: KEY_PLINTH_LIP, specified: true },
         shadow_blur: SPACE_8,
         shadow_dy: SPACE_3,
-        shadow_alpha: 0.72,
+        shadow_alpha: 0.78,
     })
     // Top OLED keycap face with sculpted 3D bevel overlay
     let face_st = v.style(ui.Style {
@@ -264,11 +266,6 @@ priv fn draw_knob_control(
 
 /// Center stage holding the raised 3D StreamDock N4 Pro chassis framed by subtle crosshairs.
 pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dev_shadow_alpha = match mode {
-        .Dark => 0.85,
-        .Light => 0.38,
-    }
-
     let sb_on = s.shell.panes.sidebar_visible
     let dock_on = s.shell.panes.inspector_visible
     let target_row_w = if !sb_on && !dock_on {
@@ -284,7 +281,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
     let chassis_top: f32 = if target_row_w < 460.0 { 14.0 } else { 18.0 }
     let chassis_bot: f32 = 12.0
     let frame_w = target_row_w + 180.0
-    let frame_h: f32 = if !dock_on { 600.0 } else { 516.0 }
+    let frame_h: f32 = if !dock_on { 606.0 } else { 526.0 }
     let grid_ink = p.hairline_grid.to_ui()
 
     v.col("canvas", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(SPACE_12, SPACE_2) }) { mut v =>
@@ -304,26 +301,40 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     if !already { row_seen.push(sl.y) }
                 }
 
-                // 3D extruded lower plinth skirt with deep grounded studio shadow
-                let skirt_st = v.style(ui.Style {
+                // 3-layer CNC-machined 3D raised chassis:
+                // 1) deep base bevel casting grounded studio floor shadow
+                let base_st = v.style(ui.Style {
                     bg: .Some(p.device_skirt.to_ui()),
+                    radius: DEVICE_BODY_RADIUS + SPACE_4,
+                    corners: .Squircle,
+                    pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: SPACE_4, specified: true },
+                    shadow_blur: 76.0,
+                    shadow_dy: 32.0,
+                    shadow_alpha: if mode == .Dark { 0.86 } else { 0.36 },
+                })
+                // 2) visible lit 14pt machined aluminum front slab wall
+                let plinth_st = v.style(ui.Style {
+                    bg: .Some(p.device_plinth_bottom.to_ui()),
+                    gradient: .Some(device_plinth_gradient(p)),
+                    border: .Some(p.device_plinth_rim.to_ui()),
+                    border_w: 1.0,
                     radius: DEVICE_BODY_RADIUS + SPACE_2,
                     corners: .Squircle,
                     pad: ui.Insets { left: 2.0, top: 0.0, right: 2.0, bottom: DEVICE_PLINTH_LIP, specified: true },
-                    shadow_blur: 72.0,
-                    shadow_dy: 32.0,
-                    shadow_alpha: dev_shadow_alpha,
                 })
-                // Top machined anodized deck plate
+                // 3) raised anodized top deck plate casting overhang crease onto front wall
                 let body_st = v.style(ui.Style {
                     bg: .Some(p.device_body.to_ui()),
                     gradient: .Some(device_body_gradient(p)),
                     border: .Some(if s.scope == .Device { p.accent_line.to_ui() } else { p.device_bezel_rim.to_ui() }),
-                    border_w: if s.scope == .Device { 2.5 } else { 1.25 },
+                    border_w: if s.scope == .Device { 2.5 } else { 1.5 },
                     radius: DEVICE_BODY_RADIUS,
                     corners: .Squircle,
                     glass: .Surface,
                     glass_rim: .Some(glass_rim_hardware()),
+                    shadow_blur: 10.0,
+                    shadow_dy: 4.0,
+                    shadow_alpha: 0.65,
                     pad: ui.Insets { left: chassis_px, top: chassis_top, right: chassis_px, bottom: chassis_bot, specified: true },
                 })
                 let disp_st = v.style(ui.Style {
@@ -355,8 +366,9 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     })
 
                     v.col("device_center", ui.Box { w: .Fixed { pt: frame_w }, h: .Fixed { pt: frame_h }, align: .Center, justify: .Center }) { mut v =>
-                        v.col("device_skirt", ui.Box { w: .Hug, h: .Hug, style: skirt_st }) { mut v =>
-                            v.col("device_body", ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center, style: body_st }) { mut v =>
+                        v.col("device_base", ui.Box { w: .Hug, h: .Hug, style: base_st }) { mut v =>
+                            v.col("device_plinth", ui.Box { w: .Hug, h: .Hug, style: plinth_st }) { mut v =>
+                                v.col("device_body", ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center, style: body_st }) { mut v =>
                                 let disp_inner_h = target_row_w * (layout.display_height.to_f32() / layout.display_width.to_f32())
                                 // Recessed LCD display well (all rows share exact `target_row_w`)
                                 v.stack("display_wrap", ui.Box { w: .Fixed { pt: target_row_w + SPACE_18 }, h: .Hug, align: .Center, justify: .Center, style: disp_st }) { mut v =>
@@ -431,6 +443,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

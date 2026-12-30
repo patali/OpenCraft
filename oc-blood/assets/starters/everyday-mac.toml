@@ -13,113 +13,115 @@ name = "Apps"
 
 [pages.surfaces.key-face-1]
 label = "Finder"
-color = "#356AB6"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "folder"
-icon_color = "#FFFFFF"
+icon_color = "#5CA8FF"
 
 [pages.surfaces.key-face-2]
 label = "Safari"
-color = "#298886"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "compass"
-icon_color = "#FFFFFF"
+icon_color = "#5AC8C8"
 
 [pages.surfaces.key-face-3]
 label = "Mail"
-color = "#6454AC"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "mail"
-icon_color = "#FFFFFF"
+icon_color = "#9E8CFC"
 
 [pages.surfaces.key-face-4]
 label = "Calendar"
-color = "#B83F4C"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "calendar"
-icon_color = "#FFFFFF"
+icon_color = "#F07078"
 
 [pages.surfaces.key-face-5]
 label = "Notes"
-color = "#C4A53E"
+color = "#22242A"
 label_size = 18
+label_color = "#E8EAEF"
 icon = "sticky-note"
+icon_color = "#E5C158"
 
 [pages.surfaces.key-face-6]
 label = "Messages"
-color = "#3D875A"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "message-circle"
-icon_color = "#FFFFFF"
+icon_color = "#5CD08A"
 
 [pages.surfaces.key-face-7]
 label = "Music"
-color = "#B65C86"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "music"
-icon_color = "#FFFFFF"
+icon_color = "#EC7FA8"
 
 [pages.surfaces.key-face-8]
 label = "Photos"
-color = "#CC7135"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "image"
-icon_color = "#FFFFFF"
+icon_color = "#F29954"
 
 [pages.surfaces.key-face-9]
 label = "Screenshot"
-color = "#596273"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "scan"
-icon_color = "#FFFFFF"
+icon_color = "#B0B6C2"
 
 [pages.surfaces.key-face-10]
 label = "More"
-color = "#20242B"
+color = "#22242A"
 label_size = 18
-label_color = "#4DA3FF"
+label_color = "#6CB4FF"
 icon = "arrow-right"
-icon_color = "#4DA3FF"
+icon_color = "#6CB4FF"
 
 [pages.surfaces.bar-panel-1]
 label = "Volume"
-color = "#596273"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "volume-2"
-icon_color = "#FFFFFF"
+icon_color = "#B0B6C2"
 
 [pages.surfaces.bar-panel-2]
 label = "Apps"
-color = "#356AB6"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#6CB4FF"
 icon = "layout-grid"
-icon_color = "#FFFFFF"
+icon_color = "#6CB4FF"
 
 [pages.surfaces.bar-panel-3]
 label = "Web"
-color = "#20242B"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "globe"
-icon_color = "#FFFFFF"
+icon_color = "#B0B6C2"
 
 [pages.surfaces.bar-panel-4]
 label = "Mission Control"
-color = "#20242B"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "layers"
-icon_color = "#FFFFFF"
+icon_color = "#B0B6C2"
 
 [pages.bindings.key-1.press]
 kind = "opencraft.open-application"
@@ -221,111 +223,115 @@ name = "Web and system"
 
 [pages.surfaces.key-face-1]
 label = "Wikipedia"
-color = "#D7DEE8"
+color = "#22242A"
 label_size = 18
+label_color = "#E8EAEF"
 icon = "book-text"
+icon_color = "#D8DCE4"
 
 [pages.surfaces.key-face-2]
 label = "Maps"
-color = "#3D875A"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "map"
-icon_color = "#FFFFFF"
+icon_color = "#5CD08A"
 
 [pages.surfaces.key-face-3]
 label = "Weather"
-color = "#298886"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "cloud-sun"
-icon_color = "#FFFFFF"
+icon_color = "#5AC8C8"
 
 [pages.surfaces.key-face-4]
 label = "Reminders"
-color = "#CC7135"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "list-checks"
-icon_color = "#FFFFFF"
+icon_color = "#F29954"
 
 [pages.surfaces.key-face-5]
 label = "Guide"
-color = "#356AB6"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "life-buoy"
-icon_color = "#FFFFFF"
+icon_color = "#5CA8FF"
 
 [pages.surfaces.key-face-6]
 label = "Settings"
-color = "#596273"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "settings"
-icon_color = "#FFFFFF"
+icon_color = "#B0B6C2"
 
 [pages.surfaces.key-face-7]
 label = "Calculator"
-color = "#C4A53E"
+color = "#22242A"
 label_size = 18
+label_color = "#E8EAEF"
 icon = "calculator"
+icon_color = "#E5C158"
 
 [pages.surfaces.key-face-8]
 label = "Activity"
-color = "#20242B"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "activity"
-icon_color = "#FFFFFF"
+icon_color = "#E8EAEF"
 
 [pages.surfaces.key-face-9]
 label = "Sleep"
-color = "#6454AC"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "moon"
-icon_color = "#FFFFFF"
+icon_color = "#9E8CFC"
 
 [pages.surfaces.key-face-10]
 label = "Apps"
-color = "#20242B"
+color = "#22242A"
 label_size = 18
-label_color = "#4DA3FF"
+label_color = "#6CB4FF"
 icon = "arrow-left"
-icon_color = "#4DA3FF"
+icon_color = "#6CB4FF"
 
 [pages.surfaces.bar-panel-1]
 label = "Volume"
-color = "#596273"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "volume-2"
-icon_color = "#FFFFFF"
+icon_color = "#B0B6C2"
 
 [pages.surfaces.bar-panel-2]
 label = "Apps"
-color = "#20242B"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "layout-grid"
-icon_color = "#FFFFFF"
+icon_color = "#B0B6C2"
 
 [pages.surfaces.bar-panel-3]
 label = "Web"
-color = "#356AB6"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#6CB4FF"
 icon = "globe"
-icon_color = "#FFFFFF"
+icon_color = "#6CB4FF"
 
 [pages.surfaces.bar-panel-4]
 label = "Mission Control"
-color = "#20242B"
+color = "#22242A"
 label_size = 18
-label_color = "#FFFFFF"
+label_color = "#E8EAEF"
 icon = "layers"
-icon_color = "#FFFFFF"
+icon_color = "#B0B6C2"
 
 [pages.bindings.key-1.press]
 kind = "opencraft.open-url"
