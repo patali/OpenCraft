@@ -799,8 +799,12 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let icon_names: Vec<str> = []
     for ic in icons.icons { icon_names.push(ic.name.clone()) }
 
-    // Use an isolated temporary profiles directory so user profiles are never touched.
-    let tmp_profiles = "/tmp/oc-blood-headless-profiles"
+    // Use an isolated temporary profiles directory per theme so Scheme A and Scheme B render authentically.
+    let tmp_profiles = if mode == .Light {
+        "/tmp/oc-blood-headless-profiles-light"
+    } else {
+        "/tmp/oc-blood-headless-profiles"
+    }
     let _mk: Option<()> = try { std.sys.Fs.make_dir_all(tmp_profiles)? }
     let pdir = oc.engine.ProfilesDir.new(tmp_profiles)
     let had_profiles = pdir.has_profiles()
@@ -839,7 +843,18 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     if !had_profiles {
         for st in state.starters {
             if st.id == "everyday-mac" {
-                let parsed = try { oc.engine.profile_from_text(st.toml_text)? }
+                let src_toml = if mode == .Light {
+                    st.toml_text
+                        .replace("#2D3A4B", "#F6F4EF")
+                        .replace("#EDF3F9", "#23252A")
+                        .replace("#38D9C0", "#D9442B")
+                        .replace("#151D27", "#1E2228")
+                        .replace("#E4EEF8", "#F1F5F9")
+                        .replace("#C4D8EA", "#E2E8F0")
+                } else {
+                    st.toml_text.clone()
+                }
+                let parsed = try { oc.engine.profile_from_text(src_toml)? }
                 if parsed is .Ok(prof) {
                     let _k = eng.command(.AddStarterProfile { profile: move prof })
                     let _e1 = drain_engine_events(mut eng, mut mirror, mut state, now0)

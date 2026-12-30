@@ -64,17 +64,14 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
         "Offline"
     }
 
-    let brand_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
     let title_st = text_style(mut v, p.text_primary.to_ui(), font_label())
     let search_lbl_st = text_style(mut v, p.text_tertiary.to_ui(), font_label())
     let status_txt_st = text_style(mut v, status_lbl_c, font_help())
     let left_pad = ui.Insets { left: TRAFFIC_LIGHT_SAFE_LEFT, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
 
     v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: PILL_BAR_HEIGHT }, gap: SPACE_8, align: .Center }) { mut v =>
-        // Left Fill slot: quiet wordmark only, clearing macOS traffic lights cleanly
-        v.row("tb_left_slot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Start, pad: left_pad }) { mut v =>
-            v.text("brand", "OpenCraft", brand_st)
-        }
+        // Left Fill slot: empty spacer clearing macOS traffic lights (zero window chrome)
+        v.row("tb_left_slot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Start, pad: left_pad }) { _ => }
 
         // Center Hug slot: ONE unified Liquid Glass island
         v.row("tb_center_slot", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>

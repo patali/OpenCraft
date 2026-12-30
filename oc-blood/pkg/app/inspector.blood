@@ -460,7 +460,7 @@ priv fn draw_bento_library_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
                                 radius: RADIUS_SEGMENT,
                                 corners: .Squircle,
                             })
-                            v.row("kp_${pos}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_ROW - SPACE_6 }, gap: SPACE_8, align: .Center, style: pad_st }) { mut v =>
+                            v.row("kp_${pos}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_ROW - SPACE_4 }, gap: SPACE_8, align: .Center, style: pad_st }) { mut v =>
                                 if target_ctl is .Some(cid) {
                                     v.on_click(.AssignAction { control: cid, gesture: target_gesture, kind: kd.kind.clone() })
                                 }

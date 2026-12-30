@@ -116,7 +116,7 @@ priv fn draw_surface_slot(
         bg: .Some(p.oled_sheen_bot.to_ui()),
         gradient: .Some(oled_sheen_gradient(p)),
     })
-    let bevel_tid = if sl.id.kind == .BarPanel { s.tex_bar_bevel } else { s.tex_key_bevel }
+    let bevel_tid = s.tex_key_bevel
 
     v.stack("sf_${sl.id.kind.name()}_${sl.id.number}", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, style: socket_st }) { mut v =>
         if cid_opt is .Some(cid) {
@@ -168,11 +168,93 @@ priv fn knob_arc_lit_color(s: ViewState, p: Palette, knob_index: u64, selected: 
     (0u64, p.accent_line.to_ui())
 }
 
+/// Continuous shiny sapphire-glass Touch Bar housing 4 completely flat flush keys with hairline dividers.
+priv fn draw_glass_touchbar_row(
+    mut v: ui.View<Msg>,
+    s: ViewState,
+    p: Palette,
+    mode: ThemeMode,
+    layout: oc.engine.DeviceLayout,
+    row_items: [oc.engine.SurfaceLayout],
+    target_row_w: f32,
+) {
+    let cnt = row_items.len()
+    if cnt == 0u64 { return }
+    let seg_w = target_row_w / cnt.to_f32()
+    let ratio = if row_items[0u64].width > 0u16 {
+        row_items[0u64].height.to_f32() / row_items[0u64].width.to_f32()
+    } else {
+        0.58
+    }
+    let bar_h = seg_w * ratio
+    let glass_r = DEVICE_PANEL_RADIUS + SPACE_2
+    let glass_st = v.style(ui.Style {
+        bg: .Some(p.device_touchbar_glass.to_ui()),
+        border: .Some(p.rim_whisper.to_ui()),
+        border_w: 1.0,
+        radius: glass_r,
+        corners: .Squircle,
+        clip_children: true,
+    })
+    let div_st = v.style(ui.Style {
+        bg: .Some(p.device_touchbar_div.to_ui()),
+    })
+    let glass_tid = if mode == .Dark { s.tex_touchbar_dark } else { s.tex_touchbar_light }
+
+    v.stack("glass_touchbar", ui.Box { w: .Fixed { pt: target_row_w }, h: .Fixed { pt: bar_h }, style: glass_st }) { mut v =>
+        // Layer 1: 4 completely flat flush segments separated by crisp 1pt vertical hairline dividers
+        v.row("bar_keys", ui.Box { w: .Fixed { pt: target_row_w }, h: .Fixed { pt: bar_h }, gap: 0.0, align: .Center }) { mut v =>
+            for bi in 0u64..cnt {
+                let sl = row_items[bi]
+                let cid_opt = find_control_for_surface(layout, sl.id)
+                let is_sel = match cid_opt {
+                    .Some(cid) => s.scope == .Control && s.selected_control == .Some(cid),
+                    .None => false,
+                }
+                let is_lit = match cid_opt {
+                    .Some(cid) => s.is_highlighted(cid) || s.is_pressed(cid),
+                    .None => false,
+                }
+                let seg_st = v.style(ui.Style {
+                    bg: .Some(if is_sel { p.accent_tint.to_ui() } else { p.transparent.to_ui() }),
+                    border: .Some(if is_sel { p.accent_line.to_ui() } else if is_lit { p.input_glow.to_ui() } else { p.transparent.to_ui() }),
+                    border_w: if is_sel || is_lit { 1.5 } else { 0.0 },
+                    hover_bg: .Some(p.device_touch_bar_hover.to_ui()),
+                    radius: if is_sel || is_lit { DEVICE_PANEL_RADIUS } else { 0.0 },
+                    corners: .Squircle,
+                })
+                let cell_w = if bi > 0u64 { seg_w - 1.0 } else { seg_w }
+                if bi > 0u64 {
+                    v.rect("div_${bi}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: bar_h * 0.62 }, style: div_st })
+                }
+                v.stack("bar_${sl.id.number}", ui.Box { w: .Fixed { pt: cell_w }, h: .Fixed { pt: bar_h }, align: .Center, justify: .Center, style: seg_st }) { mut v =>
+                    if cid_opt is .Some(cid) {
+                        v.on_click(.SelectControl { id: cid })
+                    }
+                    match find_surface_texture(s, sl.id) {
+                        .Some(tex) => {
+                            v.image("bimg", ui.Size { w: cell_w, h: bar_h }, ui.ImageId { raw: tex.id })
+                        },
+                        .None => {
+                            oc_symbol(mut v, "plus", "plus", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.device_key_empty_icon.to_ui())
+                        },
+                    }
+                }
+            }
+        }
+        // Layer 2: Continuous glossy glass reflection texture spanning the entire Touch Bar
+        if glass_tid != 0u32 {
+            v.image("glass_sheen", ui.Size { w: target_row_w, h: bar_h }, ui.ImageId { raw: glass_tid })
+        }
+    }
+}
+
 /// Large gleaming brushed-aluminum 3D rotary encoder surrounded by a 25-segment circular LED arc meter.
 priv fn draw_knob_control(
     mut v: ui.View<Msg>,
     s: ViewState,
     p: Palette,
+    mode: ThemeMode,
     cl: oc.engine.ControlLayout,
     knob_idx: u64,
     col_w: f32,
@@ -182,17 +264,10 @@ priv fn draw_knob_control(
     let is_lit = s.is_highlighted(cl.id) || s.is_pressed(cl.id)
     let arc_box = KNOB_ARC_BOX * dial_scale
     let metal_diam = KNOB_ALUMINUM_SIZE * dial_scale
-    let collar_diam = metal_diam * 0.94
+    let knob_tid = if mode == .Dark { s.tex_knob_dark } else { s.tex_knob_light }
     let (lit_count, lit_ink) = knob_arc_lit_color(s, p, knob_idx, is_selected, is_lit)
     let off_ink = p.knob_arc_off.to_ui()
 
-    let collar_st = v.style(ui.Style {
-        bg: .Some(p.knob_collar.to_ui()),
-        corners: .Circle,
-        shadow_blur: SPACE_18,
-        shadow_dy: SPACE_6,
-        shadow_alpha: 0.80,
-    })
     let sel_ring_st = v.style(ui.Style {
         bg: .Some(p.transparent.to_ui()),
         border: .Some(if is_lit { p.input_glow.to_ui() } else { p.accent_line.to_ui() }),
@@ -236,22 +311,18 @@ priv fn draw_knob_control(
                     c.line(p0, p1, ui.canvas.StrokeStyle { width: 2.2, ink, caps: ui.CAP_ROUND })
                 }
             })
-            // Layer 2: Solid dark collar casting deep grounded drop shadow
-            v.col("collar_wrap", ui.Box { w: .Fixed { pt: arc_box }, h: .Fixed { pt: arc_box }, align: .Center, justify: .Center }) { mut v =>
-                v.rect("collar", ui.Box { w: .Fixed { pt: collar_diam }, h: .Fixed { pt: collar_diam }, style: collar_st })
-            }
-            // Layer 3: Gleaming 2x Retina PBR brushed-aluminum 3D encoder texture
+            // Layer 2: Tall gleaming 2x Retina PBR brushed-aluminum 3D encoder with built-in cast shadow
             v.col("cap_wrap", ui.Box { w: .Fixed { pt: arc_box }, h: .Fixed { pt: arc_box }, align: .Center, justify: .Center }) { mut v =>
-                if s.tex_knob != 0u32 {
-                    v.image("knob_pbr", ui.Size { w: metal_diam, h: metal_diam }, ui.ImageId { raw: s.tex_knob })
+                if knob_tid != 0u32 {
+                    v.image("knob_pbr", ui.Size { w: metal_diam, h: metal_diam }, ui.ImageId { raw: knob_tid })
                 } else {
-                    v.rect("cap_fb", ui.Box { w: .Fixed { pt: metal_diam }, h: .Fixed { pt: metal_diam }, style: fallback_cap_st })
+                    v.rect("cap_fb", ui.Box { w: .Fixed { pt: metal_diam * 0.80 }, h: .Fixed { pt: metal_diam * 0.80 }, style: fallback_cap_st })
                 }
             }
-            // Layer 4: Crisp glowing sapphire/amber selection ring when active
+            // Layer 3: Crisp glowing selection ring when active
             if is_selected || is_lit {
                 v.col("sel_wrap", ui.Box { w: .Fixed { pt: arc_box }, h: .Fixed { pt: arc_box }, align: .Center, justify: .Center }) { mut v =>
-                    v.rect("sel_ring", ui.Box { w: .Fixed { pt: metal_diam + 2.0 }, h: .Fixed { pt: metal_diam + 2.0 }, style: sel_ring_st })
+                    v.rect("sel_ring", ui.Box { w: .Fixed { pt: metal_diam * 0.86 }, h: .Fixed { pt: metal_diam * 0.86 }, style: sel_ring_st })
                 }
             }
         }
@@ -308,11 +379,11 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     radius: DEVICE_BODY_RADIUS + SPACE_4,
                     corners: .Squircle,
                     pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: SPACE_4, specified: true },
-                    shadow_blur: 76.0,
-                    shadow_dy: 32.0,
-                    shadow_alpha: if mode == .Dark { 0.86 } else { 0.36 },
+                    shadow_blur: 68.0,
+                    shadow_dy: 28.0,
+                    shadow_alpha: if mode == .Dark { 0.78 } else { 0.28 },
                 })
-                // 2) visible lit 14pt machined aluminum front slab wall
+                // 2) visible lit 16pt machined aluminum front slab wall
                 let plinth_st = v.style(ui.Style {
                     bg: .Some(p.device_plinth_bottom.to_ui()),
                     gradient: .Some(device_plinth_gradient(p)),
@@ -334,7 +405,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     glass_rim: .Some(glass_rim_hardware()),
                     shadow_blur: 10.0,
                     shadow_dy: 4.0,
-                    shadow_alpha: 0.65,
+                    shadow_alpha: if mode == .Dark { 0.55 } else { 0.22 },
                     pad: ui.Insets { left: chassis_px, top: chassis_top, right: chassis_px, bottom: chassis_bot, specified: true },
                 })
                 let disp_st = v.style(ui.Style {
@@ -385,28 +456,34 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                                             let cnt = row_items.len()
                                             if cnt == 0u64 { continue }
                                             let is_bar_row = row_items[0u64].id.kind == .BarPanel
-                                            let total_gap = slot_gap * (cnt - 1u64).to_f32()
-                                            let slot_w = (target_row_w - total_gap) / cnt.to_f32()
-                                            let row_pad = ui.Insets {
-                                                left: 0.0,
-                                                top: if is_bar_row { SPACE_4 } else { 0.0 },
-                                                right: 0.0,
-                                                bottom: 0.0,
-                                                specified: is_bar_row,
-                                            }
-                                            v.row_ix(r_idx, ui.Box { w: .Fixed { pt: target_row_w }, h: .Hug, gap: slot_gap, align: .Center, pad: row_pad }) { mut v =>
-                                                for sl in row_items {
-                                                    let ratio = if sl.width > 0u16 { sl.height.to_f32() / sl.width.to_f32() } else { 1.0 }
-                                                    let slot_h = slot_w * ratio
-                                                    let cid_opt = find_control_for_surface(layout, sl.id)
-                                                    draw_surface_slot(mut v, s, p, sl, cid_opt, slot_w, slot_h, slot_gap)
+                                            if is_bar_row {
+                                                let tb_pad = ui.Insets {
+                                                    left: 0.0,
+                                                    top: SPACE_6,
+                                                    right: 0.0,
+                                                    bottom: 0.0,
+                                                    specified: true,
+                                                }
+                                                v.row_ix(r_idx, ui.Box { w: .Fixed { pt: target_row_w }, h: .Hug, align: .Center, pad: tb_pad }) { mut v =>
+                                                    draw_glass_touchbar_row(mut v, s, p, mode, layout, row_items.view_of(), target_row_w)
+                                                }
+                                            } else {
+                                                let total_gap = slot_gap * (cnt - 1u64).to_f32()
+                                                let slot_w = (target_row_w - total_gap) / cnt.to_f32()
+                                                v.row_ix(r_idx, ui.Box { w: .Fixed { pt: target_row_w }, h: .Hug, gap: slot_gap, align: .Center }) { mut v =>
+                                                    for sl in row_items {
+                                                        let ratio = if sl.width > 0u16 { sl.height.to_f32() / sl.width.to_f32() } else { 1.0 }
+                                                        let slot_h = slot_w * ratio
+                                                        let cid_opt = find_control_for_surface(layout, sl.id)
+                                                        draw_surface_slot(mut v, s, p, sl, cid_opt, slot_w, slot_h, slot_gap)
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
 
-                                // 4 brushed-aluminum rotary encoders with 21-tick circular LED arcs
+                                // 4 brushed-aluminum rotary encoders with 25-tick circular LED arcs
                                 let knob_controls: Vec<oc.engine.ControlLayout> = []
                                 for c in layout.controls {
                                     if c.id.kind == .Knob { knob_controls.push(c) }
@@ -417,29 +494,28 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                                     let knob_col_w = (target_row_w - k_total_gap) / knob_cnt.to_f32()
                                     v.row("knobs_row", ui.Box { w: .Fixed { pt: target_row_w }, h: .Hug, gap: slot_gap, align: .Start, justify: .Center }) { mut v =>
                                         for ki in 0u64..knob_cnt {
-                                            draw_knob_control(mut v, s, p, knob_controls[ki], ki, knob_col_w, dial_scale)
+                                            draw_knob_control(mut v, s, p, mode, knob_controls[ki], ki, knob_col_w, dial_scale)
                                         }
                                     }
                                 }
 
-                                // Slim recessed Touch Bar capsule
+                                // Sleek minimal recessed capacitive Touch Bar pill below the knobs
                                 if s.touch_bar_control() is .Some(_) {
                                     let tb_sel = s.scope == .Page
-                                    let tb_ink = if tb_sel { p.device_accent_text.to_ui() } else { p.device_text_secondary.to_ui() }
                                     let tb_st = v.style(ui.Style {
                                         bg: .Some(if tb_sel { p.accent_tint.to_ui() } else { p.device_touch_bar_bg.to_ui() }),
                                         hover_bg: .Some(p.device_touch_bar_hover.to_ui()),
                                         border: .Some(if tb_sel { p.accent_line.to_ui() } else { p.device_touch_bar_border.to_ui() }),
-                                        border_w: WIDTH_BORDER,
+                                        border_w: 1.0,
                                         corners: .Capsule,
-                                        pad: ui.Insets.xy(SPACE_16, SPACE_1),
                                     })
-                                    let tb_lbl = text_style(mut v, tb_ink, font_badge())
-                                    v.row("touch_bar", ui.Box { w: .Fixed { pt: DEVICE_TOUCH_BAR_WIDTH }, h: .Fixed { pt: SPACE_18 }, gap: SPACE_6, align: .Center, justify: .Center, style: tb_st }) { mut v =>
+                                    let pill_inner_st = v.style(ui.Style {
+                                        bg: .Some(if tb_sel { p.accent_line.to_ui() } else { p.device_bezel_rim.to_ui() }),
+                                        corners: .Capsule,
+                                    })
+                                    v.row("touch_bar", ui.Box { w: .Fixed { pt: 168.0 }, h: .Fixed { pt: 10.0 }, align: .Center, justify: .Center, style: tb_st }) { mut v =>
                                         v.on_click(.SelectPage)
-                                        oc_symbol(mut v, "tl", "chevron.left", SPACE_12, 9.0, 2u8, tb_ink)
-                                        v.text("lbl", "Touch bar", tb_lbl)
-                                        oc_symbol(mut v, "tr", "chevron.right", SPACE_12, 9.0, 2u8, tb_ink)
+                                        v.rect("indicator", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 3.0 }, style: pill_inner_st })
                                     }
                                 }
                             }
