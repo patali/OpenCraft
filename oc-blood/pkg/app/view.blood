@@ -664,9 +664,9 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
                     draw_sidebar(mut v, s, p, mode)
                 }
                 draw_canvas(mut v, s, p, mode)
-                if s.shell.panes.inspector_visible {
-                    draw_right_panel(mut v, s, p, mode)
-                }
+            }
+            if s.shell.panes.inspector_visible {
+                draw_bento_dock(mut v, s, p, mode)
             }
             draw_problems(mut v, s, p, mode)
             draw_status_bar(mut v, s, p, mode)

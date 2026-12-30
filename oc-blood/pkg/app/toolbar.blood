@@ -1,10 +1,11 @@
-/// Traffic-light-safe, mathematically centered Liquid Glass toolbar and live-only telemetry pill.
+/// Unified single-island Liquid Glass top bar with zero top-right chrome,
+/// and a serene live-only bottom telemetry pill.
 namespace oc.app
 
 priv fn active_profile_dot_color(s: ViewState, p: Palette) -> ui.Color {
     match s.active_profile {
         .Some(ap) => {
-            let found = p.accent.to_ui()
+            let found = p.accent_line.to_ui()
             for pe in s.profiles {
                 if pe.id == ap {
                     if pe.color is .Some(ec) {
@@ -15,23 +16,15 @@ priv fn active_profile_dot_color(s: ViewState, p: Palette) -> ui.Color {
             }
             found
         },
-        .None => p.accent.to_ui(),
+        .None => p.accent_line.to_ui(),
     }
 }
 
-/// Top floating capsule bar with symmetric left/right Fill slots so the center Page Island
-/// stays mathematically dead-center while the left pill cleanly clears macOS traffic lights.
+/// Top floating bar: quiet `"OpenCraft"` label beside traffic lights, ONE dead-center
+/// unified Liquid Glass pill island, and a completely empty top-right corner.
 pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let cluster_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_6, SPACE_4))
-    let center_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_4, SPACE_4))
-    let prof_btn_st = v.style(ui.Style {
-        bg: .Some(p.transparent.to_ui()),
-        hover_bg: .Some(p.hover_icon.to_ui()),
-        pressed_bg: .Some(p.pressed.to_ui()),
-        corners: .Capsule,
-        pad: ui.Insets.xy(SPACE_8, SPACE_4),
-    })
-    let k_btn_st = v.style(ui.Style {
+    let island_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_6, SPACE_4))
+    let item_hover_st = v.style(ui.Style {
         bg: .Some(p.transparent.to_ui()),
         hover_bg: .Some(p.hover_icon.to_ui()),
         pressed_bg: .Some(p.pressed.to_ui()),
@@ -79,47 +72,49 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
         "Offline"
     }
 
+    let brand_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
     let title_st = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let search_lbl_st = text_style(mut v, p.text_tertiary.to_ui(), font_label())
     let status_txt_st = text_style(mut v, status_lbl_c, font_help())
     let left_pad = ui.Insets { left: TRAFFIC_LIGHT_SAFE_LEFT, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
 
     v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: PILL_BAR_HEIGHT }, gap: SPACE_8, align: .Center }) { mut v =>
-        // Left Fill slot (clears macOS traffic lights)
+        // Left Fill slot: quiet wordmark only, clearing macOS traffic lights cleanly
         v.row("tb_left_slot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Start, pad: left_pad }) { mut v =>
-            v.row("tb_left", ui.Box { w: .Hug, h: .Fixed { pt: PILL_CLUSTER_HEIGHT }, gap: SPACE_4, align: .Center, style: cluster_st }) { mut v =>
-                let sb_state: u8 = if s.shell.panes.sidebar_visible { 3u8 } else { 2u8 }
-                oc_symbol_button(mut v, p, "toggle_sb", "sidebar.left", sb_state, .ToggleSidebar)
-                oc_pill_sep(mut v, p, "sep_sb")
-                v.row("prof_switch", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, style: prof_btn_st }) { mut v =>
+            v.text("brand", "OpenCraft", brand_st)
+        }
+
+        // Center Hug slot: ONE unified Liquid Glass island
+        v.row("tb_center_slot", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+            v.row("tb_island", ui.Box { w: .Hug, h: .Fixed { pt: PILL_CLUSTER_HEIGHT }, gap: SPACE_4, align: .Center, style: island_st }) { mut v =>
+                // Profile switcher trigger
+                v.row("prof_switch", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, style: item_hover_st }) { mut v =>
                     v.on_click(.OpenProfileSwitcher)
                     let dot_st = v.style(ui.Style { bg: .Some(active_profile_dot_color(s, p)), corners: .Circle })
                     v.rect("pdot", ui.Box { w: .Fixed { pt: SPACE_8 }, h: .Fixed { pt: SPACE_8 }, style: dot_st })
                     v.text("prof", s.active_profile_name(), title_st)
                     oc_symbol(mut v, "chev", "chevron.down", SYMBOL_BOX_SM, TEXT_BADGE, 2u8, p.text_tertiary.to_ui())
                 }
-            }
-        }
 
-        // Center Hug slot: interactive Page Island (always mathematically dead-center)
-        v.row("tb_center_slot", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
-            v.row("tb_pages", ui.Box { w: .Hug, h: .Fixed { pt: PILL_CLUSTER_HEIGHT }, gap: SPACE_2, align: .Center, style: center_st }) { mut v =>
+                oc_pill_sep(mut v, p, "sep_prof")
+
+                // Interactive Page pills or active folder breadcrumb
                 match s.location.last_folder() {
                     .Some(fid) => {
                         oc_symbol_label_button(mut v, p, "back_folder", "chevron.left", "Back", .Ghost, true, .CloseFolder)
-                        oc_pill_sep(mut v, p, "f_sep")
                         let fname = for fe in s.folders {
                             if fe.id == fid { break fe.name.clone() }
                         } else {
                             "Folder"
                         }
-                        v.row("fld_pill", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, pad: ui.Insets.xy(SPACE_10, 0.0) }) { mut v =>
+                        v.row("fld_pill", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, pad: ui.Insets.xy(SPACE_8, 0.0) }) { mut v =>
                             oc_symbol(mut v, "fic", "folder.fill", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.accent_text.to_ui())
                             v.text("fn", fname, title_st)
                         }
                     },
                     .None => {
                         if s.pages.is_empty() {
-                            v.row("pg_empty", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, pad: ui.Insets.xy(SPACE_12, 0.0) }) { mut v =>
+                            v.row("pg_empty", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, pad: ui.Insets.xy(SPACE_10, 0.0) }) { mut v =>
                                 v.text("n", "Page 1", title_st)
                             }
                         } else {
@@ -152,36 +147,35 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                         oc_symbol_button(mut v, p, "add_page", "plus", 2u8, .OpenAddPage)
                     },
                 }
-            }
-        }
 
-        // Right Fill slot: compact Spotlight, history, hardware status, settings, inspector toggle
-        v.row("tb_right_slot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End }) { mut v =>
-            v.row("tb_right", ui.Box { w: .Hug, h: .Fixed { pt: PILL_CLUSTER_HEIGHT }, gap: SPACE_4, align: .Center, style: cluster_st }) { mut v =>
-                v.row("tb_search", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, style: k_btn_st }) { mut v =>
+                oc_pill_sep(mut v, p, "sep_pg")
+
+                // Compact Spotlight command trigger
+                v.row("tb_search", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, style: item_hover_st }) { mut v =>
                     v.on_click(.OpenPalette)
                     oc_symbol(mut v, "mag", "magnifyingglass", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_secondary.to_ui())
+                    v.text("slbl", "Search…", search_lbl_st)
                     oc_badge(mut v, p, "hk", "⌘K")
                 }
-                oc_pill_sep(mut v, p, "sep_k")
-                let undo_state: u8 = if s.undo_label is .Some(_) { 2u8 } else { 0u8 }
-                let redo_state: u8 = if s.redo_label is .Some(_) { 2u8 } else { 0u8 }
-                oc_symbol_button(mut v, p, "undo", "arrow.uturn.backward", undo_state, .Undo)
-                oc_symbol_button(mut v, p, "redo", "arrow.uturn.forward", redo_state, .Redo)
-                oc_pill_sep(mut v, p, "sep_hist")
+
+                oc_pill_sep(mut v, p, "sep_srch")
+
+                // Clickable hardware status pill
                 v.row("conn", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_PILL }, gap: SPACE_6, align: .Center, style: status_pill_st }) { mut v =>
                     v.on_click(.SelectDevice)
                     let dot_st = v.style(ui.Style { bg: .Some(status_dot_c), corners: .Circle })
                     v.rect("dot", ui.Box { w: .Fixed { pt: WIDTH_DOT }, h: .Fixed { pt: WIDTH_DOT }, style: dot_st })
                     v.text("t", status_text, status_txt_st)
                 }
-                oc_pill_sep(mut v, p, "sep_set")
+
+                // Compact Settings gear
                 let set_state: u8 = if s.modal == .Settings { 3u8 } else { 2u8 }
-                let ins_state: u8 = if s.shell.panes.inspector_visible { 3u8 } else { 2u8 }
                 oc_symbol_button(mut v, p, "settings", "gearshape", set_state, .OpenSettings { pane: s.shell.settings_pane })
-                oc_symbol_button(mut v, p, "toggle_ins", "sidebar.right", ins_state, .ToggleInspector)
             }
         }
+
+        // Right Fill slot: intentionally empty for zero top-right chrome
+        v.row("tb_right_slot", ui.Box { w: .Fill, h: .Hug }) { mut _v => {} }
     }
 }
 

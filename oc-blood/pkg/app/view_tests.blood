@@ -67,10 +67,12 @@ test "interactive flows update state and queue expected engine commands" {
     let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
 
-    // Switch right panel to Library and assign an action.
-    let tab_lib = ui.key("root").child("shell").child("workspace").child("right_panel").child("tabs_wrap").child("tabs").child("tab_lib")
-    scene.input_with(mut s, .Activate { id: tab_lib }, draw, update)
-    assert s.shell.panes.right_panel_tab == .Library
+    // Open Profile Switcher and close with Escape.
+    let cmds = ui.Cmds.new<Msg>()
+    cmds = update(mut s, .OpenProfileSwitcher, move cmds)
+    assert s.modal == .ProfileSwitcher
+    cmds = update(mut s, .CloseModal, move cmds)
+    assert s.modal == .None
 
     // Open command palette via Cmd+K and close with Escape.
     scene.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, draw, update)
@@ -82,7 +84,6 @@ test "interactive flows update state and queue expected engine commands" {
     // Open Settings via Cmd+, and toggle appearance + control socket.
     scene.input_with(mut s, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } }, draw, update)
     assert s.modal == .Settings
-    let cmds = ui.Cmds.new<Msg>()
     cmds = update(mut s, .SetShellAppearance { appearance: .Light }, move cmds)
     assert s.theme_mode == .Light
     cmds = update(mut s, .ToggleAllowControl, move cmds)
@@ -91,19 +92,15 @@ test "interactive flows update state and queue expected engine commands" {
     cmds = update(mut s, .CloseModal, move cmds)
     assert s.modal == .None
 
-    // Open Profile Switcher and close with Escape.
-    cmds = update(mut s, .OpenProfileSwitcher, move cmds)
-    assert s.modal == .ProfileSwitcher
-    cmds = update(mut s, .CloseModal, move cmds)
-    assert s.modal == .None
+    // Filter Quick Actions inside the Studio Patchbay and toggle dock visibility.
+    cmds = update(mut s, .SetLibraryQuery { text: "Volume" }, move cmds)
+    assert s.library_query == "Volume"
+    cmds = update(mut s, .ToggleInspector, move cmds)
+    assert !s.shell.panes.inspector_visible
+    cmds = update(mut s, .ToggleInspector, move cmds)
+    assert s.shell.panes.inspector_visible
 
-    // Switch Control sub-tab to Look (Style) and back to Action.
-    cmds = update(mut s, .SetControlSubTab { tab: .Style }, move cmds)
-    assert s.control_tab == .Style
-    cmds = update(mut s, .SetControlSubTab { tab: .Action }, move cmds)
-    assert s.control_tab == .Action
-
-    // Sidebar defaults hidden in Spatial Studio; toggle it open, then click device card.
+    // Sidebar defaults hidden; toggle it open, then click device card.
     assert !s.shell.panes.sidebar_visible
     cmds = update(mut s, .ToggleSidebar, move cmds)
     assert s.shell.panes.sidebar_visible
