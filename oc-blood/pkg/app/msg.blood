@@ -12,6 +12,8 @@ pub enum Msg {
     ToggleSidebar,
     ToggleInspector,
     SetRightTab { tab: RightPanelTab },
+    SetControlSubTab { tab: ControlSubTab },
+    SelectGesture { gesture: oc.engine.GestureKind },
     ToggleGesture { gesture: oc.engine.GestureKind },
     SetTurnsApart { control: oc.core.ControlId, apart: bool },
 
@@ -22,6 +24,7 @@ pub enum Msg {
     OpenAddProfile,
     OpenRenameProfile { id: str, current: str },
     OpenProfileSheet { id: str },
+    OpenProfileSwitcher,
     RemoveProfile { id: str },
     SelectPageIndex { index: u64 },
     SetFirstPage { index: u64 },

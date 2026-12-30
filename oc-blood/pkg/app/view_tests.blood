@@ -91,6 +91,25 @@ test "interactive flows update state and queue expected engine commands" {
     cmds = update(mut s, .CloseModal, move cmds)
     assert s.modal == .None
 
+    // Open Profile Switcher and close with Escape.
+    cmds = update(mut s, .OpenProfileSwitcher, move cmds)
+    assert s.modal == .ProfileSwitcher
+    cmds = update(mut s, .CloseModal, move cmds)
+    assert s.modal == .None
+
+    // Switch Control sub-tab to Look (Style) and back to Action.
+    cmds = update(mut s, .SetControlSubTab { tab: .Style }, move cmds)
+    assert s.control_tab == .Style
+    cmds = update(mut s, .SetControlSubTab { tab: .Action }, move cmds)
+    assert s.control_tab == .Action
+
+    // Sidebar defaults hidden in Spatial Studio; toggle it open, then click device card.
+    assert !s.shell.panes.sidebar_visible
+    cmds = update(mut s, .ToggleSidebar, move cmds)
+    assert s.shell.panes.sidebar_visible
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+
     // Select device scope and change brightness; verify engine command queued.
     let dev_card = ui.key("root").child("shell").child("workspace").child("sidebar").child("device_card")
     scene.input_with(mut s, .Activate { id: dev_card }, draw, update)

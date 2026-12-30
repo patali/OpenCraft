@@ -1,6 +1,6 @@
-/// Center hardware studio canvas built from `Event.Layout`.
-/// Renders StreamDock surfaces sorted ascending by `(y, x)` so key rows always sit above
-/// bar panels directly aligned over the physical rotary knobs.
+/// Spatial Hardware Studio canvas with exact flush-edge row and knob column alignment.
+/// Every surface row (e.g. 5 keys and 4 bar panels) and the knob row share the exact same
+/// `target_row_w` and `slot_gap`, eliminating all horizontal drift.
 namespace oc.app
 
 priv fn find_surface_texture(s: ViewState, sid: oc.core.SurfaceId) -> Option<TextureSlot> {
@@ -24,7 +24,6 @@ priv fn sorted_display_surfaces(surfaces: [oc.engine.SurfaceLayout]) -> Vec<oc.e
         if sl.id.kind == .Background { continue }
         out.push(sl)
     }
-    // Small fixed list (<= 32 surfaces): stable insertion sort by (y, x).
     let n = out.len()
     for i in 1u64..n {
         let cur = out[i]
@@ -47,7 +46,9 @@ priv fn draw_surface_slot(
     p: Palette,
     sl: oc.engine.SurfaceLayout,
     cid_opt: Option<oc.core.ControlId>,
-    scale: f32,
+    sw: f32,
+    sh: f32,
+    slot_gap: f32,
 ) {
     let is_selected = match cid_opt {
         .Some(cid) => s.scope == .Control && s.selected_control == .Some(cid),
@@ -61,9 +62,7 @@ priv fn draw_surface_slot(
         .Some(cid) => s.drag_target_control == .Some(cid) && s.drag_control != .Some(cid),
         .None => false,
     }
-    let sw = sl.width.to_f32() * scale
-    let sh = sl.height.to_f32() * scale
-    let radius = if sl.height > 120u16 { DEVICE_KEY_RADIUS * scale } else { DEVICE_PANEL_RADIUS * scale }
+    let radius = if sl.height > 120u16 { RADIUS_GLASS_CARD } else { RADIUS_GROUP }
     let border_c = if is_drop {
         p.accent_line.to_ui()
     } else if is_lit {
@@ -81,17 +80,17 @@ priv fn draw_surface_slot(
         border_w,
         radius,
         corners: .Squircle,
-        shadow_blur: if is_selected || is_lit { SPACE_12 } else { 0.0 },
+        shadow_blur: if is_selected || is_lit { SPACE_14 } else { 0.0 },
         shadow_dy: 0.0,
-        shadow_alpha: if is_selected || is_lit { 0.45 } else { 0.0 },
+        shadow_alpha: if is_selected || is_lit { 0.50 } else { 0.0 },
         clip_children: true,
     })
 
     v.stack("sf_${sl.id.kind.name()}_${sl.id.number}", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, align: .Center, justify: .Center, style: slot_st }) { mut v =>
         if cid_opt is .Some(cid) {
             v.on_click(.SelectControl { id: cid })
-            let step_w = if sw > 1.0 { sw + SPACE_10 } else { 1.0 }
-            let step_h = if sh > 1.0 { sh + SPACE_10 } else { 1.0 }
+            let step_w = if sw > 1.0 { sw + slot_gap } else { 1.0 }
+            let step_h = if sh > 1.0 { sh + slot_gap } else { 1.0 }
             v.on_drag(|ev| match ev.kind {
                 .Start => .Some(Msg.DragControlStart { id: cid }),
                 .Move => {
@@ -124,136 +123,173 @@ priv fn knob_led_ring_color(s: ViewState, p: Palette, knob_index: u64, selected:
     p.device_knob_ring.to_ui()
 }
 
+/// Concentric machined aluminum rotary dial centered inside an exact `col_w` column
+/// matching the width and gap of the bar panels directly above it.
 priv fn draw_knob_control(
     mut v: ui.View<Msg>,
     s: ViewState,
     p: Palette,
     cl: oc.engine.ControlLayout,
     knob_idx: u64,
-    scale: f32,
+    col_w: f32,
+    dial_scale: f32,
 ) {
     let is_selected = s.scope == .Control && s.selected_control == .Some(cl.id)
     let is_lit = s.is_highlighted(cl.id) || s.is_pressed(cl.id)
-    let diam = DEVICE_KNOB_DIAMETER * scale
+    let ring_diam = KNOB_RING_SIZE * dial_scale
+    let cap_diam = KNOB_CAP_SIZE * dial_scale
     let ring_c = knob_led_ring_color(s, p, knob_idx, is_selected, is_lit)
-    let knob_st = v.style(ui.Style {
-        bg: .Some(p.device_knob.to_ui()),
+    let ring_st = v.style(ui.Style {
+        bg: .Some(p.device_body_bottom.to_ui()),
         border: .Some(ring_c),
         hover_border: .Some(p.accent_line_hover.to_ui()),
-        border_w: if is_selected || is_lit { 2.5 } else { DEVICE_KNOB_RING_WIDTH * scale },
+        border_w: if is_selected || is_lit { 2.5 } else { 2.0 },
         corners: .Circle,
-        shadow_blur: SPACE_12,
+        shadow_blur: if is_selected || is_lit { SPACE_16 } else { SPACE_12 },
         shadow_dy: SPACE_4,
-        shadow_alpha: 0.45,
+        shadow_alpha: if is_selected || is_lit { 0.55 } else { 0.45 },
     })
-    let dot_st = v.style(ui.Style {
-        bg: .Some(if is_selected { p.device_accent_text.to_ui() } else { p.device_knob_dot.to_ui() }),
+    let cap_st = v.style(ui.Style {
+        bg: .Some(p.knob_cap_bottom.to_ui()),
+        gradient: .Some(knob_cap_gradient(p)),
+        border: .Some(p.knob_cap_rim.to_ui()),
+        border_w: WIDTH_BORDER,
+        corners: .Circle,
+        pad: ui.Insets.all(SPACE_6),
+    })
+    let pip_st = v.style(ui.Style {
+        bg: .Some(if is_selected || is_lit { p.device_accent_text.to_ui() } else { p.device_knob_dot.to_ui() }),
         corners: .Circle,
     })
     let lbl_st = text_style(
         mut v,
-        if is_selected { p.device_accent_text.to_ui() } else { p.device_text_tertiary.to_ui() },
+        if is_selected { p.device_accent_text.to_ui() } else { p.device_text_secondary.to_ui() },
         font_caption(),
     )
+    let sub_st = text_style(mut v, p.device_text_tertiary.to_ui(), font_badge())
 
-    v.col("knob_${cl.id.number}", ui.Box { w: .Fixed { pt: DEVICE_KNOB_LABEL_WIDTH + SPACE_12 }, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-        v.col("dial", ui.Box { w: .Fixed { pt: diam }, h: .Fixed { pt: diam }, align: .Center, pad: ui.Insets.all(SPACE_8), style: knob_st }) { mut v =>
+    v.col("knob_${cl.id.number}", ui.Box { w: .Fixed { pt: col_w }, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+        v.col("ring", ui.Box { w: .Fixed { pt: ring_diam }, h: .Fixed { pt: ring_diam }, align: .Center, justify: .Center, style: ring_st }) { mut v =>
             v.on_click(.SelectControl { id: cl.id })
-            v.rect("dot", ui.Box { w: .Fixed { pt: DEVICE_KNOB_DOT }, h: .Fixed { pt: DEVICE_KNOB_DOT }, style: dot_st })
+            v.col("cap", ui.Box { w: .Fixed { pt: cap_diam }, h: .Fixed { pt: cap_diam }, align: .Center, justify: .Start, style: cap_st }) { mut v =>
+                v.rect("pip", ui.Box { w: .Fixed { pt: KNOB_PIP_SIZE }, h: .Fixed { pt: KNOB_PIP_SIZE }, style: pip_st })
+            }
         }
-        v.text("lbl", cl.id.label(), lbl_st)
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: .Center }) { mut v =>
+            v.text("lbl", display_control_label(cl.id), lbl_st)
+            if s.control_primary_action_name(cl.id) is .Some(aname) {
+                v.text("act", aname, sub_st)
+            }
+        }
     }
 }
 
-/// Main center hardware studio canvas.
+/// Center Spatial Hardware Studio canvas with responsive flush-edge proportions.
 pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dock_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_10, SPACE_4))
+    let dock_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_8, SPACE_4))
     let help_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
     let dev_shadow_alpha = match mode {
         .Dark => SHADOW_ALPHA_DEVICE_DARK,
         .Light => SHADOW_ALPHA_DEVICE_LIGHT,
     }
 
-    v.col("canvas", ui.Box { w: .Fill, h: .Fill, gap: SPACE_18, align: .Center, justify: .Center, pad: ui.Insets.xy(SPACE_16, SPACE_8) }) { mut v =>
+    let sb_on = s.shell.panes.sidebar_visible
+    let ins_on = s.shell.panes.inspector_visible
+    let target_row_w = if !sb_on && !ins_on {
+        CANVAS_ROW_WIDE
+    } else if sb_on && ins_on {
+        CANVAS_ROW_COMPACT
+    } else {
+        CANVAS_ROW_STUDIO
+    }
+    let slot_gap: f32 = if target_row_w < 540.0 { SPACE_10 } else { SPACE_12 }
+    let dial_scale = std.num.clamp(target_row_w / CANVAS_ROW_STUDIO, 0.84, 1.12)
+    let chassis_pad = if target_row_w < 540.0 { SPACE_20 } else { SPACE_24 }
+
+    v.col("canvas", ui.Box { w: .Fill, h: .Fill, gap: SPACE_18, align: .Center, justify: .Center, pad: ui.Insets.xy(SPACE_12, SPACE_6) }) { mut v =>
         match s.layout {
             .None => {
                 oc_empty_state(mut v, p, "no_layout", "Waiting for device layout…")
             },
             .Some(layout) => {
-                let scale: f32 = if layout.display_width > 700u16 { 0.72 } else { 0.85 }
-                let disp_w = layout.display_width.to_f32() * scale
-                let disp_h = layout.display_height.to_f32() * scale
+                let ordered = sorted_display_surfaces(layout.surfaces)
+                let row_seen: Vec<u16> = []
+                for sl in ordered {
+                    let already = for ry in row_seen {
+                        if ry == sl.y { break true }
+                    } else {
+                        false
+                    }
+                    if !already { row_seen.push(sl.y) }
+                }
+
                 let body_st = v.style(ui.Style {
                     bg: .Some(p.device_body.to_ui()),
                     gradient: .Some(device_body_gradient(p)),
                     border: .Some(if s.scope == .Device { p.accent_line.to_ui() } else { p.device_bezel_rim.to_ui() }),
                     border_w: if s.scope == .Device { WIDTH_OUTLINE } else { WIDTH_BORDER },
-                    radius: DEVICE_BODY_RADIUS * scale + SPACE_6,
+                    radius: DEVICE_BODY_RADIUS,
                     corners: .Squircle,
                     glass: .Surface,
                     glass_rim: .Some(glass_rim_hardware()),
                     shadow_blur: SHADOW_BLUR_DEVICE,
                     shadow_dy: SHADOW_DY_DEVICE,
                     shadow_alpha: dev_shadow_alpha,
-                    pad: ui.Insets.all(DEVICE_BODY_MARGIN * scale + SPACE_4),
+                    pad: ui.Insets.all(chassis_pad),
                 })
                 let disp_st = v.style(ui.Style {
                     bg: .Some(p.device_display.to_ui()),
                     border: .Some(p.device_surface_border.to_ui()),
                     border_w: WIDTH_BORDER,
-                    radius: DEVICE_DISPLAY_RADIUS * scale + SPACE_4,
+                    radius: DEVICE_DISPLAY_RADIUS + SPACE_4,
                     corners: .Squircle,
                     pad: ui.Insets.all(SPACE_12),
                     clip_children: true,
                 })
 
-                // Anodized hardware controller chassis
-                v.col("device_body", ui.Box { w: .Hug, h: .Hug, gap: SPACE_16, align: .Center, style: body_st }) { mut v =>
-                    let ordered = sorted_display_surfaces(layout.surfaces)
-                    let row_seen: Vec<u16> = []
-                    for sl in ordered {
-                        let already = for ry in row_seen {
-                            if ry == sl.y { break true }
-                        } else {
-                            false
-                        }
-                        if !already { row_seen.push(sl.y) }
-                    }
-
-                    // Recessed dark LCD glass well (5x2 keys on top, 4 bar panels directly above knobs)
-                    v.stack("display_wrap", ui.Box { w: .Fixed { pt: disp_w + SPACE_24 }, h: .Hug, align: .Center, justify: .Center, style: disp_st }) { mut v =>
+                // Anodized hardware chassis
+                v.col("device_body", ui.Box { w: .Hug, h: .Hug, gap: SPACE_20, align: .Center, style: body_st }) { mut v =>
+                    let disp_inner_h = target_row_w * (layout.display_height.to_f32() / layout.display_width.to_f32())
+                    // Recessed dark LCD glass well (every row equals `target_row_w` exactly)
+                    v.stack("display_wrap", ui.Box { w: .Fixed { pt: target_row_w + SPACE_24 }, h: .Hug, align: .Center, justify: .Center, style: disp_st }) { mut v =>
                         if s.bg_texture is .Some(bt) {
-                            v.image("bg_img", ui.Size { w: disp_w, h: disp_h }, ui.ImageId { raw: bt.id })
+                            v.image("bg_img", ui.Size { w: target_row_w, h: disp_inner_h }, ui.ImageId { raw: bt.id })
                         }
-                        v.col("display", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
+                        v.col("display", ui.Box { w: .Fixed { pt: target_row_w }, h: .Hug, gap: slot_gap, align: .Center }) { mut v =>
                             for r_idx in 0u64..row_seen.len() {
                                 let target_y = row_seen[r_idx]
-                                v.row_ix(r_idx, ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
-                                    for sl in ordered {
-                                        if sl.y == target_y {
-                                            let cid_opt = find_control_for_surface(layout, sl.id)
-                                            draw_surface_slot(mut v, s, p, sl, cid_opt, scale)
-                                        }
+                                let row_items: Vec<oc.engine.SurfaceLayout> = []
+                                for sl in ordered {
+                                    if sl.y == target_y { row_items.push(sl) }
+                                }
+                                let cnt = row_items.len()
+                                if cnt == 0u64 { continue }
+                                let total_gap = slot_gap * (cnt - 1u64).to_f32()
+                                let slot_w = (target_row_w - total_gap) / cnt.to_f32()
+                                v.row_ix(r_idx, ui.Box { w: .Fixed { pt: target_row_w }, h: .Hug, gap: slot_gap, align: .Center }) { mut v =>
+                                    for sl in row_items {
+                                        let ratio = if sl.width > 0u16 { sl.height.to_f32() / sl.width.to_f32() } else { 1.0 }
+                                        let slot_h = slot_w * ratio
+                                        let cid_opt = find_control_for_surface(layout, sl.id)
+                                        draw_surface_slot(mut v, s, p, sl, cid_opt, slot_w, slot_h, slot_gap)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Physical machined rotary knobs aligned under the 4 bar panels
-                    let has_knobs = for c in layout.controls {
-                        if c.id.kind == .Knob { break true }
-                    } else {
-                        false
+                    // Concentric machined rotary knobs aligned pixel-for-pixel under the bar panels
+                    let knob_controls: Vec<oc.engine.ControlLayout> = []
+                    for c in layout.controls {
+                        if c.id.kind == .Knob { knob_controls.push(c) }
                     }
-                    if has_knobs {
-                        v.row("knobs_row", ui.Box { w: .Hug, h: .Hug, gap: SPACE_28, align: .Center, justify: .Center }) { mut v =>
-                            let ki = 0u64
-                            for c in layout.controls {
-                                if c.id.kind == .Knob {
-                                    draw_knob_control(mut v, s, p, c, ki, scale)
-                                    ki += 1u64
-                                }
+                    let knob_cnt = knob_controls.len()
+                    if knob_cnt > 0u64 {
+                        let k_total_gap = slot_gap * (knob_cnt - 1u64).to_f32()
+                        let knob_col_w = (target_row_w - k_total_gap) / knob_cnt.to_f32()
+                        v.row("knobs_row", ui.Box { w: .Fixed { pt: target_row_w }, h: .Hug, gap: slot_gap, align: .Start, justify: .Center }) { mut v =>
+                            for ki in 0u64..knob_cnt {
+                                draw_knob_control(mut v, s, p, knob_controls[ki], ki, knob_col_w, dial_scale)
                             }
                         }
                     }
@@ -268,10 +304,10 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                             border: .Some(if tb_sel { p.accent_line.to_ui() } else { p.device_touch_bar_border.to_ui() }),
                             border_w: WIDTH_BORDER,
                             corners: .Capsule,
-                            pad: ui.Insets.xy(SPACE_16, SPACE_2),
+                            pad: ui.Insets.xy(SPACE_18, SPACE_2),
                         })
                         let tb_lbl = text_style(mut v, tb_ink, font_caption())
-                        v.row("touch_bar", ui.Box { w: .Fixed { pt: DEVICE_TOUCH_BAR_WIDTH + SPACE_20 }, h: .Fixed { pt: DEVICE_TOUCH_BAR_HEIGHT + SPACE_2 }, gap: SPACE_8, align: .Center, justify: .Center, style: tb_st }) { mut v =>
+                        v.row("touch_bar", ui.Box { w: .Fixed { pt: DEVICE_TOUCH_BAR_WIDTH + SPACE_28 }, h: .Fixed { pt: DEVICE_TOUCH_BAR_HEIGHT + SPACE_4 }, gap: SPACE_8, align: .Center, justify: .Center, style: tb_st }) { mut v =>
                             v.on_click(.SelectPage)
                             oc_symbol(mut v, "tl", "chevron.left", SYMBOL_BOX_SM, TEXT_BADGE, 2u8, tb_ink)
                             v.text("lbl", "Touch bar", tb_lbl)
@@ -280,8 +316,8 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     }
                 }
 
-                // Floating contextual action dock below the hardware
-                v.row("canvas_actions", ui.Box { w: .Hug, h: .Fixed { pt: DOCK_HEIGHT }, gap: SPACE_6, align: .Center, style: dock_st }) { mut v =>
+                // Dead-center Floating Action Dock Pill
+                v.row("canvas_actions", ui.Box { w: .Hug, h: .Fixed { pt: DOCK_HEIGHT }, gap: SPACE_4, align: .Center, style: dock_st }) { mut v =>
                     if s.scope == .Control && s.selected_control is .Some(_) {
                         oc_symbol_label_button(mut v, p, "copy_ctl", "doc.on.doc", "Copy", .Ghost, true, .CopyControl)
                         oc_symbol_label_button(mut v, p, "paste_ctl", "doc.on.clipboard", "Paste", .Ghost, s.clipboard_kind is .Some(_), .PasteControl)
@@ -290,25 +326,9 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     }
                     oc_symbol_label_button(mut v, p, "sel_page", "rectangle.stack", "Page", if s.scope == .Page { .Primary } else { .Ghost }, true, .SelectPage)
                     oc_symbol_label_button(mut v, p, "sel_dev", "slider.horizontal.3", "Device", if s.scope == .Device { .Primary } else { .Ghost }, true, .SelectDevice)
-                    if s.pages.len() > 1u64 {
-                        oc_pill_sep(mut v, p, "psep")
-                        v.row("page_dots", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center, pad: ui.Insets.xy(SPACE_4, 0.0) }) { mut v =>
-                            for pi in 0u64..s.pages.len() {
-                                let active = s.location.page == pi
-                                let dot_st = v.style(ui.Style {
-                                    bg: .Some(if active { p.accent_line.to_ui() } else { p.text_tertiary.to_ui() }),
-                                    corners: .Circle,
-                                })
-                                let dsz = if active { SPACE_8 } else { SPACE_6 }
-                                v.row("pd_${pi}", ui.Box { w: .Fixed { pt: dsz }, h: .Fixed { pt: dsz }, style: dot_st }) { mut v =>
-                                    v.on_click(.SelectPageIndex { index: pi })
-                                }
-                            }
-                        }
-                    }
                 }
 
-                v.text("help", "Click any key, bar panel, knob, or the touch bar to configure. Press ⌘K to jump anywhere.", help_st)
+                v.text("help", "Click any control to configure · ⌥Arrows reorder keys · ⌘K jumps anywhere", help_st)
             },
         }
     }

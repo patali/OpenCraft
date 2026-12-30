@@ -713,7 +713,6 @@ priv fn flag_value(args: [str], flag: str) -> Option<str> {
 /// Render one Retina 2x offscreen Metal frame to a PNG file using `HidTransport.Disabled`.
 priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 needs {
     std.sys.Fs,
-    std.sys.Env,
     std.sys.Stdio,
     oc.core.HidTransport,
     oc.core.SleepClock,
@@ -800,14 +799,18 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     }
     state.firmware = .Some("2.4.1")
     state.undo_label = .Some("Edit key 3")
-    state.last_input = .Some(LastInput {
-        control: oc.core.ControlId.new(.Key, 3u8),
-        gesture_name: "Press",
-        count: 2u32,
-        at_ns: now0,
-    })
+    if modal_arg == "live" {
+        state.last_input = .Some(LastInput {
+            control: oc.core.ControlId.new(.Key, 3u8),
+            gesture_name: "Press",
+            count: 2u32,
+            at_ns: now0,
+        })
+    } else {
+        state.last_input = .None
+    }
 
-    // Add a couple of folders so the sidebar shows all grouped sections.
+    // Add a couple of folders so the switcher and sidebar show grouped sections.
     if state.folders.is_empty() {
         state.folders.push(oc.engine.FolderEntry { id: 1u64, name: "Calls" })
         state.folders.push(oc.engine.FolderEntry { id: 2u64, name: "Audio" })
@@ -823,6 +826,19 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
         state.modal = .FirstStart
     } else if modal_arg == "library" {
         state.shell.panes.right_panel_tab = .Library
+    } else if modal_arg == "style" {
+        state.control_tab = .Style
+    } else if modal_arg == "unassigned" {
+        if state.selected_control is .Some(cid) {
+            state.set_open_card(cid, .Some(.DoublePress))
+        }
+    } else if modal_arg == "profiles" {
+        state.modal = .ProfileSwitcher
+    } else if modal_arg == "sidebar" {
+        state.shell.panes.sidebar_visible = true
+    } else if modal_arg == "focus" {
+        state.shell.panes.sidebar_visible = false
+        state.shell.panes.inspector_visible = false
     } else if modal_arg == "device" {
         state.select_device()
     } else if modal_arg == "page" {

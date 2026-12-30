@@ -100,6 +100,12 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
             s.shell.panes.right_panel_tab = tab
             s.shell_dirty = true
         },
+        .SetControlSubTab { tab } => s.control_tab = tab,
+        .SelectGesture { gesture } => {
+            if s.selected_control is .Some(cid) {
+                s.set_open_card(cid, .Some(gesture))
+            }
+        },
         .ToggleGesture { gesture } => {
             if s.selected_control is .Some(cid) {
                 let next: Option<oc.engine.GestureKind> = if s.selected_gesture == .Some(gesture) {
@@ -137,6 +143,7 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
             s.modal = .ProfileSheet
             s.modal_target_profile = id
         },
+        .OpenProfileSwitcher => s.modal = .ProfileSwitcher,
         .RemoveProfile { id } => {
             s.queue(.RemoveProfile { profile: id })
             s.modal = .None
@@ -638,6 +645,8 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         // Global keyboard shortcuts
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings { pane: s.shell.settings_pane })
+        v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleSidebar)
+        v.key(.Char { ch: '\\' }, ui.Mods { cmd: true }, .ToggleInspector)
         v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
         v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
         v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyControl)
@@ -648,9 +657,9 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         v.key(.Down, ui.Mods { opt: true }, .MoveSelectedKey { drow: 1, dcol: 0 })
         v.key(.Escape, ui.Mods {}, .CloseModal)
 
-        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: FLOAT_GAP, pad: ui.Insets.all(FLOAT_MARGIN) }) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: STUDIO_GAP, pad: ui.Insets.all(STUDIO_OUTER_PAD) }) { mut v =>
             draw_toolbar(mut v, s, p, mode)
-            v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: FLOAT_GAP }) { mut v =>
+            v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: STUDIO_GAP }) { mut v =>
                 if s.shell.panes.sidebar_visible {
                     draw_sidebar(mut v, s, p, mode)
                 }
@@ -669,6 +678,7 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
             .Palette => draw_palette(mut v, s, p, mode),
             .Settings => draw_settings(mut v, s, p, mode),
             .ProfileSheet => draw_profile_sheet(mut v, s, p, mode),
+            .ProfileSwitcher => draw_profile_switcher(mut v, s, p, mode),
             .IconPicker => draw_icon_picker(mut v, s, p, mode),
             .FontPicker => draw_font_picker(mut v, s, p, mode),
             .ApplicationPicker => draw_app_picker(mut v, s, p, mode),

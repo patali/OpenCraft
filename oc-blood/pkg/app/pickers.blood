@@ -278,6 +278,90 @@ pub fn draw_profile_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
     }
 }
 
+pub fn draw_profile_switcher(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let dim_st = modal_overlay_style(mut v, p)
+    let card_st = modal_card_style(mut v, p, mode)
+    let title_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
+    let group_st = oc_card_style(mut v, p, false)
+
+    v.col("profile_switcher", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: WIDTH_PROFILE_SWITCHER }, h: .Hug, gap: SPACE_14, style: card_st }) { mut v =>
+            v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("hl", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                    oc_symbol(mut v, "ic", "square.stack.3d.up.fill", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.accent_text.to_ui())
+                    v.text("t", "Profiles & Folders", title_st)
+                }
+                oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, .CloseModal)
+            }
+
+            // Profiles list
+            v.col("profs_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4, style: group_st }) { mut v =>
+                oc_section_header(mut v, p, "ph", "PROFILES", .Some(.OpenAddProfile))
+                for i in 0u64..s.profiles.len() {
+                    let pe = s.profiles[i]
+                    let is_active = match s.active_profile {
+                        .Some(ap) => ap == pe.id,
+                        .None => false,
+                    }
+                    let rst = v.style(ui.Style {
+                        bg: .Some(if is_active { p.accent_tint.to_ui() } else { p.transparent.to_ui() }),
+                        hover_bg: .Some(if is_active { p.accent_tint.to_ui() } else { p.hover_row.to_ui() }),
+                        border: .Some(if is_active { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
+                        border_w: if is_active { WIDTH_BORDER } else { 0.0 },
+                        radius: RADIUS_CARD,
+                        corners: .Squircle,
+                        pad: ui.Insets.xy(SPACE_10, SPACE_6),
+                    })
+                    let p_txt = text_style(mut v, p.text_primary.to_ui(), if is_active { font_label() } else { font_body() })
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL + SPACE_4 }, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
+                        v.on_click(.SelectProfile { id: pe.id.clone() })
+                        v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                            let dot_c = match pe.color {
+                                .Some(ec) => engine_color(ec),
+                                .None => if is_active { p.accent.to_ui() } else { p.text_tertiary.to_ui() },
+                            }
+                            let dst = v.style(ui.Style { bg: .Some(dot_c), corners: .Circle })
+                            v.rect("dot", ui.Box { w: .Fixed { pt: SPACE_8 }, h: .Fixed { pt: SPACE_8 }, style: dst })
+                            v.text("n", pe.name, p_txt)
+                            if pe.is_default { oc_badge(mut v, p, "def", "Default") }
+                        }
+                        v.row("r", ui.Box { w: .Hug, h: .Hug, gap: SPACE_4, align: .Center }) { mut v =>
+                            if is_active {
+                                oc_symbol(mut v, "chk", "checkmark", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 2u8, p.accent_text.to_ui())
+                            }
+                            oc_symbol_button(mut v, p, "cfg", "ellipsis", 2u8, .OpenProfileSheet { id: pe.id.clone() })
+                        }
+                    }
+                }
+                oc_divider_h(mut v, p, "pd")
+                oc_switch_row(mut v, p, mode, "follow_sw", "Auto-switch with active app", s.follow_front, .ToggleFollowFront)
+            }
+
+            // Folders quick chips
+            v.col("folders_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
+                oc_section_header(mut v, p, "fh", "FOLDERS", .Some(.OpenAddFolder))
+                if s.folders.is_empty() {
+                    let sub_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
+                    v.text("nf", "No folders on this page yet.", sub_st)
+                } else {
+                    v.row("f_chips", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+                        let limit = std.num.min(s.folders.len(), 4u64)
+                        for fi in 0u64..limit {
+                            let fe = s.folders[fi]
+                            oc_symbol_label_button(mut v, p, "fld_${fi}", "folder.fill", fe.name, .Standard, true, .OpenFolder { id: fe.id })
+                        }
+                    }
+                }
+            }
+
+            v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, justify: .SpaceBetween }) { mut v =>
+                oc_symbol_label_button(mut v, p, "imp", "square.and.arrow.down", "Import profile…", .Standard, true, .PickImportProfile)
+                oc_symbol_label_button(mut v, p, "newp", "plus", "New profile", .Primary, true, .OpenAddProfile)
+            }
+        }
+    }
+}
+
 pub fn draw_fill_picker(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode) {
     draw_swatch_grid(mut v, p, mode, "fill_picker", "Choose fill colour", FILL_COLOURS, |hex| Msg.SetFaceFill { hex })
 }

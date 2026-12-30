@@ -52,6 +52,7 @@ pub enum ActiveModal {
     Palette,
     Settings,
     ProfileSheet,
+    ProfileSwitcher,
     IconPicker,
     FontPicker,
     ApplicationPicker,
@@ -73,6 +74,13 @@ pub enum SelectionScope {
     Control,
     Page,
     Device,
+}
+
+/// Active sub-tab inside the control inspector (keeps Action and Look zero-scroll).
+@derive(Copy, Eq, Show)
+pub enum ControlSubTab {
+    Action,
+    Style,
 }
 
 /// Entry stored for one surface's latest rendered state.
@@ -126,6 +134,7 @@ pub struct ViewState {
     firmware: Option<str> = .None,
 
     scope: SelectionScope = .Control,
+    control_tab: ControlSubTab = .Action,
     selected_surface: Option<oc.core.SurfaceId> = .None,
     selected_control: Option<oc.core.ControlId> = .None,
     selected_gesture: Option<oc.engine.GestureKind> = .None,
@@ -434,6 +443,58 @@ pub fn gesture_display_name(g: oc.engine.GestureKind) -> str {
         .SwipeRight => "Swipe right",
         .Tap => "Tap",
     }
+}
+
+/// Short gesture pill label for the horizontal Gesture Pill Strip.
+pub fn gesture_short_name(g: oc.engine.GestureKind) -> str {
+    match g {
+        .Press => "Press",
+        .Release => "Release",
+        .Push => "Push",
+        .DoublePress => "Double",
+        .LongPress => "Long",
+        .TurnLeft => "Turn L",
+        .TurnRight => "Turn R",
+        .SwipeLeft => "Swipe L",
+        .SwipeRight => "Swipe R",
+        .Tap => "Tap",
+    }
+}
+
+/// Polished capitalized display label for controls in the studio UI.
+pub fn display_control_label(cid: oc.core.ControlId) -> str {
+    match cid.kind {
+        .Key => "Key ${cid.number}",
+        .Knob => "Knob ${cid.number}",
+        .BarPanel => "Bar ${cid.number}",
+        .TouchBar => "Touch bar",
+    }
+}
+
+/// True when the active binding for `(cid, g)` has an assigned action.
+pub fn ViewState.gesture_has_action(s: ViewState, cid: oc.core.ControlId, g: oc.engine.GestureKind) -> bool {
+    let bid = s.active_binding_id(cid, g)
+    match s.binding_for(bid) {
+        .Some(bs) => bs.action is .Some(_),
+        .None => false,
+    }
+}
+
+/// Short human name of the first assigned action on `cid`, if any (used for knob captions).
+pub fn ViewState.control_primary_action_name(s: ViewState, cid: oc.core.ControlId) -> Option<str> {
+    let gs = gestures_for_control(s, cid)
+    for g in gs {
+        let bid = s.active_binding_id(cid, g)
+        if s.binding_for(bid) is .Some(bs) {
+            if bs.action is .Some(a) {
+                return match s.kind_description(a.kind) {
+                    .Some(kd) => .Some(kd.name.clone()),
+                    .None => .Some(a.kind.clone()),
+                }
+            }
+        }
+    }
+    .None
 }
 
 pub fn ViewState.push_problem(mut s: ViewState, move text: str) {

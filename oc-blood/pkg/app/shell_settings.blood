@@ -93,7 +93,7 @@ pub fn RightPanelTab.from_name(s: str) -> RightPanelTab {
 /// Pane visibility, widths, and right-panel tab.
 @derive(Copy)
 pub struct Panes {
-    sidebar_visible: bool = true,
+    sidebar_visible: bool = false,
     inspector_visible: bool = true,
     sidebar_width: f32 = SIDEBAR_WIDTH,
     inspector_width: f32 = INSPECTOR_WIDTH,
@@ -222,7 +222,7 @@ pub fn parse_shell_settings(text: str, path_label: str) -> (ShellSettings, Optio
         )
     }
     let panes = Panes {
-        sidebar_visible: read_bool_lenient(entries, "sidebar_visible", true),
+        sidebar_visible: read_bool_lenient(entries, "sidebar_visible", false),
         inspector_visible: read_bool_lenient(entries, "inspector_visible", true),
         sidebar_width: read_width_lenient(entries, "sidebar_width", SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX),
         inspector_width: read_width_lenient(entries, "inspector_width", INSPECTOR_WIDTH, INSPECTOR_MIN, INSPECTOR_MAX),

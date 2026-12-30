@@ -1,5 +1,5 @@
-/// Detached floating Liquid Glass right panel: Configure (Control, Page, Device) and Actions Library.
-/// All action forms are generated strictly from `KindDescription` (Architecture Rule 8).
+/// Zero-scroll Spatial Studio Inspector: Hero Card, Action/Look sub-tabs, Gesture Pill Strip,
+/// 2x3 Quick Recipes, inline recent icons, and Actions Library.
 namespace oc.app
 
 priv fn find_setting_str(action: view oc.engine.Action, key: str, default: str) -> str {
@@ -41,6 +41,53 @@ priv fn field_is_shown(kd: view oc.engine.KindDescription, field_key: str, actio
         }
     }
     true
+}
+
+priv fn recipe_symbol(group: str) -> str {
+    if group == "System" { "gearshape.fill" }
+    else if group == "Media" { "music.note" }
+    else if group == "Navigation" { "arrow.left.arrow.right" }
+    else if group == "Logic" { "bolt.fill" }
+    else { "sparkles" }
+}
+
+priv fn resolve_quick_recipes(s: ViewState) -> Vec<(str, str, str)> {
+    let preferred: [str; 6] = [
+        "opencraft.open-application",
+        "opencraft.send-hotkey",
+        "opencraft.open-url",
+        "opencraft.media-key",
+        "opencraft.volume",
+        "opencraft.shell",
+    ]
+    let out: Vec<(str, str, str)> = []
+    for pref in preferred {
+        for kd in s.kinds {
+            if kd.kind == pref || kd.kind.contains(pref) {
+                let dup = for existing in out {
+                    if existing.0 == kd.kind { break true }
+                } else {
+                    false
+                }
+                if !dup {
+                    out.push((kd.kind.clone(), kd.name.clone(), kd.group.clone()))
+                }
+                break
+            }
+        }
+    }
+    for kd in s.kinds {
+        if out.len() >= 6u64 { break }
+        let dup = for existing in out {
+            if existing.0 == kd.kind { break true }
+        } else {
+            false
+        }
+        if !dup {
+            out.push((kd.kind.clone(), kd.name.clone(), kd.group.clone()))
+        }
+    }
+    out
 }
 
 priv fn draw_action_form(
@@ -186,17 +233,15 @@ priv fn draw_action_form(
     }
 }
 
-priv fn draw_face_section(mut v: ui.View<Msg>, s: ViewState, p: Palette, sid: oc.core.SurfaceId) {
+priv fn draw_style_tab(mut v: ui.View<Msg>, s: ViewState, p: Palette, sid: oc.core.SurfaceId) {
     let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
     let card_st = oc_card_style(mut v, p, false)
-    let cur_title = ""
     let cur_icon = ""
     let cur_bold = false
     let cur_italic = false
     let cur_underline = false
     for se in s.surfaces {
         if se.id == sid {
-            cur_title = se.state.content.base.label.clone() ?? ""
             cur_icon = match se.state.content.base.icon {
                 .Some(ic) => ic.name.clone(),
                 .None => "",
@@ -208,14 +253,54 @@ priv fn draw_face_section(mut v: ui.View<Msg>, s: ViewState, p: Palette, sid: oc
         }
     }
 
-    v.col("face_sec", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
-        oc_section_header(mut v, p, "hdr_face", "APPEARANCE", .None)
-        v.row("title_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-            v.row("tl_wrap", ui.Box { w: .Fixed { pt: SPACE_32 + SPACE_12 }, h: .Hug }) { mut v =>
-                v.text("lbl", "Title", lbl_st)
-            }
-            oc_field(mut v, p, "face_title", "Title", cur_title, |move t| Msg.SetFaceTitle { text: move t })
+    // Tile fill card
+    v.col("fill_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
+        v.row("fill_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            oc_section_header(mut v, p, "fh", "TILE FILL", .None)
+            oc_button(mut v, p, "fill_clr", "Clear", .Ghost, true, .ClearFaceFill)
         }
+        oc_swatch_matrix(mut v, p, "fill_sw", FILL_COLOURS, SWATCH_COLUMNS, SWATCH_TILE_SIZE + SPACE_4, |hex| Msg.SetFaceFill { hex })
+    }
+
+    // Icon card with inline recent chips
+    v.col("icon_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
+        v.row("icon_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            oc_section_header(mut v, p, "ih", "ICON", .None)
+            if !cur_icon.is_empty() {
+                oc_button(mut v, p, "icon_clr", "Clear", .Ghost, true, .ClearFaceIcon)
+            }
+        }
+        let ic_btn = if cur_icon.is_empty() { "Choose icon…" } else { cur_icon.clone() }
+        oc_symbol_label_button(mut v, p, "icon_pick", "sparkles", ic_btn, .Standard, true, .OpenIconPicker)
+        if !s.shell.recent_icons.is_empty() {
+            v.row("rec_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
+                let limit = std.num.min(s.shell.recent_icons.len(), 5u64)
+                for ri in 0u64..limit {
+                    let rname = s.shell.recent_icons[ri]
+                    let is_cur = rname == cur_icon
+                    let chip_st = v.style(ui.Style {
+                        bg: .Some(if is_cur { p.accent_tint.to_ui() } else { p.bg_field.to_ui() }),
+                        hover_bg: .Some(p.hover_control.to_ui()),
+                        border: .Some(if is_cur { p.accent_line.to_ui() } else { p.glass_rim_ink.to_ui() }),
+                        border_w: WIDTH_BORDER,
+                        radius: RADIUS_CARD,
+                        corners: .Squircle,
+                        pad: ui.Insets.xy(SPACE_6, SPACE_4),
+                    })
+                    let c_txt = text_style(mut v, if is_cur { p.accent_text.to_ui() } else { p.text_secondary.to_ui() }, font_badge())
+                    v.row("rc_${ri}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: chip_st }) { mut v =>
+                        v.on_click(.SetFaceIcon { name: rname.clone() })
+                        let short = if rname.len() > 7u64 { rname[0u64..7u64].clone() } else { rname.clone() }
+                        v.text("n", short, c_txt)
+                    }
+                }
+            }
+        }
+    }
+
+    // Typography & Image card
+    v.col("typo_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
+        oc_section_header(mut v, p, "th", "TYPOGRAPHY & IMAGE", .None)
         v.row("style_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
             let biu_track = v.style(ui.Style {
                 bg: .Some(p.bg_field.to_ui()),
@@ -231,28 +316,10 @@ priv fn draw_face_section(mut v: ui.View<Msg>, s: ViewState, p: Palette, sid: oc
             }
             v.row("typo_btns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
                 oc_button(mut v, p, "font", "Font", .Standard, true, .OpenFontPicker)
-                oc_button(mut v, p, "tcolor", "Text colour", .Standard, true, .OpenTitleColorPicker)
+                oc_button(mut v, p, "tcolor", "Colour", .Standard, true, .OpenTitleColorPicker)
             }
         }
-        oc_divider_h(mut v, p, "d_fill")
-        v.col("fill_sec", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
-            v.row("fill_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("lbl", "Tile fill", lbl_st)
-                oc_button(mut v, p, "fill_clr", "Clear", .Ghost, true, .ClearFaceFill)
-            }
-            oc_swatch_matrix(mut v, p, "fill_sw", FILL_COLOURS, SWATCH_COLUMNS, SWATCH_TILE_SIZE, |hex| Msg.SetFaceFill { hex })
-        }
-        oc_divider_h(mut v, p, "d_media")
-        v.row("icon_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
-            v.row("il", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-                v.text("lbl", "Icon", lbl_st)
-                let ic_btn = if cur_icon.is_empty() { "Choose…" } else { cur_icon.clone() }
-                oc_symbol_label_button(mut v, p, "icon_pick", "sparkles", ic_btn, .Standard, true, .OpenIconPicker)
-            }
-            if !cur_icon.is_empty() {
-                oc_button(mut v, p, "icon_clr", "Clear", .Ghost, true, .ClearFaceIcon)
-            }
-        }
+        oc_divider_h(mut v, p, "d_img")
         v.row("img_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.row("ml", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
                 v.text("lbl", "Image", lbl_st)
@@ -263,10 +330,172 @@ priv fn draw_face_section(mut v: ui.View<Msg>, s: ViewState, p: Palette, sid: oc
     }
 }
 
+priv fn draw_action_tab(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, cid: oc.core.ControlId) {
+    let gs = gestures_for_control(s, cid)
+    let active_g: oc.engine.GestureKind = match s.selected_gesture {
+        .Some(g) => g,
+        .None => if gs.len() > 0u64 { gs[0u64] } else { .Press },
+    }
+    let track_st = v.style(ui.Style {
+        bg: .Some(p.bg_field.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
+        border_w: WIDTH_BORDER,
+        corners: .Capsule,
+        pad: ui.Insets.all(SPACE_2),
+    })
+
+    // Horizontal Gesture Pill Strip with active dot markers
+    if !gs.is_empty() {
+        let strip_n = std.num.min(gs.len(), 3u64)
+        let gs_display: Vec<oc.engine.GestureKind> = []
+        for gi in 0u64..strip_n { gs_display.push(gs[gi]) }
+        let active_in_first = for g in gs_display {
+            if g == active_g { break true }
+        } else {
+            false
+        }
+        v.row("gesture_strip", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
+            for gi in 0u64..gs_display.len() {
+                let g = gs_display[gi]
+                let is_sel = active_g == g
+                let has_act = s.gesture_has_action(cid, g)
+                let pill_st = v.style(ui.Style {
+                    bg: .Some(if is_sel { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
+                    hover_bg: .Some(if is_sel { p.bg_segment_on.to_ui() } else { p.hover_row.to_ui() }),
+                    corners: .Capsule,
+                    pad: ui.Insets.xy(SPACE_8, SPACE_2),
+                })
+                let g_txt = text_style(mut v, if is_sel { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() }, font_label())
+                v.row("g_${gi}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_SEGMENT }, gap: SPACE_6, align: .Center, justify: .Center, style: pill_st }) { mut v =>
+                    v.on_click(.SelectGesture { gesture: g })
+                    v.text("lbl", gesture_short_name(g), g_txt)
+                    if has_act {
+                        let dot_st = v.style(ui.Style { bg: .Some(p.accent_line.to_ui()), corners: .Circle })
+                        v.rect("dot", ui.Box { w: .Fixed { pt: SPACE_6 }, h: .Fixed { pt: SPACE_6 }, style: dot_st })
+                    }
+                }
+            }
+        }
+        if gs.len() > 3u64 {
+            v.row("gesture_strip_2", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
+                for gi in 3u64..gs.len() {
+                    let g = gs[gi]
+                    let is_sel = active_g == g
+                    let has_act = s.gesture_has_action(cid, g)
+                    let pill_st = v.style(ui.Style {
+                        bg: .Some(if is_sel { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
+                        hover_bg: .Some(if is_sel { p.bg_segment_on.to_ui() } else { p.hover_row.to_ui() }),
+                        corners: .Capsule,
+                        pad: ui.Insets.xy(SPACE_8, SPACE_2),
+                    })
+                    let g_txt = text_style(mut v, if is_sel { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() }, font_label())
+                    v.row("g_${gi}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_SEGMENT }, gap: SPACE_6, align: .Center, justify: .Center, style: pill_st }) { mut v =>
+                        v.on_click(.SelectGesture { gesture: g })
+                        v.text("lbl", gesture_short_name(g), g_txt)
+                        if has_act {
+                            let dot_st = v.style(ui.Style { bg: .Some(p.accent_line.to_ui()), corners: .Circle })
+                            v.rect("dot", ui.Box { w: .Fixed { pt: SPACE_6 }, h: .Fixed { pt: SPACE_6 }, style: dot_st })
+                        }
+                    }
+                }
+            }
+        }
+        let _ = active_in_first
+    }
+
+    let bid = s.active_binding_id(cid, active_g)
+    let b_opt = s.binding_for(bid)
+    let head_st = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let sub_st = text_style(mut v, p.text_tertiary.to_ui(), font_caption())
+
+    match b_opt {
+        .Some(bs) => match bs.action {
+            .Some(a) => {
+                let card_st = oc_card_style(mut v, p, true)
+                let (aname, agroup) = match s.kind_description(a.kind) {
+                    .Some(kd) => (kd.name.clone(), kd.group.clone()),
+                    .None => (a.kind.clone(), "Other"),
+                }
+                let tile_st = v.style(ui.Style {
+                    bg: .Some(kind_tile_color(p, agroup)),
+                    radius: RADIUS_CONTROL,
+                    corners: .Squircle,
+                })
+                v.col("active_action", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, style: card_st }) { mut v =>
+                    v.row("ahdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("al", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                            v.row("tile", ui.Box { w: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY + SPACE_2 }, h: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY + SPACE_2 }, align: .Center, justify: .Center, style: tile_st }) { mut v =>
+                                oc_symbol(mut v, "g", recipe_symbol(agroup), SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 2u8, p.text_on_tile.to_ui())
+                            }
+                            v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
+                                v.text("aname", aname, head_st)
+                                v.text("gname", gesture_display_name(active_g), sub_st)
+                            }
+                        }
+                        oc_button(mut v, p, "chg", "Change", .Standard, true, .SetRightTab { tab: .Library })
+                    }
+                    oc_divider_h(mut v, p, "adiv")
+                    draw_action_form(mut v, s, p, mode, cid, active_g, a)
+                    v.row("abts", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, justify: .SpaceBetween }) { mut v =>
+                        oc_symbol_label_button(mut v, p, "test", "play.fill", "Test", .Standard, true, .TestAction { control: cid, gesture: active_g })
+                        oc_symbol_label_button(mut v, p, "rm", "trash", "Remove", .Destructive, true, .ClearAction { control: cid, gesture: active_g })
+                    }
+                }
+            },
+            .None => draw_quick_recipes(mut v, s, p, cid, active_g),
+        },
+        .None => draw_quick_recipes(mut v, s, p, cid, active_g),
+    }
+}
+
+priv fn draw_quick_recipes(mut v: ui.View<Msg>, s: ViewState, p: Palette, cid: oc.core.ControlId, g: oc.engine.GestureKind) {
+    let card_st = oc_card_style(mut v, p, false)
+    let sub_st = text_style(mut v, p.text_secondary.to_ui(), font_help())
+    let tile_txt = text_style(mut v, p.text_primary.to_ui(), font_caption())
+    let recipes = resolve_quick_recipes(s)
+
+    v.col("recipes_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, style: card_st }) { mut v =>
+        v.col("rh", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+            oc_section_header(mut v, p, "qr_hdr", "QUICK RECIPES", .None)
+            v.text("qr_sub", "Assign an action to ${gesture_display_name(g)} in one click.", sub_st)
+        }
+        let rows = (recipes.len() + 1u64) / 2u64
+        for r in 0u64..rows {
+            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
+                for c in 0u64..2u64 {
+                    let idx = r * 2u64 + c
+                    if idx >= recipes.len() { break }
+                    let (rkind, rname, rgroup) = recipes[idx]
+                    let r_st = v.style(ui.Style {
+                        bg: .Some(p.bg_field.to_ui()),
+                        hover_bg: .Some(p.hover_control.to_ui()),
+                        border: .Some(p.glass_rim_ink.to_ui()),
+                        border_w: WIDTH_BORDER,
+                        radius: RADIUS_GLASS_CARD,
+                        corners: .Squircle,
+                        pad: ui.Insets.all(SPACE_10),
+                    })
+                    let dot_st = v.style(ui.Style {
+                        bg: .Some(kind_tile_color(p, rgroup)),
+                        radius: RADIUS_CONTROL,
+                        corners: .Squircle,
+                    })
+                    v.col("rec_${idx}", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Start, style: r_st }) { mut v =>
+                        v.on_click(.AssignAction { control: cid, gesture: g, kind: rkind.clone() })
+                        v.row("rt", ui.Box { w: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY }, h: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY }, align: .Center, justify: .Center, style: dot_st }) { mut v =>
+                            oc_symbol(mut v, "s", recipe_symbol(rgroup), SYMBOL_BOX_SM, TEXT_CAPTION, 2u8, p.text_on_tile.to_ui())
+                        }
+                        v.text("n", rname, tile_txt)
+                    }
+                }
+            }
+        }
+        oc_symbol_label_button(mut v, p, "browse_all", "square.grid.2x2", "Browse all actions…", .Primary, true, .SetRightTab { tab: .Library })
+    }
+}
+
 priv fn draw_control_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, cid: oc.core.ControlId) {
     let head_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
-    let sub_st = text_style(mut v, p.text_primary.to_ui(), font_label())
-    let cap_st = text_style(mut v, p.text_tertiary.to_ui(), font_caption())
     let hero_st = oc_card_style(mut v, p, false)
     let prev_st = v.style(ui.Style {
         bg: .Some(p.device_display.to_ui()),
@@ -275,6 +504,13 @@ priv fn draw_control_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette, mo
         radius: KEY_PREVIEW_RADIUS,
         corners: .Squircle,
         clip_children: true,
+    })
+    let track_st = v.style(ui.Style {
+        bg: .Some(p.bg_field.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
+        border_w: WIDTH_BORDER,
+        corners: .Capsule,
+        pad: ui.Insets.all(SPACE_2),
     })
 
     let pos_text = match s.control_layout(cid) {
@@ -293,85 +529,67 @@ priv fn draw_control_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette, mo
         .None => .None,
     }
 
-    v.scroll("ins_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_10) }) { mut v =>
-        // Hero preview card
-        v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, align: .Center, justify: .SpaceBetween, style: hero_st }) { mut v =>
-            v.row("h_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
-                v.stack("preview", ui.Box { w: .Fixed { pt: KEY_PREVIEW_SIZE }, h: .Fixed { pt: KEY_PREVIEW_SIZE }, align: .Center, justify: .Center, style: prev_st }) { mut v =>
-                    match preview_tex {
-                        .Some(tid) => v.image("pimg", ui.Size { w: KEY_PREVIEW_SIZE, h: KEY_PREVIEW_SIZE }, ui.ImageId { raw: tid }),
-                        .None => oc_symbol(mut v, "psym", if cid.kind == .Knob { "dial.medium.fill" } else { "square.grid.2x2" }, SYMBOL_BOX_LG, SYMBOL_SIZE_LG, 1u8, p.device_key_empty_icon.to_ui()),
-                    }
-                }
-                v.col("h_meta", ui.Box { w: .Hug, h: .Hug, gap: SPACE_4 }) { mut v =>
-                    v.text("name", cid.label(), head_st)
-                    oc_badge(mut v, p, "pos", pos_text)
+    let cur_title = match s.selected_surface {
+        .Some(sid) => {
+            let t = ""
+            for se in s.surfaces {
+                if se.id == sid {
+                    t = se.state.content.base.label.clone() ?? ""
+                    break
                 }
             }
-            v.row("h_btns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2 }) { mut v =>
-                oc_symbol_button(mut v, p, "copy", "doc.on.doc", 2u8, .CopyControl)
-                oc_symbol_button(mut v, p, "paste", "doc.on.clipboard", if s.clipboard_kind is .Some(_) { 2u8 } else { 0u8 }, .PasteControl)
-                oc_symbol_button(mut v, p, "clear", "trash", 2u8, .ClearControl)
+            t
+        },
+        .None => "",
+    }
+
+    v.scroll("ins_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12, pad: ui.Insets.all(SPACE_12) }) { mut v =>
+        // Hero card with clickable live preview and inline Title field
+        v.col("hero", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: hero_st }) { mut v =>
+            v.row("h_top", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("h_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
+                    v.stack("preview", ui.Box { w: .Fixed { pt: KEY_HERO_SIZE }, h: .Fixed { pt: KEY_HERO_SIZE }, align: .Center, justify: .Center, style: prev_st }) { mut v =>
+                        if s.selected_surface is .Some(_) { v.on_click(.OpenIconPicker) }
+                        match preview_tex {
+                            .Some(tid) => v.image("pimg", ui.Size { w: KEY_HERO_SIZE, h: KEY_HERO_SIZE }, ui.ImageId { raw: tid }),
+                            .None => oc_symbol(mut v, "psym", if cid.kind == .Knob { "dial.medium.fill" } else { "square.grid.2x2" }, SYMBOL_BOX_LG, SYMBOL_SIZE_LG, 1u8, p.device_key_empty_icon.to_ui()),
+                        }
+                    }
+                    v.col("h_meta", ui.Box { w: .Hug, h: .Hug, gap: SPACE_4 }) { mut v =>
+                        v.text("name", display_control_label(cid), head_st)
+                        oc_badge(mut v, p, "pos", pos_text)
+                    }
+                }
+                v.row("h_btns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2 }) { mut v =>
+                    oc_symbol_button(mut v, p, "copy", "doc.on.doc", 2u8, .CopyControl)
+                    oc_symbol_button(mut v, p, "paste", "doc.on.clipboard", if s.clipboard_kind is .Some(_) { 2u8 } else { 0u8 }, .PasteControl)
+                    oc_symbol_button(mut v, p, "clear", "trash", 2u8, .ClearControl)
+                }
+            }
+            if s.selected_surface is .Some(_) {
+                oc_field(mut v, p, "face_title", "Key title", cur_title, |move t| Msg.SetFaceTitle { text: move t })
             }
         }
 
-        if s.selected_surface is .Some(sid) {
-            draw_face_section(mut v, s, p, sid)
-        }
-
-        v.col("gestures_sec", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
-            oc_section_header(mut v, p, "hdr_g", "GESTURES & ACTIONS", .None)
-            let gs = gestures_for_control(s, cid)
-            for gi in 0u64..gs.len() {
-                let g = gs[gi]
-                let bid = s.active_binding_id(cid, g)
-                let is_open = s.selected_gesture == .Some(g)
-                let card_st = oc_card_style(mut v, p, is_open)
-                let b_opt = s.binding_for(bid)
-                let action_title = match b_opt {
-                    .Some(bs) => match bs.action {
-                        .Some(a) => match s.kind_description(a.kind) {
-                            .Some(kd) => kd.name.clone(),
-                            .None => a.kind.clone(),
-                        },
-                        .None => "Unassigned",
-                    },
-                    .None => "Unassigned",
+        // Sub-tab bar (Action | Look) for controls that have a display surface
+        match s.selected_surface {
+            .Some(sid) => {
+                v.row("ctl_subtabs", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
+                    oc_segment_btn(mut v, p, "sub_act", "Action", s.control_tab == .Action, .SetControlSubTab { tab: .Action })
+                    oc_segment_btn(mut v, p, "sub_look", "Look", s.control_tab == .Style, .SetControlSubTab { tab: .Style })
                 }
-                v.col_ix(gi, ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
-                    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                        v.on_click(.ToggleGesture { gesture: g })
-                        v.row("gl", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-                            oc_symbol(mut v, "chev", if is_open { "chevron.down" } else { "chevron.right" }, SYMBOL_BOX_SM, TEXT_BADGE, 2u8, p.text_tertiary.to_ui())
-                            v.text("gname", gesture_display_name(g), sub_st)
-                        }
-                        v.text("aname", action_title, cap_st)
-                    }
-                    if is_open {
-                        if b_opt is .Some(bs) {
-                            if bs.action is .Some(a) {
-                                oc_divider_h(mut v, p, "gd")
-                                draw_action_form(mut v, s, p, mode, cid, g, a)
-                                v.row("card_btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, justify: .SpaceBetween }) { mut v =>
-                                    oc_symbol_label_button(mut v, p, "test", "play.fill", "Test", .Standard, true, .TestAction { control: cid, gesture: g })
-                                    oc_symbol_label_button(mut v, p, "rm", "trash", "Remove", .Destructive, true, .ClearAction { control: cid, gesture: g })
-                                }
-                            } else {
-                                oc_symbol_label_button(mut v, p, "add_lib", "plus", "Choose action…", .Primary, true, .SetRightTab { tab: .Library })
-                            }
-                        } else {
-                            oc_symbol_label_button(mut v, p, "add_lib", "plus", "Choose action…", .Primary, true, .SetRightTab { tab: .Library })
-                        }
-                    }
+                match s.control_tab {
+                    .Action => draw_action_tab(mut v, s, p, mode, cid),
+                    .Style => draw_style_tab(mut v, s, p, sid),
                 }
-            }
+            },
+            .None => draw_action_tab(mut v, s, p, mode, cid),
         }
     }
 }
 
 priv fn draw_page_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
     let head_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
-    let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
     let card_st = oc_card_style(mut v, p, false)
     let idx = s.location.page
 
@@ -401,7 +619,7 @@ priv fn draw_page_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
                 oc_section_header(mut v, p, "bg_hdr", "PAGE BACKGROUND", .None)
                 oc_button(mut v, p, "clr_bg", "Clear", .Ghost, true, .ClearBackground)
             }
-            oc_swatch_matrix(mut v, p, "bg_sw", FILL_COLOURS, SWATCH_COLUMNS, SWATCH_TILE_SIZE, |hex| Msg.SetBackgroundFill { hex })
+            oc_swatch_matrix(mut v, p, "bg_sw", FILL_COLOURS, SWATCH_COLUMNS, SWATCH_TILE_SIZE + SPACE_4, |hex| Msg.SetBackgroundFill { hex })
             oc_divider_h(mut v, p, "bgd")
             v.row("bg_img_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
                 oc_symbol_label_button(mut v, p, "bg_pick", "photo", "Image…", .Standard, true, .PickBackgroundImage)
@@ -429,7 +647,6 @@ priv fn draw_page_inspector(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
         if s.pages.len() > 1u64 {
             oc_symbol_label_button(mut v, p, "rm_page", "trash", "Delete page", .Destructive, true, .RemovePage { index: idx })
         }
-        let _ = lbl_st
     }
 }
 
