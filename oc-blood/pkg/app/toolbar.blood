@@ -72,7 +72,7 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
         "Offline"
     }
 
-    let brand_st = text_style(mut v, p.text_secondary.to_ui(), font_label())
+    let brand_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
     let title_st = text_style(mut v, p.text_primary.to_ui(), font_label())
     let search_lbl_st = text_style(mut v, p.text_tertiary.to_ui(), font_label())
     let status_txt_st = text_style(mut v, status_lbl_c, font_help())
@@ -122,12 +122,12 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                             for i in 0u64..max_pages {
                                 let is_cur = s.location.page == i
                                 let pg_bg = if is_cur {
-                                    if s.scope == .Page { p.accent.to_ui() } else { p.bg_segment_on.to_ui() }
+                                    p.accent.to_ui()
                                 } else {
                                     p.transparent.to_ui()
                                 }
                                 let pg_ink = if is_cur {
-                                    if s.scope == .Page { p.text_on_accent.to_ui() } else { p.text_on_segment.to_ui() }
+                                    p.text_on_accent.to_ui()
                                 } else {
                                     p.text_secondary.to_ui()
                                 }

@@ -468,7 +468,8 @@ pub fn oc_swatch_matrix(
                         border: .Some(p.transparent.to_ui()),
                         hover_border: .Some(p.glass_rim_strong.to_ui()),
                         border_w: 0.0,
-                        corners: .Circle,
+                        radius: RADIUS_CONTROL,
+                        corners: .Squircle,
                     })
                     v.row("sw_${i}", ui.Box { w: .Fixed { pt: tile_pt }, h: .Fixed { pt: tile_pt }, style: sst }) { mut v =>
                         v.on_click(on_pick(hex))

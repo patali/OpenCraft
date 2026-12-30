@@ -642,6 +642,13 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
     })
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        // Concept 3 luminous Midnight Sapphire / Studio Alabaster radial backdrop halo
+        let bg_tid = if mode == .Dark { s.tex_backdrop_dark } else { s.tex_backdrop_light }
+        if bg_tid != 0u32 {
+            v.col("backdrop_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.image("bg_glow", ui.Size { w: 1200.0, h: 780.0 }, ui.ImageId { raw: bg_tid })
+            }
+        }
         // Global keyboard shortcuts
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings { pane: s.shell.settings_pane })

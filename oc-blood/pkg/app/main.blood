@@ -514,8 +514,7 @@ priv fn run_gui_app(
     let _min = sh.set_min_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
     // Opaque studio canvas covers the full window; skip redundant NSGlassEffectView/NSVisualEffectView textures.
     let _gl = sh.set_glass(ui.GlassKnobs.off())
-    let _f1 = sh.font(1u8, "", 5u8)
-    let _f2 = sh.font(2u8, "", 6u8)
+    upload_hardware_textures(mut state, mut sh)
     if !show_win {
         sh.set_visible(false)
     }
@@ -927,8 +926,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     }
     defer sh.close()
     let _gl = sh.set_glass(ui.GlassKnobs.off())
-    let _f1 = sh.font(1u8, "", 5u8)
-    let _f2 = sh.font(2u8, "", 6u8)
+    upload_hardware_textures(mut state, mut sh)
 
     let scene = ui.Scene.new<Msg>(WINDOW_WIDTH, WINDOW_HEIGHT)
     upload_dirty_textures(mut state, mut sh)

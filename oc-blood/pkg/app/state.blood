@@ -214,6 +214,12 @@ pub struct ViewState {
     // Icon picker rendered thumbnail cache and chosen stroke colour.
     icon_thumbs: Vec<IconThumbSlot> = [],
     selected_icon_color: u32 = 0xffffffu32,
+    // Procedural 2x Retina PBR hardware texture IDs (uploaded once, CPU buffers freed).
+    tex_knob: u32 = 0u32,
+    tex_key_bevel: u32 = 0u32,
+    tex_bar_bevel: u32 = 0u32,
+    tex_backdrop_dark: u32 = 0u32,
+    tex_backdrop_light: u32 = 0u32,
     // Drag-and-drop state for canvas keys and sidebar pages.
     drag_control: Option<oc.core.ControlId> = .None,
     drag_target_control: Option<oc.core.ControlId> = .None,

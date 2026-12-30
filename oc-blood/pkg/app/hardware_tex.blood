@@ -1,0 +1,442 @@
+/// Procedural 2x Retina PBR hardware textures generated once into Metal GPU memory (~0.6 MB VRAM).
+/// Temporary CPU RGBA8 byte buffers are freed immediately after GPU upload.
+namespace oc.app
+
+priv fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+priv fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let span = e1 - e0
+    if span <= 0.00001 { return if x >= e1 { 1.0 } else { 0.0 } }
+    let t = clamp01((x - e0) / span)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn to_u8_clamped(v: f32) -> u8 {
+    let c = clamp01(v)
+    let n = (c * 255.0 + 0.5).to_i32()
+    if n < 0 { 0u8 } else if n > 255 { 255u8 } else { n.to_u8() }
+}
+
+priv fn push_rgba(mut buf: Vec<u8>, r: f32, g: f32, b: f32, a: f32) {
+    buf.push(to_u8_clamped(r))
+    buf.push(to_u8_clamped(g))
+    buf.push(to_u8_clamped(b))
+    buf.push(to_u8_clamped(a))
+}
+
+priv fn dist2(dx: f32, dy: f32) -> f32 {
+    std.f64.sqrt((dx * dx + dy * dy).to_f64()).to_f32()
+}
+
+/// Exact `sin(48 * theta)` via repeated angle-doubling from unit `(ux, uy)` with zero branch seams.
+priv fn knurl_sin48(ux: f32, uy: f32) -> f32 {
+    let c2 = ux * ux - uy * uy
+    let s2 = 2.0 * ux * uy
+    let c4 = c2 * c2 - s2 * s2
+    let s4 = 2.0 * c2 * s2
+    let c8 = c4 * c4 - s4 * s4
+    let s8 = 2.0 * c4 * s4
+    let c16 = c8 * c8 - s8 * s8
+    let s16 = 2.0 * c8 * s8
+    let c32 = c16 * c16 - s16 * s16
+    let s32 = 2.0 * c16 * s16
+    // sin(32 + 16) = s32*c16 + c32*s16
+    s32 * c16 + c32 * s16
+}
+
+/// Gleaming machined brushed-aluminum 3D rotary encoder (straight-alpha RGBA8).
+/// Includes outer contact AO, raised cylindrical parallax skirt with vertical knurling,
+/// high-gloss chamfered chrome bevel, butterfly anisotropic brushed top face,
+/// concentric lathe micro-grooves, inner machined step, and milled 12-o'clock dot.
+pub fn build_knob_pbr_rgba(size: u32) -> Vec<u8> {
+    let count = size.to_u64() * size.to_u64()
+    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
+    let half = size.to_f32() * 0.5
+    let inv_half = 1.0 / half
+    // Precomputed cos(2*0.74), sin(2*0.74) for diagonal studio overhead anisotropic highlight
+    let cos2p: f32 = std.f32.cos(1.48)
+    let sin2p: f32 = std.f32.sin(1.48)
+    let aa: f32 = 1.6 * inv_half
+
+    for yi in 0u32..size {
+        let py = (yi.to_f32() + 0.5 - half) * inv_half
+        let dy_cap = py + 0.045
+        for xi in 0u32..size {
+            let px = (xi.to_f32() + 0.5 - half) * inv_half
+            let r = dist2(px, py)
+            let r_cap = dist2(px, dy_cap)
+
+            if r > 1.02 && r_cap > 0.85 {
+                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
+                continue
+            }
+
+            let out_r: f32 = 0.0
+            let out_g: f32 = 0.0
+            let out_b: f32 = 0.0
+            let out_a: f32 = 0.0
+
+            // Layer 1: Outer contact ambient occlusion + recessed socket shadow
+            if r <= 1.02 {
+                let ao = (1.0 - smoothstep(0.84, 1.00, r)) * (0.58 + 0.24 * clamp01(py))
+                if ao > out_a {
+                    out_r = 0.01
+                    out_g = 0.015
+                    out_b = 0.025
+                    out_a = ao
+                }
+            }
+
+            // Layer 2: Exposed lower cylindrical skirt wall (dark anodized titanium + knurling)
+            let skirt_cov = 1.0 - smoothstep(0.90 - aa, 0.90 + aa, r)
+            if skirt_cov > 0.001 {
+                let inv_r = if r > 0.0001 { 1.0 / r } else { 0.0 }
+                let ux = px * inv_r
+                let uy = py * inv_r
+                let knurl = knurl_sin48(ux, uy) * 0.5 + 0.5
+                let wall_light = 0.09 + 0.10 * (1.0 - clamp01(px * px)) + 0.045 * knurl - 0.04 * clamp01(py)
+                let wr = wall_light * 0.92
+                let wg = wall_light * 0.97
+                let wb = clamp01(wall_light * 1.06)
+                let wa = skirt_cov
+                let inv_a = 1.0 - wa
+                out_r = wr * wa + out_r * out_a * inv_a
+                out_g = wg * wa + out_g * out_a * inv_a
+                out_b = wb * wa + out_b * out_a * inv_a
+                out_a = wa + out_a * inv_a
+                if out_a > 0.0001 {
+                    out_r = out_r / out_a
+                    out_g = out_g / out_a
+                    out_b = out_b / out_a
+                }
+            }
+
+            // Layer 3: High-gloss chamfered silver bevel ring (0.72..0.82) + brushed aluminum face (<0.72)
+            let cap_cov = 1.0 - smoothstep(0.825 - aa, 0.825 + aa, r_cap)
+            if cap_cov > 0.001 {
+                let inv_rc = if r_cap > 0.0001 { 1.0 / r_cap } else { 0.0 }
+                let ux = px * inv_rc
+                let uy = dy_cap * inv_rc
+
+                // Specular multi-lobe butterfly reflection from (ux, uy)
+                let c2t = ux * ux - uy * uy
+                let s2t = 2.0 * ux * uy
+                let c2 = c2t * cos2p - s2t * sin2p
+                let half_c = clamp01(c2 * 0.5 + 0.5)
+                let lobe1 = half_c * half_c
+                let pos_c = clamp01(c2)
+                let p2 = pos_c * pos_c
+                let flare = p2 * p2 * p2 * pos_c
+                let neg_c = clamp01(-c2)
+                let lobe2 = neg_c * neg_c * neg_c * 0.24
+
+                // Concentric lathe micro-grooves
+                let grooves = std.f32.sin(r_cap * 122.0) * 0.032 + std.f32.sin(r_cap * 248.0) * 0.015
+
+                // Brushed aluminum face luminance
+                let base_face = 0.24 + 0.54 * lobe1 + 0.28 * flare + lobe2 + grooves
+                let dome = 1.08 - 0.16 * dy_cap
+                let face_v = clamp01(base_face * dome)
+
+                // Hairline machined inner bevel groove around r_cap = 0.65
+                let groove_d = r_cap - 0.655
+                let groove_dark = (1.0 - smoothstep(0.0, 0.022, if groove_d < 0.0 { -groove_d } else { groove_d })) * 0.28
+                let groove_hi = (1.0 - smoothstep(0.0, 0.018, if r_cap - 0.635 < 0.0 { -(r_cap - 0.635) } else { r_cap - 0.635 })) * 0.18 * (0.6 - 0.4 * uy)
+                face_v = clamp01(face_v - groove_dark + groove_hi)
+
+                // High-gloss outer chamfered silver bevel ring (0.71..0.825)
+                let bevel_mix = smoothstep(0.705, 0.725, r_cap)
+                let top_catch = clamp01(-uy * 0.85 - ux * 0.25 + 0.22)
+                let bot_shade = clamp01(uy * 0.90 + 0.10)
+                let bevel_v = clamp01(0.32 + 0.68 * top_catch * top_catch - 0.24 * bot_shade + 0.22 * flare)
+                // Crisp outer specular rim flash
+                let outer_rim = smoothstep(0.785, 0.812, r_cap) * clamp01(0.55 - 0.65 * uy) * 0.28
+                bevel_v = clamp01(bevel_v + outer_rim)
+
+                let v = face_v * (1.0 - bevel_mix) + bevel_v * bevel_mix
+
+                // Cool titanium-steel color balance
+                let cr = clamp01(v * 0.96)
+                let cg = clamp01(v * 0.99)
+                let cb = clamp01(v * 1.05)
+
+                // Subtle vertical sheen reflection across upper edge of aluminum cap
+                let cap_gloss = (1.0 - smoothstep(0.0, 0.65, dy_cap + 0.35)) * 0.07
+                cr = clamp01(cr + cap_gloss)
+                cg = clamp01(cg + cap_gloss)
+                cb = clamp01(cb + cap_gloss)
+
+                // Layer 4: Precision milled 12-o'clock indicator dimple at (0.0, -0.44)
+                let dx_dot = px
+                let dy_dot = dy_cap + 0.44
+                let rd = dist2(dx_dot, dy_dot)
+                let dot_r: f32 = 0.068
+                let dot_cov = 1.0 - smoothstep(dot_r - aa * 0.7, dot_r + aa * 0.7, rd)
+                if dot_cov > 0.001 {
+                    let dot_shade = 0.08 + 0.12 * clamp01(dy_dot / dot_r)
+                    let rim_flash = smoothstep(dot_r * 0.62, dot_r * 0.95, rd) * clamp01(dy_dot / dot_r) * 0.65
+                    let dr = clamp01(dot_shade + rim_flash)
+                    let dg = clamp01(dot_shade * 1.02 + rim_flash)
+                    let db = clamp01(dot_shade * 1.08 + rim_flash)
+                    cr = dr * dot_cov + cr * (1.0 - dot_cov)
+                    cg = dg * dot_cov + cg * (1.0 - dot_cov)
+                    cb = db * dot_cov + cb * (1.0 - dot_cov)
+                }
+
+                // Soft dark rim hairline separating aluminum cap from socket/arc
+                let edge_ao = smoothstep(0.808, 0.825, r_cap) * 0.35
+                cr = cr * (1.0 - edge_ao)
+                cg = cg * (1.0 - edge_ao)
+                cb = cb * (1.0 - edge_ao)
+
+                let wa = cap_cov
+                let inv_a = 1.0 - wa
+                let na = wa + out_a * inv_a
+                if na > 0.0001 {
+                    out_r = (cr * wa + out_r * out_a * inv_a) / na
+                    out_g = (cg * wa + out_g * out_a * inv_a) / na
+                    out_b = (cb * wa + out_b * out_a * inv_a) / na
+                    out_a = na
+                }
+            }
+
+            push_rgba(mut buf, out_r, out_g, out_b, out_a)
+        }
+    }
+    buf
+}
+
+priv fn squircle_sdf(px: f32, py: f32, hx: f32, hy: f32, rad: f32) -> f32 {
+    let qx = (if px < 0.0 { -px } else { px }) - (hx - rad)
+    let qy = (if py < 0.0 { -py } else { py }) - (hy - rad)
+    let ox = if qx > 0.0 { qx } else { 0.0 }
+    let oy = if qy > 0.0 { qy } else { 0.0 }
+    let outer = if ox > 0.0 && oy > 0.0 && rad > 1.5 {
+        let ux = (ox / rad).to_f64()
+        let uy = (oy / rad).to_f64()
+        let s = std.f64.pow(ux, 2.7) + std.f64.pow(uy, 2.7)
+        (std.f64.pow(s, 1.0 / 2.7).to_f32()) * rad
+    } else {
+        dist2(ox, oy)
+    }
+    let inside_max = if qx > qy { qx } else { qy }
+    let inside = if inside_max < 0.0 { inside_max } else { 0.0 }
+    outer + inside - rad
+}
+
+/// Sculpted 3D chamfered bevel + curved backlit glass lens overlay for physical keycaps & bar panels.
+/// Straight-alpha RGBA8 designed to composite directly over colorful rendered key artwork.
+pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
+    let count = w.to_u64() * h.to_u64()
+    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
+    let hx = w.to_f32() * 0.5
+    let hy = h.to_f32() * 0.5
+    let min_dim = if w < h { w.to_f32() } else { h.to_f32() }
+    let bevel_w = min_dim * 0.135
+    let rad = if corner_r < min_dim * 0.45 { corner_r } else { min_dim * 0.45 }
+    let eps: f32 = 1.0
+
+    for yi in 0u32..h {
+        let py = yi.to_f32() + 0.5 - hy
+        let y_norm = py / hy
+        for xi in 0u32..w {
+            let px = xi.to_f32() + 0.5 - hx
+            let x_norm = px / hx
+            let d = squircle_sdf(px, py, hx, hy, rad)
+            if d > 0.5 {
+                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
+                continue
+            }
+
+            let inset = if d < 0.0 { -d } else { 0.0 }
+            let gx = squircle_sdf(px + eps, py, hx, hy, rad) - squircle_sdf(px - eps, py, hx, hy, rad)
+            let gy = squircle_sdf(px, py + eps, hx, hy, rad) - squircle_sdf(px, py - eps, hx, hy, rad)
+            let glen = dist2(gx, gy)
+            let nx = if glen > 0.0001 { gx / glen } else { 0.0 }
+            let ny = if glen > 0.0001 { gy / glen } else { 0.0 }
+
+            let cr: f32 = 0.0
+            let cg: f32 = 0.0
+            let cb: f32 = 0.0
+            let ca: f32 = 0.0
+
+            // Composite a white highlight layer (sr,sg,sb = 1) or dark shadow layer (0) over (cr,cg,cb,ca).
+            if inset <= bevel_w {
+                let t = clamp01(inset / bevel_w)
+                let edge_fall = 1.0 - t
+                // Top bevel: luminous overhead catchlight + sharp inner chamfer ridge
+                if ny < 0.0 {
+                    let top_w = clamp01(-ny)
+                    let ridge = 1.0 - smoothstep(0.0, 0.16, if t - 0.80 < 0.0 { -(t - 0.80) } else { t - 0.80 })
+                    let hi_a = clamp01((0.40 * edge_fall * edge_fall + 0.18 * ridge + 0.16 * (1.0 - smoothstep(0.0, 0.14, t))) * top_w)
+                    cr = 1.0
+                    cg = 1.0
+                    cb = 1.0
+                    ca = hi_a
+                }
+                // Side bevels: crisp physical molded wall
+                let side_w = clamp01((if nx < 0.0 { -nx } else { nx }) - 0.25) * 1.33
+                if side_w > 0.01 {
+                    let outer_dk = (1.0 - smoothstep(0.0, 0.45, t)) * 0.26 * side_w
+                    let inner_hi = smoothstep(0.50, 0.90, t) * (1.0 - smoothstep(0.90, 1.0, t)) * 0.12 * side_w
+                    if outer_dk > inner_hi {
+                        let sa = outer_dk
+                        let inv_s = 1.0 - sa
+                        let na = sa + ca * inv_s
+                        if na > 0.0001 {
+                            cr = (cr * ca * inv_s) / na
+                            cg = (cg * ca * inv_s) / na
+                            cb = (cb * ca * inv_s) / na
+                            ca = na
+                        }
+                    } else if inner_hi > 0.001 {
+                        let sa = inner_hi
+                        let inv_s = 1.0 - sa
+                        let na = sa + ca * inv_s
+                        if na > 0.0001 {
+                            cr = (sa + cr * ca * inv_s) / na
+                            cg = (sa + cg * ca * inv_s) / na
+                            cb = (sa + cb * ca * inv_s) / na
+                            ca = na
+                        }
+                    }
+                }
+                // Bottom bevel: deep molded shadow lip anchoring key into recessed socket
+                if ny > 0.0 {
+                    let bot_w = clamp01(ny)
+                    let dk_a = clamp01((0.64 * edge_fall * edge_fall + 0.18 * (1.0 - smoothstep(0.0, 0.22, t))) * bot_w)
+                    let inv_d = 1.0 - dk_a
+                    let na = dk_a + ca * inv_d
+                    if na > 0.0001 {
+                        cr = (cr * ca * inv_d) / na
+                        cg = (cg * ca * inv_d) / na
+                        cb = (cb * ca * inv_d) / na
+                        ca = na
+                    }
+                }
+            }
+
+            // Domed optical glass reflection across upper ~46% of keycap face
+            let curve = y_norm + 0.16 * x_norm * x_norm
+            if curve < 0.04 {
+                let top_fade = 1.0 - smoothstep(-0.20, 0.04, curve)
+                let edge_mask = smoothstep(0.0, bevel_w * 0.65, inset)
+                let center_boost = 0.72 + 0.28 * (1.0 - clamp01(x_norm * x_norm))
+                let sheen_a = clamp01(top_fade * (0.04 + 0.12 * clamp01(-y_norm * 0.9)) * edge_mask * center_boost)
+                if sheen_a > 0.001 {
+                    let inv_sh = 1.0 - sheen_a
+                    let na = sheen_a + ca * inv_sh
+                    if na > 0.0001 {
+                        cr = (sheen_a + cr * ca * inv_sh) / na
+                        cg = (sheen_a + cg * ca * inv_sh) / na
+                        cb = (sheen_a + cb * ca * inv_sh) / na
+                        ca = na
+                    }
+                }
+            }
+
+            // Subtle lower optical glass depth vignette above bottom bevel
+            if y_norm > 0.44 {
+                let bot_t = smoothstep(0.44, 0.96, y_norm)
+                let vig_a = bot_t * bot_t * 0.18
+                if vig_a > 0.001 {
+                    let inv_v = 1.0 - vig_a
+                    let na = vig_a + ca * inv_v
+                    if na > 0.0001 {
+                        cr = (cr * ca * inv_v) / na
+                        cg = (cg * ca * inv_v) / na
+                        cb = (cb * ca * inv_v) / na
+                        ca = na
+                    }
+                }
+            }
+
+            // Crisp hairline rim around exact outer keycap edge
+            let outer_edge = 1.0 - smoothstep(0.0, 2.0, inset)
+            if outer_edge > 0.01 && ny < 0.1 {
+                let rim_a = outer_edge * clamp01(0.45 - 0.55 * ny)
+                let inv_r = 1.0 - rim_a
+                let na = rim_a + ca * inv_r
+                if na > 0.0001 {
+                    cr = (rim_a + cr * ca * inv_r) / na
+                    cg = (rim_a + cg * ca * inv_r) / na
+                    cb = (rim_a + cb * ca * inv_r) / na
+                    ca = na
+                }
+            }
+
+            push_rgba(mut buf, cr, cg, cb, ca)
+        }
+    }
+    buf
+}
+
+/// Smooth elliptical radial Gaussian studio halo fading cleanly to `alpha = 0` at the perimeter.
+pub fn build_backdrop_glow_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
+    let count = w.to_u64() * h.to_u64()
+    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
+    let cx = w.to_f32() * 0.50
+    let cy = h.to_f32() * 0.44
+    let inv_rx = 1.0 / (w.to_f32() * 0.49)
+    let inv_ry = 1.0 / (h.to_f32() * 0.49)
+    let e_base: f64 = 2.718281828459045
+
+    for yi in 0u32..h {
+        let ny = (yi.to_f32() + 0.5 - cy) * inv_ry
+        for xi in 0u32..w {
+            let nx = (xi.to_f32() + 0.5 - cx) * inv_rx
+            let d2 = nx * nx + ny * ny
+            if d2 >= 1.0 {
+                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
+                continue
+            }
+            let one_m = 1.0 - d2
+            let gauss = std.f64.pow(e_base, (-3.2 * d2).to_f64()).to_f32()
+            let fall = gauss * one_m * one_m
+            if dark {
+                // Concept 3 luminous midnight sapphire studio glow
+                let core = clamp01(1.0 - d2 * 1.4)
+                let r = (16.0 + 16.0 * core) / 255.0
+                let g = (42.0 + 44.0 * core) / 255.0
+                let b = (82.0 + 78.0 * core) / 255.0
+                push_rgba(mut buf, r, g, b, clamp01(fall * 0.88))
+            } else {
+                // Crisp Apple studio alabaster spotlight
+                push_rgba(mut buf, 1.0, 1.0, 1.0, clamp01(fall * 0.90))
+            }
+        }
+    }
+    buf
+}
+
+/// Generate and upload all 5 procedural 2x Retina PBR hardware textures once to Metal GPU.
+/// Temporary CPU RGBA8 buffers are dropped immediately when this function returns.
+pub fn upload_hardware_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
+    if s.tex_knob == 0u32 {
+        let px = build_knob_pbr_rgba(160u32)
+        let tid = sh.upload_image(px.view_of(), 160u64, 160u64)
+        s.tex_knob = tid.raw
+    }
+    if s.tex_key_bevel == 0u32 {
+        let px = build_keycap_bevel_rgba(192u32, 192u32, 28.0)
+        let tid = sh.upload_image(px.view_of(), 192u64, 192u64)
+        s.tex_key_bevel = tid.raw
+    }
+    if s.tex_bar_bevel == 0u32 {
+        let px = build_keycap_bevel_rgba(240u32, 152u32, 22.0)
+        let tid = sh.upload_image(px.view_of(), 240u64, 152u64)
+        s.tex_bar_bevel = tid.raw
+    }
+    if s.tex_backdrop_dark == 0u32 {
+        let px = build_backdrop_glow_rgba(320u32, 200u32, true)
+        let tid = sh.upload_image(px.view_of(), 320u64, 200u64)
+        s.tex_backdrop_dark = tid.raw
+    }
+    if s.tex_backdrop_light == 0u32 {
+        let px = build_backdrop_glow_rgba(320u32, 200u32, false)
+        let tid = sh.upload_image(px.view_of(), 320u64, 200u64)
+        s.tex_backdrop_light = tid.raw
+    }
+}
