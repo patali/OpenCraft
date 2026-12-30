@@ -84,6 +84,7 @@ Tools, and the [Blood toolchain](https://github.com/anomalyco/blood#get-started)
 Build and run the application from the root of the repository:
 
 ```sh
+blood pkg fetch
 mkdir -p target/release
 blood build pkg/app --release -o target/release/opencraft
 target/release/opencraft

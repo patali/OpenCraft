@@ -20,6 +20,7 @@ blood test
 scripts/notices.sh --check
 ```
 
+Run `blood pkg fetch` one time in a new checkout.
 `blood show <symbol>` prints the source of a symbol, also of the UI toolkit.
 `blood guide` gives the language guide.
 
