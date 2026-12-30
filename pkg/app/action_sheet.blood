@@ -378,7 +378,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath,
     let direction_key = match kd.direction { .Some(d) if is_pair => d.key.clone(), _ => "" }
     for i in 0u64..kd.fields.len() {
         let f = kd.fields[i]
-        // One action for the two turns shows its direction as normal or reversed.
+        // One action for the two turns has a direction in place of this field.
         if f.key == direction_key || !field_is_shown(kd, f.key, a.settings) { continue }
         v.col("field_${f.key}", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v => draw_form_field(mut v, s, p, at, a, kd, f) }
     }
@@ -387,7 +387,7 @@ priv fn draw_form(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath,
             let is_reversed = match oc.engine.settings_get(a.settings, d.key) { .Some(.Text(t)) => t == d.left, _ => false }
             v.col("direction", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
                 draw_label(mut v, p, "label", "Direction")
-                oc_choice(mut v, p, "options", ["Normal", "Reversed"], .Some(if is_reversed { 1u64 } else { 0u64 }), |i| Msg.SetDirection { at: at.clone(), reversed: i == 1u64 })
+                oc_choice(mut v, p, "options", ["Right is up", "Left is up"], .Some(if is_reversed { 1u64 } else { 0u64 }), |i| Msg.SetDirection { at: at.clone(), reversed: i == 1u64 })
             }
         }
     }
@@ -424,19 +424,19 @@ priv fn draw_turn_tools(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Actio
     if at.steps.is_empty() {
         if !is_turn(at.gesture) || s.has_knob_group(at.control) { return }
         if s.joined_turn(at.control) is .Some(_) {
-            oc_button(mut v, p, "apart", "Use a different action for each direction", .Ghost, true, .SetTurnsApart { control: at.control, apart: true })
+            oc_button(mut v, p, "apart", "Set left and right apart", .Ghost, true, .SetTurnsApart { control: at.control, apart: true })
         } else if s.turn_pair_of(at.control) is .Some(_) {
-            oc_button(mut v, p, "join", "Use one action for the two directions", .Ghost, true, .SetTurnsApart { control: at.control, apart: false })
+            oc_button(mut v, p, "join", "Join left and right", .Ghost, true, .SetTurnsApart { control: at.control, apart: false })
         }
         return
     }
     let .Some(side) = at.steps[at.steps.len() - 1u64].side else { return }
     if side == .Pair {
-        oc_button(mut v, p, "apart", "Use a different action for each direction", .Ghost, true, .SetFunctionSide { side: .Right })
+        oc_button(mut v, p, "apart", "Set left and right apart", .Ghost, true, .SetFunctionSide { side: .Right })
         return
     }
     oc_choice(mut v, p, "side", ["Left", "Right"], .Some(if side == .Left { 0u64 } else { 1u64 }), |i| Msg.SetFunctionSide { side: if i == 0u64 { .Left } else { .Right } })
-    oc_button(mut v, p, "join", "Use the right action for the two directions", .Ghost, true, .SetFunctionSide { side: .Pair })
+    oc_button(mut v, p, "join", "Join left and right", .Ghost, true, .SetFunctionSide { side: .Pair })
 }
 
 /// Reason why an action does not start.
