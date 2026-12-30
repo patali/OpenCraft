@@ -99,7 +99,7 @@ cask "opencraft" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: :monterey
+  depends_on macos: :sequoia
 
   app "OpenCraft.app"
   # The command-line client "opencraft ctl" (decision 0040, section 4). The

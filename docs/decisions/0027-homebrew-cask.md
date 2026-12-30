@@ -55,7 +55,7 @@ are:
 | Stanza | Value | Reason |
 |---|---|---|
 | `url` | `https://github.com/shantanugoel/OpenCraft/releases/download/v#{version}/OpenCraft-#{version}-arm64.dmg` | The disk image of the release with the tag `v<version>`. The host is the same as the host of `homepage`, thus no `verified:`. |
-| `depends_on` | `arch: :arm64`, `macos: :monterey` | [Decision 0025](0025-release-form.md#the-processor-architecture) and `LSMinimumSystemVersion` 12.0 |
+| `depends_on` | `arch: :arm64`, `macos: :sequoia` | [Decision 0025](0025-release-form.md#the-processor-architecture) and [decision 0044](0044-blood-replaces-rust.md) |
 | `livecheck` | `url :url`, `strategy :github_latest` | The same as the cask of the owner for Ganit. `brew livecheck` finds a new version from the latest GitHub release. |
 | `auto_updates` | Not set | OpenCraft does not update itself. `brew upgrade` is the only way to update. |
 | `app` | `OpenCraft.app` | |
