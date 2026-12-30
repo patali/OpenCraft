@@ -35,6 +35,10 @@ rows of the notarization that have the label "Measured" are from that run.
 
 ## The lowest macOS version
 
+The Blood version (2026-12-30): the executable has `minos 15.0` in
+`LC_BUILD_VERSION` (Measured, `vtool -show-build`). Thus `LSMinimumSystemVersion`
+is `15.0`. The table gives the facts of the Rust version.
+
 | Fact | Confidence | Source |
 |---|---|---|
 | The executable from `cargo build --release` has `minos 11.0` and `sdk 27.0` in `LC_BUILD_VERSION`. This is the default of the Rust target `aarch64-apple-darwin`. | Measured | `otool -l` |

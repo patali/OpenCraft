@@ -81,33 +81,33 @@ at the same time.
 
 ### Code map
 
-| Layer | Crate | State |
-|---|---|---|
-| Device layer | `crates/core` | Exists |
-| Probe | `crates/cli` | Exists |
-| Engine | `crates/engine` | Exists |
-| GUI application | `crates/app` | Exists |
-| Built-in action handlers | `crates/actions` | Exists |
+| Layer | Package |
+|---|---|
+| Device layer | `pkg/core`, `pkg/hid` (transport of macOS) |
+| Probe | `pkg/probe` |
+| Engine | `pkg/engine`, `pkg/text` (label text) |
+| GUI application | `pkg/app`, `pkg/sys` (macOS functions), `pkg/control` (control socket) |
+| Built-in action handlers | `pkg/actions` |
 
-The reason for these crates is in decisions
+The reason for these packages is in decisions
+[0044](decisions/0044-blood-replaces-rust.md),
 [0008](decisions/0008-crate-boundaries.md) and
 [0012](decisions/0012-action-handler-interface.md). The engine and the GUI
 application operate in one process, also when no window is open. See
 [decision 0019](decisions/0019-engine-in-the-gui-process.md). The code for
-the menu bar item and for the start at login is shell code in `crates/app`.
+the menu bar item and for the start at login is shell code in `pkg/app` and
+`pkg/sys`.
 See decisions [0020](decisions/0020-menu-bar-item-and-dock-icon.md) and
 [0021](decisions/0021-start-at-login.md). A different program can control
 OpenCraft through a socket of the shell, when the user permits it. See
 [decision 0040](decisions/0040-control-socket.md). The layout of the window is in
 [decision 0029](decisions/0029-window-layout.md), and its design language is
-in [DESIGN.md](DESIGN.md). The GUI application does
-not depend on `crates/core`. The built-in action handlers are not a layer:
+in [DESIGN.md](DESIGN.md). The built-in action handlers are not a layer:
 they use only the handler interface of the engine (rule 8).
 
-To add a built-in action kind, add one module to `crates/actions/src/kinds/`
-and one line to the registry in `crates/actions/src/kinds/mod.rs`. The
-module gives the kind name, the description, the read of the settings, and
-the work. No other table or list names a kind. The steps are in
+To add a built-in action kind, add it to a `kinds_*.blood` file of
+`pkg/actions`, to the registry in `registry.blood`, and to the dispatcher in
+`dispatch.blood`. The handler interface is in
 [decision 0012](decisions/0012-action-handler-interface.md).
 
 ## 5. Rules

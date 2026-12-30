@@ -1,0 +1,316 @@
+/// Shell-local settings stored in `shell.toml` next to `opencraft.lock`.
+/// Separate from engine state (Architecture Rule 12).
+namespace oc.app
+
+pub const SHELL_FILE_NAME: str = "shell.toml"
+
+/// User appearance choice in Settings > General.
+@derive(Copy, Eq, Show)
+pub enum ShellAppearance {
+    System,
+    Light,
+    Dark,
+}
+
+pub fn ShellAppearance.name(a: ShellAppearance) -> str {
+    match a {
+        .System => "System",
+        .Light => "Light",
+        .Dark => "Dark",
+    }
+}
+
+pub fn ShellAppearance.toml_name(a: ShellAppearance) -> str {
+    match a {
+        .System => "system",
+        .Light => "light",
+        .Dark => "dark",
+    }
+}
+
+pub fn ShellAppearance.from_name(s: str) -> ShellAppearance {
+    if s == "light" { .Light }
+    else if s == "dark" { .Dark }
+    else { .System }
+}
+
+pub fn ShellAppearance.resolve(a: ShellAppearance, system_is_dark: bool) -> ThemeMode {
+    match a {
+        .System => if system_is_dark { .Dark } else { .Light },
+        .Light => .Light,
+        .Dark => .Dark,
+    }
+}
+
+/// Tab shown in the Settings window.
+@derive(Copy, Eq, Show)
+pub enum SettingsPane {
+    General,
+    Shortcuts,
+    About,
+}
+
+pub fn SettingsPane.name(p: SettingsPane) -> str {
+    match p {
+        .General => "General",
+        .Shortcuts => "Shortcuts",
+        .About => "About",
+    }
+}
+
+pub fn SettingsPane.toml_name(p: SettingsPane) -> str {
+    match p {
+        .General => "general",
+        .Shortcuts => "shortcuts",
+        .About => "about",
+    }
+}
+
+pub fn SettingsPane.from_name(s: str) -> SettingsPane {
+    if s == "shortcuts" { .Shortcuts }
+    else if s == "about" { .About }
+    else { .General }
+}
+
+/// Active tab of the right panel.
+@derive(Copy, Eq, Show)
+pub enum RightPanelTab {
+    Inspector,
+    Library,
+}
+
+pub fn RightPanelTab.toml_name(t: RightPanelTab) -> str {
+    match t {
+        .Inspector => "inspector",
+        .Library => "library",
+    }
+}
+
+pub fn RightPanelTab.from_name(s: str) -> RightPanelTab {
+    if s == "library" { .Library } else { .Inspector }
+}
+
+/// Pane visibility, widths, and right-panel tab.
+@derive(Copy)
+pub struct Panes {
+    sidebar_visible: bool = false,
+    inspector_visible: bool = true,
+    sidebar_width: f32 = SIDEBAR_WIDTH,
+    inspector_width: f32 = INSPECTOR_WIDTH,
+    right_panel_tab: RightPanelTab = .Inspector,
+}
+
+/// Settings owned by the desktop shell.
+pub struct ShellSettings {
+    allow_control: bool = false,
+    show_dock_icon: bool = true,
+    show_window_at_start: bool = true,
+    appearance: ShellAppearance = .System,
+    settings_pane: SettingsPane = .General,
+    panes: Panes = Panes {},
+    recent_icons: Vec<str> = [],
+}
+
+pub fn ShellSettings.defaults() -> ShellSettings {
+    ShellSettings {}
+}
+
+/// Move `name` to the front of `recent_icons`, deduplicated and capped at `RECENT_ICONS_MAX`.
+/// Returns true if the list changed.
+pub fn ShellSettings.add_recent_icon(mut s: ShellSettings, name: str) -> bool {
+    if s.recent_icons.len() > 0u64 && s.recent_icons[0u64] == name {
+        return false
+    }
+    let next: Vec<str> = [name.clone()]
+    for existing in s.recent_icons {
+        if existing != name && next.len() < RECENT_ICONS_MAX {
+            next.push(existing.clone())
+        }
+    }
+    s.recent_icons = move next
+    true
+}
+
+/// Directory holding shell files (`shell.toml`, `opencraft.lock`, `control.sock`).
+/// It is the parent of `profiles_dir`, or `"."` when there is no parent.
+pub fn shell_config_dir(profiles_dir: str) -> str {
+    let end = profiles_dir.len()
+    while end > 1u64 && profiles_dir.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    let trimmed = profiles_dir[0u64..end]
+    let pos = trimmed.len()
+    while pos > 0u64 {
+        if trimmed.byte(pos - 1u64) == 47u8 {
+            let idx = pos - 1u64
+            return if idx == 0u64 { "/" } else { trimmed[0u64..idx].clone() }
+        }
+        pos -= 1u64
+    }
+    "."
+}
+
+priv fn entry_find(entries: [toml.Entry], key: str) -> Option<view toml.Value> from { entries } {
+    for i in 0u64..entries.len() {
+        if entries[i].key == key {
+            return .Some(entries[i].value)
+        }
+    }
+    .None
+}
+
+priv fn read_bool_lenient(entries: [toml.Entry], key: str, default: bool) -> bool {
+    match entry_find(entries, key) {
+        .Some(.Bool { v }) => v,
+        _ => default,
+    }
+}
+
+priv fn read_str_lenient(entries: [toml.Entry], key: str) -> Option<str> {
+    match entry_find(entries, key) {
+        .Some(.Str { v }) => .Some(v.clone()),
+        _ => .None,
+    }
+}
+
+priv fn read_width_lenient(entries: [toml.Entry], key: str, default: f32, lo: f32, hi: f32) -> f32 {
+    let raw_opt: Option<f32> = match entry_find(entries, key) {
+        .Some(.Float { v }) => .Some(v.to_f32()),
+        .Some(.Int { v }) => .Some(v.to_f32()),
+        _ => .None,
+    }
+    match raw_opt {
+        .Some(w) => if w >= lo && w <= hi { w } else { default },
+        .None => default,
+    }
+}
+
+priv fn read_recent_icons_lenient(entries: [toml.Entry]) -> Vec<str> {
+    let out: Vec<str> = []
+    match entry_find(entries, "recent_icons") {
+        .Some(.Array { items }) => {
+            for item in items {
+                if out.len() >= RECENT_ICONS_MAX { break }
+                match item {
+                    .Str { v } => out.push(v.clone()),
+                    _ => {},
+                }
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+/// Parse `shell.toml` text leniently (unknown keys ignored, invalid field values fall back to defaults).
+/// Returns `(settings, problem)`. Syntax errors or non-table roots return defaults with a user message.
+pub fn parse_shell_settings(text: str, path_label: str) -> (ShellSettings, Option<str>) {
+    let parsed_res = try { toml.parse(text)? }
+    let parsed = match move parsed_res {
+        .Ok(v) => move v,
+        .Err(err) => {
+            return (
+                ShellSettings.defaults(),
+                .Some("OpenCraft cannot read ${path_label}, so it uses the default shell settings: ${err}"),
+            )
+        },
+    }
+    let toml.Value.Table { entries } = move parsed else {
+        return (
+            ShellSettings.defaults(),
+            .Some("OpenCraft cannot read ${path_label}, so it uses the default shell settings: root is not a table"),
+        )
+    }
+    let panes = Panes {
+        sidebar_visible: read_bool_lenient(entries, "sidebar_visible", false),
+        inspector_visible: read_bool_lenient(entries, "inspector_visible", true),
+        sidebar_width: read_width_lenient(entries, "sidebar_width", SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX),
+        inspector_width: read_width_lenient(entries, "inspector_width", INSPECTOR_WIDTH, INSPECTOR_MIN, INSPECTOR_MAX),
+        right_panel_tab: match read_str_lenient(entries, "right_panel_tab") {
+            .Some(s) => RightPanelTab.from_name(s),
+            .None => .Inspector,
+        },
+    }
+    let settings = ShellSettings {
+        allow_control: read_bool_lenient(entries, "allow_control", false),
+        show_dock_icon: read_bool_lenient(entries, "show_dock_icon", true),
+        show_window_at_start: read_bool_lenient(entries, "show_window_at_start", true),
+        appearance: match read_str_lenient(entries, "appearance") {
+            .Some(s) => ShellAppearance.from_name(s),
+            .None => .System,
+        },
+        settings_pane: match read_str_lenient(entries, "settings_pane") {
+            .Some(s) => SettingsPane.from_name(s),
+            .None => .General,
+        },
+        panes,
+        recent_icons: read_recent_icons_lenient(entries),
+    }
+    (move settings, .None)
+}
+
+priv fn format_f32_toml(v: f32) -> str {
+    let rounded = std.f64.round(v.to_f64())
+    if std.f64.abs(v.to_f64() - rounded) < 0.001 {
+        "${rounded.to_i64()}.0"
+    } else {
+        "${v}"
+    }
+}
+
+/// Format `ShellSettings` into deterministic `shell.toml` text.
+pub fn format_shell_settings(s: ShellSettings) -> str {
+    let b_allow = if s.allow_control { "true" } else { "false" }
+    let b_dock = if s.show_dock_icon { "true" } else { "false" }
+    let b_win = if s.show_window_at_start { "true" } else { "false" }
+    let b_sb = if s.panes.sidebar_visible { "true" } else { "false" }
+    let b_ins = if s.panes.inspector_visible { "true" } else { "false" }
+    let app_s = toml.format_toml_string(s.appearance.toml_name())
+    let pane_s = toml.format_toml_string(s.settings_pane.toml_name())
+    let tab_s = toml.format_toml_string(s.panes.right_panel_tab.toml_name())
+    let sb_w = format_f32_toml(s.panes.sidebar_width)
+    let ins_w = format_f32_toml(s.panes.inspector_width)
+    let base = "allow_control = ${b_allow}\nshow_dock_icon = ${b_dock}\nshow_window_at_start = ${b_win}\nappearance = ${app_s}\nsettings_pane = ${pane_s}\nsidebar_visible = ${b_sb}\ninspector_visible = ${b_ins}\nsidebar_width = ${sb_w}\ninspector_width = ${ins_w}\nright_panel_tab = ${tab_s}\n"
+    if s.recent_icons.is_empty() {
+        return base
+    }
+    let icons_str = ""
+    for i in 0u64..s.recent_icons.len() {
+        let sep = if i > 0u64 { ", " } else { "" }
+        icons_str = "${icons_str}${sep}${toml.format_toml_string(s.recent_icons[i])}"
+    }
+    "${base}recent_icons = [${icons_str}]\n"
+}
+
+/// Load `shell.toml` from `dir`. Missing files return defaults with no problem.
+pub fn load_shell_settings(dir: str) -> (ShellSettings, Option<str>) needs { std.sys.Fs } {
+    let path = "${dir}/${SHELL_FILE_NAME}"
+    if !oc.engine.fs_exists(path) {
+        return (ShellSettings.defaults(), .None)
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path: _, kind } => return (
+            ShellSettings.defaults(),
+            .Some("OpenCraft cannot read ${path}, so it uses the default shell settings: ${kind}"),
+        ),
+        std.Malformed { at } => return (
+            ShellSettings.defaults(),
+            .Some("OpenCraft cannot read ${path}, so it uses the default shell settings: invalid UTF-8 at byte ${at}"),
+        ),
+    }
+    parse_shell_settings(text, path)
+}
+
+/// Save `shell.toml` atomically via `shell.toml.tmp` and rename.
+pub fn save_shell_settings(dir: str, s: ShellSettings) -> Result<(), str> needs { std.sys.Fs } {
+    let mk = try { std.sys.Fs.make_dir_all(dir)? }
+    if mk is .Err(e) { return .Err("cannot create ${dir}: ${e}") }
+    let tmp = "${dir}/${SHELL_FILE_NAME}.tmp"
+    let dest = "${dir}/${SHELL_FILE_NAME}"
+    let text = format_shell_settings(s)
+    let wr = try { std.sys.write_text(tmp, text)? }
+    if wr is .Err(e) { return .Err("cannot write ${tmp}: ${e}") }
+    let rn = try { std.sys.Fs.rename(tmp, dest)? }
+    if rn is .Err(e) { return .Err("cannot rename ${tmp}: ${e}") }
+    .Ok(())
+}

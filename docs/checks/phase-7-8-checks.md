@@ -1,5 +1,8 @@
 # Checks of Phase 7 and Phase 8 on the device
 
+This is a record of a check of the Rust version. To do it again, use commit
+`8a1e190`: the current version has a different window.
+
 This procedure is for the owner. It has one profile with one key for each new
 action of [Phase 7](https://github.com/shantanugoel/OpenCraft/issues/199) and
 [Phase 8](https://github.com/shantanugoel/OpenCraft/issues/200). Press each

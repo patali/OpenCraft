@@ -60,7 +60,7 @@ The facts:
   the device and to the window. The window does not draw an icon on the
   canvas or in the header picture.
 - An icon is a picture of the surface, as an image is. The label rules of an
-  image apply to it ([`render`](../../crates/engine/src/render.rs)): a label
+  image apply to it ([`render`](../../pkg/engine/render.blood)): a label
   at the top or at the bottom has a band, and a label at the middle is on the
   icon. The automatic position of the label is the bottom.
 - The icon is a square at the centre of its area. Its side is the largest

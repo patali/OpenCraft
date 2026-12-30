@@ -1,5 +1,8 @@
 # `hidapi` on macOS: disconnection and errors
 
+This entry is a record of the Rust version. OpenCraft does not use the crate `hidapi`
+since [decision 0044](../decisions/0044-blood-replaces-rust.md).
+
 Last update: 2026-11-11
 
 These facts are for the Rust crate `hidapi` 2.6.7, the version in

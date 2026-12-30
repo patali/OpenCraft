@@ -28,7 +28,7 @@ measurement. The other documents link to these facts and do not repeat them.
 | [streamdock-protocol.md](streamdock-protocol.md) | The StreamDock USB protocol, version 3 |
 | [prior-art.md](prior-art.md) | Other software for this device family |
 | [ui-research.md](ui-research.md) | The layouts of other controller software, the Apple Human Interface Guidelines, and the icon set of the GUI toolkit |
-| [gpui.md](gpui.md) | The GPUI toolkit and its crates |
+| [gpui.md](gpui.md) | The GPUI toolkit of the Rust version |
 | [text-rendering.md](text-rendering.md) | Text libraries, label samples, and image resize cost |
 | [vsd-craft.md](vsd-craft.md) | The vendor software: footprint and behaviour |
 | [footprint.md](footprint.md) | The footprint of OpenCraft: memory, processor use, and start time |
@@ -40,7 +40,7 @@ measurement. The other documents link to these facts and do not repeat them.
 | [macos-open-and-quit.md](macos-open-and-quit.md) | Public calls to open applications, files, folders, and URLs, and to quit an application |
 | [installed-applications.md](installed-applications.md) | The list of installed applications: where the scan looks, how it reads a bundle, and how it draws an icon |
 | [macos-start-at-login.md](macos-start-at-login.md) | LaunchAgent files, background items, and SMAppService for a start at login |
-| [dependency-licences.md](dependency-licences.md) | The licences of the crates in the release executable, their duties, and the tools for the notices |
+| [dependency-licences.md](dependency-licences.md) | The licences of the crates of the Rust version |
 | [macos-distribution.md](macos-distribution.md) | The release bundle: signature, hardened runtime, disk image, notarization, and the lowest macOS version |
 | [homebrew.md](homebrew.md) | Homebrew: the rules for a cask, taps, the cask stanzas, and the files that OpenCraft makes |
 | [hidapi-macos.md](hidapi-macos.md) | What `hidapi` on macOS does at a disconnection, and after an error |

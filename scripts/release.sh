@@ -39,13 +39,13 @@ NAME="OpenCraft"
 IDENTIFIER="com.shantanugoel.opencraft"
 EXECUTABLE="opencraft"
 ARCH="arm64"
-# The lowest macOS version that the dependencies need. See
+# The lowest macOS version that the Blood toolchain builds for. See
 # docs/kb/macos-distribution.md.
-MINIMUM_SYSTEM="12.0"
+MINIMUM_SYSTEM="15.0"
 ICON="assets/macos/OpenCraft.icns"
 # The file of the licence notices (decision 0026). scripts/notices.sh makes
 # it. The script stops if the file is missing or is not correct for the
-# crates of the build, and copies it into Contents/Resources of the bundle.
+# toolchain of the build, and copies it into Contents/Resources of the bundle.
 NOTICES="THIRD-PARTY-NOTICES.txt"
 
 notarize_only=0
@@ -68,9 +68,8 @@ step() {
     echo "== $*"
 }
 
-# The version of the application crate. It is the workspace version in
-# Cargo.toml.
-version="$(cargo pkgid -p opencraft-app | sed 's/.*[#@]//')"
+# The version of the application: APP_VERSION in pkg/app/main.blood.
+version="$(sed -n 's/^pub const APP_VERSION: str = "\(.*\)"$/\1/p' pkg/app/main.blood)"
 echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
     fail "the version '$version' is not three numbers. macOS needs three numbers in CFBundleShortVersionString."
 
@@ -115,21 +114,16 @@ info_plist() {
 PLIST
 }
 
-# The key in the notices file must be the key of the crates of Cargo.lock.
-# This check needs no cargo-about and no network. CI compares the full file.
 check_notices() {
     step "Check $NOTICES"
-    [ -f "$NOTICES" ] || fail "$NOTICES does not exist. Run scripts/notices.sh and commit the file."
-    key="$(scripts/notices.sh --key)"
-    grep -qx "Key: $key" "$NOTICES" ||
-        fail "$NOTICES is not correct for Cargo.lock and about.toml. Run scripts/notices.sh and commit the file."
-    echo "$NOTICES is correct for the crates of Cargo.lock."
+    scripts/notices.sh --check
 }
 
 build_bundle() {
     step "Build the release profile"
-    cargo build --release -p opencraft-app
     binary="target/release/$EXECUTABLE"
+    mkdir -p target/release "$out"
+    blood build pkg/app --release -o "$binary"
     archs="$(lipo -archs "$binary")"
     [ "$archs" = "$ARCH" ] || fail "the executable is for '$archs', not for '$ARCH'. Use a Mac with Apple silicon."
 
@@ -139,6 +133,7 @@ build_bundle() {
     cp "$binary" "$app/Contents/MacOS/$EXECUTABLE"
     cp "$ICON" "$app/Contents/Resources/$NAME.icns"
     cp "$NOTICES" "$app/Contents/Resources/$NOTICES"
+    scripts/copy-assets.sh "$app"
     info_plist > "$app/Contents/Info.plist"
     plutil -lint "$app/Contents/Info.plist"
 }
@@ -162,6 +157,7 @@ verify_app() {
         fail "the identity is not a \"Developer ID Application\" identity."
     [ -s "$app/Contents/Resources/$NOTICES" ] || fail "the bundle has no $NOTICES."
     plist_version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
+    [ -s "$app/Contents/Resources/assets/lucide.tsv" ] || fail "the bundle has no icons."
     [ "$plist_version" = "$version" ] || fail "the bundle has the version $plist_version, not $version."
     echo "Identifier $IDENTIFIER, version $version, hardened runtime, secure timestamp, Developer ID, $NOTICES: correct."
     echo "Gatekeeper assessment of the bundle:"

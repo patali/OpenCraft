@@ -1,5 +1,9 @@
 # Checks of Phase 11 on the device
 
+This is a record of a check of the Rust version. To do it again, use commit
+`8a1e190`: the current version has a different window. The script that guided
+this procedure is also at that commit.
+
 This procedure is for the owner. It covers the physical checks of
 [Phase 11](https://github.com/shantanugoel/OpenCraft/issues/203) in one
 session. Answer each question with yes or no, and write the answers in

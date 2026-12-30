@@ -42,7 +42,7 @@ body:
     attributes:
       label: Log
       description: |
-        The log file is `~/Library/Application Support/OpenCraft/opencraft.log`.
+        A version up to 0.7.0 has the log file `~/Library/Application Support/OpenCraft/opencraft.log`.
         Write the lines that are about the problem only.
         Remove personal data from the lines before you paste them.
       render: text

@@ -17,13 +17,13 @@ a phase forces a decision. Do not write a record for a decision that can wait.
 | Number | Decision | Status |
 |---|---|---|
 | [0001](0001-native-application.md) | Make a native application, not an OpenDeck plug-in | Accepted |
-| [0002](0002-hidapi-transport.md) | Use `hidapi` directly for the transport | Accepted |
+| [0002](0002-hidapi-transport.md) | Use `hidapi` directly for the transport | Replaced by 0044 |
 | [0003](0003-blocking-device-layer.md) | The device layer blocks and has no async runtime | Accepted |
 | [0004](0004-gui-from-first-feature-phase.md) | The GUI is in each feature phase | Accepted |
-| [0005](0005-gpui.md) | Use GPUI for the GUI | Accepted. The open item is closed by 0020. |
+| [0005](0005-gpui.md) | Use GPUI for the GUI | Replaced by 0044 |
 | [0006](0006-action-kinds-and-handler-interface.md) | Action kinds have a namespace, and all actions use one handler interface | Accepted |
 | [0007](0007-jpeg-for-key-faces-and-bar-panels.md) | Send JPEG to key faces and bar panels | Accepted |
-| [0008](0008-crate-boundaries.md) | One crate for the engine and one crate for the GUI application | Accepted |
+| [0008](0008-crate-boundaries.md) | One crate for the engine and one crate for the GUI application | Replaced by 0044 |
 | [0009](0009-profile-file-format.md) | The profile is a directory with a TOML file and its images | Accepted |
 | [0010](0010-core-text-for-surface-labels.md) | Use Core Text for surface labels on macOS | Accepted. 0043 adds installed families, italic, and underline. |
 | [0011](0011-engine-thread-model.md) | The engine has one thread, and the shell uses messages | Accepted |
@@ -41,7 +41,7 @@ a phase forces a decision. Do not write a record for a decision that can wait.
 | [0023](0023-wake-from-the-sleep-time-of-the-clocks.md) | The link finds a wake from the sleep time of the clocks, and the engine then draws all surfaces again | Accepted |
 | [0024](0024-log-file-with-no-terminal.md) | The messages go to a log file when the process has no terminal | Accepted |
 | [0025](0025-release-form.md) | The release is a signed and notarized bundle in one disk image for Apple silicon | Accepted. 0026 makes the notices file necessary. |
-| [0026](0026-licence-notices.md) | cargo-about makes a committed notices file, CI checks it, and the menu bar item opens it | Accepted |
+| [0026](0026-licence-notices.md) | cargo-about makes a committed notices file, CI checks it, and the menu bar item opens it | Replaced by 0044 |
 | [0027](0027-homebrew-cask.md) | Homebrew installs OpenCraft with a cask in a tap of the owner | Accepted. 0041 moves the cask to the shared tap `shantanugoel/homebrew-tap`. |
 | [0028](0028-second-start-opens-the-window.md) | A second start opens the window of the OpenCraft that runs | Accepted |
 | [0029](0029-window-layout.md) | The main window has a sidebar, a canvas, and a right panel, and each new feature has one place in it | Accepted. It is the text specification of the UI overhaul, thus it is longer than the other records. [DESIGN.md](../DESIGN.md) replaces its section 3. 0035 and 0036 use places of its section 21. |
@@ -59,6 +59,7 @@ a phase forces a decision. Do not write a record for a decision that can wait.
 | [0041](0041-cask-in-the-shared-tap.md) | The cask of OpenCraft is in the shared tap of the owner | Accepted |
 | [0042](0042-gesture-timers.md) | The engine makes the long press, the double press, and the hold with timers, and a key can have two faces | Accepted. 0043 makes schema version 8. |
 | [0043](0043-faces-fonts-and-schema-8.md) | Installed fonts, label styles, image crop, the clock handler, and profile schema 8 | Accepted |
+| [0044](0044-blood-replaces-rust.md) | The Blood implementation replaces the Rust implementation | Accepted |
 
 ## Template
 

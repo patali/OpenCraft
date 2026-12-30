@@ -1,0 +1,1 @@
+../skills/opencraft/SKILL.md

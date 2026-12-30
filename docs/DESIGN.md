@@ -2,16 +2,19 @@
 
 Read all of this document before you change a part of the window. It gives
 the rules that keep the main window, the Settings window, the first start
-window, and the menus consistent. Each rule names the place in `crates/app`
-that holds it. If the code and this document disagree, correct one of them in
+window, and the menus consistent. The package `pkg/app` holds the window. If the code and this document disagree, correct one of them in
 the same pull request ([README.md](README.md#rules)).
 
 - The layout (where each part is, and where a new feature goes) is in
   [decision 0029](decisions/0029-window-layout.md). This document does not
   repeat it.
-- The facts about GPUI and its traps are in [kb/gpui.md](kb/gpui.md).
+- [Decision 0044](decisions/0044-blood-replaces-rust.md) replaced the GPUI window
+  of version 0.7.0 with a drawn controller, a toolbar, and three cards. Sections
+  2 to 5 have values and component names of the 0.7.0 window. For those, the
+  code is correct: `pkg/app/theme.blood` and `pkg/app/controls.blood`. The
+  principles, the rules for the text, and the checklist still apply.
 - This document replaces section 3 of decision 0029 for the visual constants.
-  The values are in `crates/app/src/view/theme.rs` only.
+  The values are in `pkg/app/theme.blood` only.
 
 ## 1. Principles
 
@@ -27,7 +30,7 @@ the same pull request ([README.md](README.md#rules)).
 
 ## 2. Tokens
 
-All tokens are in `crates/app/src/view/theme.rs`. Use the name. Do not write
+All tokens are in `pkg/app/theme.blood`. Use the name. Do not write
 a value.
 
 - **Do not** write a literal colour (`rgb(0x…)`, `0xRRGGBB`, `hsla(…)`) or a
@@ -271,7 +274,7 @@ Use a shared component before you make a new one. A new component that two
 parts use goes into `view/controls.rs` (a control) or `view/form.rs` (an
 inspector part). Do not copy a component and change it at the call site.
 
-### 3.1 Controls (`crates/app/src/view/controls.rs`)
+### 3.1 Controls (`pkg/app/controls.blood`)
 
 Each control in this table that the user operates takes the keyboard focus
 when it is enabled (`keyboard_focus`, section 5). The "States" column does
@@ -312,7 +315,7 @@ The device inspector uses the shared popup button and menu for **Screen off
 after**. `WIDTH_SCREEN_OFF_MENU` is the width of that button and menu. The
 engine holds the inactivity deadline; the view makes no timer.
 
-### 3.2 Inspector parts (`crates/app/src/view/form.rs`)
+### 3.2 Inspector parts (`pkg/app/inspector.blood`)
 
 | Function | Use it for | Do not use it for |
 |---|---|---|
@@ -542,8 +545,8 @@ corrections.
       `view/tests/accessibility.rs` reads the labels of a new part.
 - [ ] Each change of the profile is one undo step, and the same operation
       from the mouse, the menu, the keys, and the palette uses one path.
-- [ ] Window tests (`crates/app/src/view/tests/`) cover the new behaviour.
-- [ ] The four commands of `AGENTS.md` pass.
+- [ ] Window tests (`pkg/app/view_tests.blood`) cover the new behaviour.
+- [ ] The commands of `AGENTS.md` pass.
 - [ ] Visual check: I started the real window with a scratch profile
       directory and the GUI lock, and looked at pictures of each changed
       state at 1440 × 900 and at 1080 × 700. Hover, selected, disabled,

@@ -1,5 +1,8 @@
 # GPUI
 
+This entry is a record of the Rust version. OpenCraft does not use the GPUI toolkit
+since [decision 0044](../decisions/0044-blood-replaces-rust.md).
+
 Last update: 2026-11-22
 
 GPUI is the GUI toolkit of the Zed editor. The decision that uses these facts

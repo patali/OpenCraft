@@ -1,6 +1,6 @@
 # 0008: One crate for the engine and one crate for the GUI application
 
-- Status: Accepted
+- Status: Replaced by [0044](0044-blood-replaces-rust.md)
 - Date: 2026-11-11
 
 ## Context

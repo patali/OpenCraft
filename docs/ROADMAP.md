@@ -30,6 +30,10 @@ application that other persons can adopt.
 | 10 | Long press, double press, and key states | Complete |
 | 11 | Faces and editing | Complete, with owner checks open |
 
+After Phase 11, a version in Blood replaced the Rust version. See
+[decision 0044](decisions/0044-blood-replaces-rust.md). The phases below
+describe the work on the Rust version.
+
 ## Checks for each phase
 
 Do these checks before you close a phase.

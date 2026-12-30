@@ -3,7 +3,7 @@
 # The probe reads the descriptor and shows one line for each gesture. It
 # goes to the next line by itself. The steps are in
 # docs/ADDING-A-DEVICE-MODEL.md, section "Record the input". The file format
-# is in crates/core/tests/fixtures/input/README.md.
+# is in pkg/core/fixtures/input/README.md.
 #
 # Usage: scripts/record-input.sh <directory> [--from <step number>]
 #
@@ -11,7 +11,7 @@
 # command does not choose a directory. Give the directory, so a recording
 # of one model does not replace the fixture files of another model.
 #
-# Needs: the device connected, VSD Craft closed, and cargo.
+# Needs: the device connected, VSD Craft closed, and blood.
 
 set -eu
 
@@ -25,5 +25,6 @@ shift
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 echo "Quit VSD Craft first. Building the probe..."
-cargo build --release --quiet
-exec "${CARGO_TARGET_DIR:-$ROOT/target}/release/opencraft-probe" record --out "$out" "$@"
+mkdir -p target/release
+blood build pkg/probe --release -o target/release/opencraft-probe
+exec target/release/opencraft-probe record --out "$out" "$@"

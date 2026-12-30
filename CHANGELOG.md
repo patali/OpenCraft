@@ -4,6 +4,20 @@ This file lists the changes for each version. Its form follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- OpenCraft is written again in Blood, with a new window: a drawn controller, a
+  toolbar, and three cards, in a dark and a light theme. The profiles stay the
+  same.
+- OpenCraft needs macOS 15 or later.
+
+### Removed
+
+- Some functions of 0.7.0 are not in this version yet. The list is in the
+  [user guide](docs/user/README.md#differences-from-version-070).
+
 ## [0.7.0] - 2026-11-22
 
 This version makes a key look correct quickly: images from Finder and the

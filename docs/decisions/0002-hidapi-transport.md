@@ -1,6 +1,6 @@
 # 0002: Use `hidapi` directly for the transport
 
-- Status: Accepted
+- Status: Replaced by [0044](0044-blood-replaces-rust.md)
 - Date: 2026-11-11. The code obeyed this decision from the first commit.
 
 ## Context

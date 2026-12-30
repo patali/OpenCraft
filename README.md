@@ -2,14 +2,20 @@
 
 OpenCraft is a small, native, open-source application for StreamDock
 controllers. It replaces **VSD Craft**, the vendor software of VSD and
-Mirabox. It is written in Rust. It has no Electron and no embedded web
-browser.
+Mirabox. It is written in
+[Blood](https://github.com/anomalyco/blood). It has no Electron and no
+embedded web browser.
 
-> **Status: version 0.7.0.** OpenCraft operates the VSD StreamDock N4 Pro
+> **Status.** The latest release is 0.7.0, the last version in Rust. The code
+> in this repository is the next version, in Blood. Some functions of 0.7.0
+> are not in it yet: see the
+> [differences](docs/user/README.md#differences-from-version-070).
+>
+> OpenCraft operates the VSD StreamDock N4 Pro
 > on macOS: keys (with short, long, double press, hold, and two-state faces),
 > knobs (including multi-function knobs), the touch bar, pages, profiles, and
-> device settings. A key face can use an image from Finder or the clipboard,
-> an installed font, an emoji, or a clock. The window has a light and a dark
+> device settings. A key face can use an image, an installed font, an
+> emoji, or a clock. The window has a light and a dark
 > theme. A profile can follow the front application, and a key can open a
 > folder of keys. Another program can configure OpenCraft through a socket,
 > when you permit it. It has no plug-ins yet. The
@@ -21,13 +27,13 @@ Mirabox.
 
 ## The window
 
-The pictures show the window with no device connected.
+![The main window with the dark theme. Page Apps of Everyday Mac is open, and Key 1 is selected.](docs/images/main-window.jpg)
 
-![The first start window, with Everyday Mac selected](docs/images/welcome.png)
+![The main window with the light theme](docs/images/main-window-light.jpg)
 
-![The main window. Page Apps of Everyday Mac is open, and Key 1 is selected.](docs/images/main-window.png)
+![The first start, with Everyday Mac selected](docs/images/welcome.jpg)
 
-![The library of actions](docs/images/library.png)
+![The library of actions](docs/images/library.jpg)
 
 ## Supported device and platform
 
@@ -71,57 +77,68 @@ item, the Settings window, the start at login, and the faults.
 
 ## For developers
 
-Build and run the application from source:
+You need a Mac with Apple silicon, macOS 15 or later, the Xcode Command Line
+Tools, and the [Blood toolchain](https://github.com/anomalyco/blood#get-started).
+`workspace.blood` pins the version of the toolchain.
+
+Build and run the application from the root of the repository:
 
 ```sh
-cargo build -p opencraft-app --release
-cargo run -p opencraft-app --release
+mkdir -p target/release
+blood build pkg/app --release -o target/release/opencraft
+target/release/opencraft
 ```
 
 The variable `OPENCRAFT_PROFILES_DIR` sets a different profiles directory,
-for example for a test. An empty directory gives the first start window.
-With the variable `OPENCRAFT_NO_DEVICE` set, the engine does not look for a
-device, and the window shows the state with no device. Use it to check the
-window while a device is connected: the engine does not open that device.
+for example for a test. An empty directory gives the first start. With the
+variable `OPENCRAFT_NO_DEVICE` set, the engine does not look for a device.
 
-CI runs four checks on each pull request. Run the same checks on your
-computer before you push. No device is necessary. CI also checks the
-licences of the dependencies and the file `THIRD-PARTY-NOTICES.txt`. See
-[notices.sh](scripts/README.md#noticessh).
+`--headless-render <file.png>` draws one frame of the window to a file. It
+uses its own profile, opens no window, and uses no device. `--theme light`
+gives the light theme.
+
+CI runs these checks on each pull request. Run them before you push. No
+device is necessary.
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build --workspace
-cargo test --workspace
+blood check pkg/app
+blood check pkg/probe
+blood test
+scripts/notices.sh --check
 ```
 
-On Linux, install the system packages in
-[the CI workflow](.github/workflows/ci.yml) first.
+To make a signed application bundle, use
+[sign-dev.sh](scripts/README.md#sign-devsh) or
+[release.sh](scripts/README.md#releasesh).
 
 ```
-crates/core/     device descriptors, transport (HID and fake), protocol, input decoding, surface images
-crates/cli/      opencraft-probe — hardware bring-up tool
-crates/engine/   profile, bindings, handler interface, surface images, device owner, messages
-crates/app/      opencraft — native GUI shell, menu bar item, start at login
-crates/actions/  built-in action handlers
-scripts/         measurement, signing, release, licence notices, Homebrew cask, icon, and input recording scripts
-assets/          the application icon
-docs/            architecture, roadmap, decision records, knowledge base, user guide
-.github/         CI workflow and issue forms
+pkg/core/     device descriptors, protocol, input decoding, connection
+pkg/hid/      USB HID transport of macOS
+pkg/probe/    opencraft-probe, the hardware bring-up tool
+pkg/engine/   profile, bindings, handler interface, surface images, device owner
+pkg/text/     label text with Core Text
+pkg/actions/  built-in action handlers
+pkg/sys/      macOS functions: keys, sound, menu bar item, lock
+pkg/control/  control socket, opencraft ctl, and the MCP server
+pkg/app/      opencraft, the window and the main program
+assets/       icons, starter profiles, ready profiles, the application icon
+skills/       the skill for agents
+scripts/      measurement, signing, release, licence notices, Homebrew cask, icon, and input recording scripts
+docs/         architecture, roadmap, decision records, knowledge base, user guide
+.github/      CI workflow and issue forms
 ```
 
 | Document | Contents |
 |---|---|
 | [docs/README.md](docs/README.md) | Start here: which document holds which fact |
-| [crates/cli/README.md](crates/cli/README.md) | The probe `opencraft-probe`: its commands, the measurement commands, and the verified hardware |
+| [pkg/probe/README.md](pkg/probe/README.md) | The probe `opencraft-probe`: its commands, the measurement commands, and the verified hardware |
 | [docs/user/README.md](docs/user/README.md) | The user guide |
 | [docs/ADDING-A-DEVICE-MODEL.md](docs/ADDING-A-DEVICE-MODEL.md) | The procedure to add a new device model |
 | [scripts/README.md](scripts/README.md) | The scripts for measurement, signing, the release, the licence notices, and the Homebrew cask |
 | [CHANGELOG.md](CHANGELOG.md) | The changes for each version |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability |
 | [AGENTS.md](AGENTS.md) | The rules for agents |
-| [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) | The licence notices of the dependencies. `scripts/notices.sh` makes it from `about.toml`. `deny.toml` holds the accepted licences. |
+| [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) | The licence notices of the dependencies. `scripts/notices.sh` makes it. |
 
 The protocol details came from the MIT-licensed
 [Device SDK](https://github.com/MiraboxSpace/StreamDock-Device-SDK) of
@@ -130,5 +147,4 @@ Mirabox and the [mirajazz](https://github.com/4ndv/mirajazz) crate (MPL-2.0).
 ## Licence
 
 MIT. See [LICENSE](LICENSE). The licences of the dependencies are in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). The tab About of the
-Settings window of OpenCraft also opens them.
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

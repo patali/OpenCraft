@@ -39,8 +39,8 @@ done
 
 cd "$(dirname "$0")/.."
 
-# The workspace version in Cargo.toml.
-version="$(cargo pkgid -p opencraft-app | sed 's/.*[#@]//')"
+# APP_VERSION in pkg/app/main.blood.
+version="$(sed -n 's/^pub const APP_VERSION: str = "\(.*\)"$/\1/p' pkg/app/main.blood)"
 
 identity="${OPENCRAFT_SIGN_IDENTITY:-}"
 if [ -z "$identity" ]; then
@@ -56,16 +56,18 @@ MSG
     exit 1
 fi
 
+mkdir -p "target/$profile"
 if [ "$profile" = "release" ]; then
-    cargo build --release -p opencraft-app
+    blood build pkg/app --release -o "target/$profile/opencraft"
 else
-    cargo build -p opencraft-app
+    blood build pkg/app -o "target/$profile/opencraft"
 fi
 
 bundle="target/$profile/OpenCraft.app"
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS"
 cp "target/$profile/opencraft" "$bundle/Contents/MacOS/opencraft"
+scripts/copy-assets.sh "$bundle"
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

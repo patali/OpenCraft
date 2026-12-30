@@ -1356,6 +1356,21 @@ camera recorded the device.
 | Cold start to a ready device: less than 300 ms | 120 ms median (93 to 126 ms) for a repeated start; 368 to 666 ms for the first start of a new file | Met for a repeated start only, as in Phase 6. Issue [#143](https://github.com/shantanugoel/OpenCraft/issues/143) and issue [#151](https://github.com/shantanugoel/OpenCraft/issues/151). |
 | Lost input events: none | Not measured: nobody turned a knob. The input path of the engine did not change in the overhaul. | Met in Phase 3 and Phase 4. Not measured with the bundle. |
 
+## Blood version (2026-12-30)
+
+The conditions: an offscreen surface of 1280 × 860 points at 2x, a fake device,
+and a copy of a real profile. These values do not include the image buffers
+of a window on the screen. Nobody measured the real window or the device. Do
+not compare them with the tables above.
+
+| Fact | Confidence | Source |
+|---|---|---|
+| The footprint is 71 to 72 MB. The peak at the start is 78 to 79 MB. An almost empty window with the same engine uses 40 MB. | Measured | `footprint`, 5 runs |
+| The start uses 0.50 s of processor time. The drawing of the controller is the largest part. | Measured | `ps` |
+| With no input, 16 seconds use less than 10 ms of processor time. | Measured | `ps` |
+| With no device connected, one search uses 2.2 ms. The engine does one search each second. | Measured | C program with 30 searches |
+| macOS keeps a large block in the footprint after `free`. `malloc_zone_pressure_relief` does not change that. `madvise` with `MADV_FREE_REUSABLE` before `free` does. | Measured | C program |
+
 ## Not known
 
 - The start time after a start of the computer, when the files of the

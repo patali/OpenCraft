@@ -1,6 +1,6 @@
 # Guide for agents
 
-OpenCraft is a native Rust application. It operates StreamDock-class
+OpenCraft is a native macOS application in the language Blood. It operates StreamDock-class
 controllers without the vendor software.
 
 ## Where to start
@@ -11,14 +11,17 @@ controllers without the vendor software.
 
 ## Commands
 
-Run these commands from the repository root. Run all four before you commit.
+Run these commands from the repository root. Run all of them before you commit.
 
 ```sh
-cargo build --workspace
-cargo test --workspace
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+blood check pkg/app
+blood check pkg/probe
+blood test
+scripts/notices.sh --check
 ```
+
+`blood show <symbol>` prints the source of a symbol, also of the UI toolkit.
+`blood guide` gives the language guide.
 
 ## Rules that agents break most easily
 
@@ -28,12 +31,12 @@ Each line names a rule. The link goes to the one place that holds the rule.
 - **Knowledge base.** [docs/kb/README.md](docs/kb/README.md#rules)
 - **Design language of the window.** Read all of
   [docs/DESIGN.md](docs/DESIGN.md) before a change to the window. Use the
-  tokens of `view/theme.rs` and the shared controls; write no literal colour
+  tokens of `pkg/app/theme.blood` and the shared controls; write no literal colour
   or size. Its checklist is for each window pull request.
 - **Simplified Technical English for documents.** [docs/README.md](docs/README.md#rules)
 - **No personal data.** The rule "Write no personal data" in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#rules-for-work-on-an-issue)
-- **Licence notices.** After a change to `Cargo.lock` or `about.toml`, run
-  `scripts/notices.sh` and commit `THIRD-PARTY-NOTICES.txt`. CI fails if the
+- **Licence notices.** After a change to `package.lock` or to the
+  toolchain version in `workspace.blood`, run `scripts/notices.sh` and commit `THIRD-PARTY-NOTICES.txt`. CI fails if the
   file is not correct. [scripts/README.md](scripts/README.md#noticessh)
 
 ## Publish only when the owner tells you
@@ -48,8 +51,9 @@ you to do that step in your task. The procedure is in
 
 - Do not run an `opencraft-probe` command that opens the device, unless your
   task says so. Only `list` does not open the device.
-- The engine opens the device. Do not run the engine example `headless` or
-  the GUI application, unless your task says so. The engine tests use a fake
+- The engine opens the device. Do not run the GUI application, unless
+  your task says so. `opencraft --headless-render <file.png>` is safe: it
+  opens no window and no device. The engine tests use a fake
   transport and do not open the device.
 - Two processes must not operate one device at the same time. See rule 1 in
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ownership).

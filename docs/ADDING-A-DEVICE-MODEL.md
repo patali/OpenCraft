@@ -12,21 +12,9 @@ example in each step is the VSD N4 Pro. Its facts are in
 
 ## What is proven, and what is not
 
-- **Proven by tests.** The tests add a second model through the descriptor
-  data only: the test model in `crates/core/tests/support/test_model.rs`. It
-  is not a real device, and it is not in the table of the real models. It has
-  6 keys, 1 knob, 1 knob light, key faces of 96 × 96 as PNG that are not
-  turned, other slots, other input codes, and no bar panel, touch bar, or
-  background. With no other code change:
-  - the device layer finds the model in a table, selects only its vendor
-    interface, decodes its input with its own codes, and sends images to its
-    own slots (`crates/core/tests/test_model.rs`);
-  - the rules of `crates/core/tests/descriptor.rs` are true for it;
-  - the engine makes a profile and device settings for the model, draws all
-    its surfaces, sends only the setting commands that the model has, and
-    dispatches its bindings (`crates/engine/tests/engine/test_model.rs`);
-  - the window shows each of its controls from the layout message, and no
-    other control (`crates/app/src/view/tests/test_model.rs`).
+- **Designed, with no test.** The descriptor holds all data of a model
+  (rule 4). The Rust version of OpenCraft had a second test model that proved
+  this. The Blood version has no such test.
 - **Not proven.** No second real device was ever connected to OpenCraft. The
   descriptors for `0x5548:0x1008` and `0x5548:0x1021` are not tested on
   hardware. A real device can need a protocol detail that the N4 Pro does not
@@ -38,8 +26,7 @@ example in each step is the VSD N4 Pro. Its facts are in
   and [kb/README.md](kb/README.md).
 - Make an issue for the model, with the label `task` and `needs-hardware`.
   Write in it what the device is and where you bought it.
-- Build the probe: `cargo build --release -p opencraft-cli`. The executable
-  is `target/release/opencraft-probe`.
+- Build the probe: `blood build pkg/probe --release -o target/release/opencraft-probe`.
 
 ## Safety rules
 
@@ -50,14 +37,13 @@ your data.
    command. Two applications must not operate one device at the same time.
    See [rule 1](ARCHITECTURE.md#ownership).
 2. **Do not send the boot logo command** (`LOG`). The device writes the boot
-   logo to permanent memory. The device layer has no builder for it, and a
-   test fails if `protocol.rs` or `connection.rs` contains its code. Do not
+   logo to permanent memory. The device layer has no builder for it. Do not
    add one. See
    [kb/streamdock-protocol.md](kb/streamdock-protocol.md#background-image).
 3. **Do not open the keyboard interface.** OpenCraft opens only the vendor
    interface of a known device ([rule 6](ARCHITECTURE.md#device-layer)). If
    the vendor interface of your device has a usage page that is not in
-   `VENDOR_USAGE_PAGES` in `crates/core/src/device.rs`, add the page to that
+   `vendor_usage_pages` in `pkg/core/device.blood`, add the page to that
    list. Do not add the usage page of a keyboard (`0x0001`) or of consumer
    controls (`0x000C`).
 4. **Send only the commands of the probe.** Do not send other bytes of
@@ -88,7 +74,7 @@ your data.
    - The device layer knows only protocol version 3: 512 bytes in and 1024
      bytes out. If your device has other sizes, stop here and write the sizes
      in the issue. See [Limits](#limits).
-4. Add a first descriptor to `DESCRIPTORS` in `crates/core/src/device.rs`:
+4. Add a first descriptor to `descriptors` in `pkg/core/device.blood`:
    the name, the model identifier, the VID, the PID, `packet_size:
    protocol::PACKET_SIZE`, no surface, no control, and no setting
    (`lowest_brightness: 0`, `knob_lights: 0`, `haptic: false`). The probe
@@ -116,7 +102,7 @@ data. The format is in
    ```
 
    `--out` is necessary. With no directory, the command stops. It does not
-   write into `crates/core/tests/fixtures/input/`.
+   write into `pkg/core/fixtures/input/`.
 
    The command reads the descriptor of the connected device. It shows one
    line for each gesture. Do the gesture, then wait. The command goes to the
@@ -149,7 +135,7 @@ data. The format is in
    Each gesture goes to one file. The file name is the step number and a
    short name, for example `01-key-row1-col1.txt`. For the N4 Pro, the names
    and the lines are the same as the files in
-   `crates/core/tests/fixtures/input/`. To continue after a stop, run the
+   `pkg/core/fixtures/input/`. To continue after a stop, run the
    same command with `--from <step>`.
 
 3. To record one gesture with no list, use `raw`:
@@ -185,7 +171,7 @@ guess to the descriptor first, then measure, then correct the guess.
 
    | Command | Question that it answers |
    |---|---|
-   | `opencraft-probe test --keep` | Which slot is at which position. Each surface shows its slot number. Write the numbers of each row from left to right, as in `crates/core/tests/fixtures/input/layout.txt`. If a number is upside down, the rotation is wrong. |
+   | `opencraft-probe test --keep` | Which slot is at which position. Each surface shows its slot number. Write the numbers of each row from left to right, as in `pkg/core/fixtures/input/layout.txt`. If a number is upside down, the rotation is wrong. |
    | `opencraft-probe draw <slot> <rrggbb>` and `clear [slot]` | Whether one slot shows an image, and where. The N4 Pro does not use slot 5. |
    | `opencraft-probe bars` | The edges, the gaps, and the rotation of each bar panel. The corner marks show how the device turns the image. |
    | `opencraft-probe wide <slot> --size <w>x<h>` | The real size of a surface. The N4 Pro puts the bottom right corner of a large image at the bottom right corner of the surface. See [kb/n4-pro-hardware.md](kb/n4-pro-hardware.md#an-image-that-is-larger-than-its-surface). |
@@ -203,13 +189,11 @@ guess to the descriptor first, then measure, then correct the guess.
 5. Find the largest slot image that the device shows. The N4 Pro does not
    show a slot image that is too large, and it gives no error. The limit is in
    [kb/streamdock-protocol.md](kb/streamdock-protocol.md#image-transfer).
-   The test `hard_slot_images_stay_below_the_largest_size_that_the_device_showed`
-   in `crates/core/tests/descriptor.rs` checks the images of the N4 Pro
-   against that limit. Do the same check for the new model.
+   Compare the largest image of the new model with that limit.
 
 ## 4. Write the descriptor
 
-Write the final entry in `DESCRIPTORS` in `crates/core/src/device.rs`. Use the
+Write the final entry in `descriptors` in `pkg/core/device.blood`. Use the
 N4 Pro entry as the example. Do not write a check for the model in other code.
 
 | Field | Meaning | N4 Pro |
@@ -235,7 +219,7 @@ N4 Pro entry as the example. Do not write a check for the model in other code.
 | `settings.knob_lights` | The number of knob lights, knob 1 first. 0: none. | `4` |
 | `settings.haptic` | True if the model has haptic feedback | `true` |
 
-Rules that the tests check for each descriptor:
+Rules for each descriptor. The tests check them for the N4 Pro:
 
 - Each USB identity selects one descriptor.
 - No two controls share an input code. No control uses `0xFF`, the
@@ -248,18 +232,16 @@ Rules that the tests check for each descriptor:
 ## 5. Add fixtures and tests
 
 1. Put the recordings of step 2 in a new directory,
-   `crates/core/tests/fixtures/<model identifier>/`, with a `README.md` and a
-   `layout.txt`. Use `crates/core/tests/fixtures/input/` as the example. The
-   file format is in its [README](../crates/core/tests/fixtures/input/README.md).
+   `pkg/core/fixtures/<model identifier>/`, with a `README.md` and a
+   `layout.txt`. Use `pkg/core/fixtures/input/` as the example. The
+   file format is in its [README](../pkg/core/fixtures/input/README.md).
 2. Add a decoder test for the model, as in
-   `crates/core/tests/input_decoder.rs`. Decode each recording with the new
+   `pkg/core/core_tests.blood`. Decode each recording with the new
    descriptor, and compare the events with the gestures of the notes.
 3. Add tests for the measured facts of the model to
-   `crates/core/tests/descriptor.rs`, as for the N4 Pro: the counts, the
+   `pkg/core/core_tests.blood`, as for the N4 Pro: the counts, the
    sizes, the slots, the positions, and the settings. The rules for each
    descriptor run on the new entry with no change.
-4. Extend `the_decoder_source_has_no_input_code_of_the_n4_pro` to the codes
-   of the new model.
 5. Do not change the expected values of the tests of the N4 Pro. The bytes
    that go to the N4 Pro must stay the same.
 
@@ -303,7 +285,7 @@ identifier of the descriptor.
 - A binding names a control by its kind and number, for example `key-6` or
   `knob-1`. A surface has the same form, for example `key-face-6`. See
   [decision 0009](decisions/0009-profile-file-format.md) and the module
-  documentation of `crates/engine/src/store.rs`.
+  documentation of `pkg/engine/store.blood`.
 
 ## 8. The pull request
 
@@ -317,7 +299,7 @@ identifier of the descriptor.
    - the result of the GUI application with the new device: the window shows
      the layout, and a binding on a key operates.
 4. Ask the owner to run `opencraft-probe test` on the N4 Pro, because the
-   change is in `crates/core`.
+   change is in `pkg/core`.
 
 ## Limits
 
@@ -326,13 +308,12 @@ tests do not find them. Each limit has an issue, or it says when to make one.
 
 | Limit | Where | Issue |
 |---|---|---|
-| The window puts each knob in one row below the display. The descriptor has no place of a knob relative to the display. | `knob_centre` in `crates/app/src/view/canvas.rs` | Make an issue if a model has a knob that is not below the display. Measure the place first, and write it in `docs/kb/`. |
-| Only protocol version 3 (512 bytes in, 1024 bytes out) is known. A device with other report sizes possibly has other commands and another report format. | `crates/core/src/protocol.rs`, `events.rs` | Make an issue with the sizes of step 1 |
-| A surface can turn by 0° or 180° only. | `Rotation` in `crates/core/src/device.rs` | Make an issue if a device needs a different turn |
-| The JPEG quality (90 for a slot image, 60 for the background) and the largest slot image come from the N4 Pro. A larger surface can give a slot image that the device does not show. | `crates/core/src/image.rs`, [decision 0007](decisions/0007-jpeg-for-key-faces-and-bar-panels.md) | Make an issue if the check in step 3, item 5, fails |
-| The size of the label text, and the frame of 6 pixels for a toggle in the state "on", are for surfaces of approximately 112 pixels | `crates/engine/src/label.rs`, `render.rs` | Make an issue if the text on a small surface is not clear |
-| The engine draws the key faces and the bar panels. It does not draw the background. | `crates/engine/src/engine.rs` | Not for a model: it is the same for the N4 Pro |
-| The window puts a touch point at the top of the bar panels plus the y coordinate of the touch. This agrees with the N4 Pro only. | `touch_position` in `crates/app/src/state.rs` | Make an issue if the touch mark is in the wrong place |
+| The window puts each knob in one row below the display. The descriptor has no place of a knob relative to the display. | `pkg/app/deck_rig.blood` | Make an issue if a model has a knob that is not below the display. Measure the place first, and write it in `docs/kb/`. |
+| Only protocol version 3 (512 bytes in, 1024 bytes out) is known. A device with other report sizes possibly has other commands and another report format. | `pkg/core/protocol.blood`, `events.blood` | Make an issue with the sizes of step 1 |
+| A surface can turn by 0° or 180° only. | `Rotation` in `pkg/core/device.blood` | Make an issue if a device needs a different turn |
+| The JPEG quality (90 for a slot image, 60 for the background) and the largest slot image come from the N4 Pro. A larger surface can give a slot image that the device does not show. | `pkg/core/image.blood`, [decision 0007](decisions/0007-jpeg-for-key-faces-and-bar-panels.md) | Make an issue if the check in step 3, item 5, fails |
+| The size of the label text, and the frame of 6 pixels for a toggle in the state "on", are for surfaces of approximately 112 pixels | `pkg/engine/label.blood`, `render.blood` | Make an issue if the text on a small surface is not clear |
+| The engine draws the key faces and the bar panels. It does not draw the background. | `pkg/engine/engine.blood` | Not for a model: it is the same for the N4 Pro |
 
 These parts are the protocol, not the model. They stay the same for each
 model of protocol version 3: the command format, the start sequence, the

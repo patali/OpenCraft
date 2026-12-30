@@ -7,13 +7,12 @@ This directory holds the scripts for work on the computer of a developer.
 | `measure-footprint.sh` | Measures the memory and the processor use of all processes of one application |
 | `sign-dev.sh` | Builds the GUI application as a bundle and signs it with a stable identity, so that macOS keeps the Accessibility permission |
 | `release.sh` | Makes the release: the signed bundle, the disk image, the notarization, and the checksum. See [decision 0025](../docs/decisions/0025-release-form.md). |
-| `notices.sh` | Makes and checks `THIRD-PARTY-NOTICES.txt`, the licence notices of the dependencies. See [decision 0026](../docs/decisions/0026-licence-notices.md). |
+| `notices.sh` | Makes and checks `THIRD-PARTY-NOTICES.txt`, the licence notices of the dependencies. See [decision 0044](../docs/decisions/0044-blood-replaces-rust.md). |
+| `copy-assets.sh` | Copies the assets into an application bundle |
 | `lucide-icons.sh` | Makes the icon data of the engine from one Lucide release. See [decision 0033](../docs/decisions/0033-surface-icons.md). |
 | `homebrew-cask.sh` | Writes the Homebrew cask file for one release. See [decision 0027](../docs/decisions/0027-homebrew-cask.md). |
 | `make-icon.swift` | Draws the application icon `assets/macos/OpenCraft.icns` |
-| `record-input.sh` | Records the input reports of each control of the connected device. The first argument is the output directory. The steps come from its descriptor. See [the fixture README](../crates/core/tests/fixtures/input/README.md). |
-| `phase-10-check.sh` | Guides the owner through the physical checks of Phase 10 and saves the answers. See [phase-10-checks.md](../docs/checks/phase-10-checks.md). |
-| `phase-11-check.sh` | Guides the owner through the physical checks of Phase 11 on a copy of the profiles and saves the answers. See [phase-11-checks.md](../docs/checks/phase-11-checks.md). |
+| `record-input.sh` | Records the input reports of each control of the connected device. The first argument is the output directory. The steps come from its descriptor. See [the fixture README](../pkg/core/fixtures/input/README.md). |
 
 ## measure-footprint.sh
 
@@ -132,7 +131,7 @@ open and with the window closed. From Phase 5, also measure a start with
 macOS connects the Accessibility permission to the code signature of a
 program. The facts are in
 [kb/macos-permissions.md](../docs/kb/macos-permissions.md#code-signature-of-a-development-build).
-Use this script in place of `cargo build` when you want the permission to
+Use this script in place of `blood build` when you want the permission to
 stay after a new build. The script makes the bundle
 `target/<profile>/OpenCraft.app`. Start the bundle with `--run`, with `open`,
 or from the Finder. Do not start the program in the bundle from a terminal:
@@ -168,7 +167,7 @@ in `target/release-bundle/`:
 | `OpenCraft-<version>-arm64.dmg` | The disk image to publish |
 | `OpenCraft-<version>-arm64.dmg.sha256` | The SHA-256 of the disk image, for the Homebrew cask. See [homebrew-cask.sh](#homebrew-casksh). |
 
-The version is the workspace version in `Cargo.toml`.
+The version is `APP_VERSION` in `pkg/app/main.blood`.
 
 ### Before the first release
 
@@ -220,49 +219,37 @@ checks:
 
 ### The licence notices
 
-Before the build, the script compares the key in `THIRD-PARTY-NOTICES.txt`
-with the key of the crates of `Cargo.lock` (`scripts/notices.sh --key`). It
-stops if the file is missing or the keys are not the same. Then run
-`scripts/notices.sh` and commit the file. The script copies the file into
-`OpenCraft.app/Contents/Resources/`, and stops if the bundle has no file.
+Before the build, the script runs `scripts/notices.sh --check`. It stops if the
+file is missing or not correct. The script copies the file into
+`OpenCraft.app/Contents/Resources/`.
 
 ## notices.sh
 
-The script makes `THIRD-PARTY-NOTICES.txt` in the root of the repository:
-the licence texts of the crates that the release executable contains. At the
-end, it adds the works that are not crates: the Lucide icons of the engine,
-with `crates/engine/icons/LICENSE`. The
-decision is [decision 0026](../docs/decisions/0026-licence-notices.md). The
-facts are in [kb/dependency-licences.md](../docs/kb/dependency-licences.md).
-
-It needs `cargo-about` and `jq`. Install `cargo-about` one time, and fetch
-the crates of all platforms one time:
-
-```sh
-cargo install cargo-about --locked --features cli
-cargo fetch --locked
-```
+The script makes `THIRD-PARTY-NOTICES.txt` in the root of the repository: the
+notices of the pinned Blood toolchain and its packages, and the licence of the
+Lucide icons. The decision is
+[decision 0044](../docs/decisions/0044-blood-replaces-rust.md).
 
 ```sh
 scripts/notices.sh           # write THIRD-PARTY-NOTICES.txt
-scripts/notices.sh --check   # compare; CI uses this
-scripts/notices.sh --key     # print the key; release.sh uses this
+scripts/notices.sh --check   # compare; CI and release.sh use this
 ```
 
-Run the script and commit the file when `Cargo.lock` or `about.toml`
-changes. CI fails if the file is not correct.
+Run the script and commit the file when `package.lock` or the toolchain
+version in `workspace.blood` changes. The script stops if a package does not
+come from the Blood repository. Then add the notice of that package to the
+script first.
 
-If `cargo-about` stops with a checksum error for a clarification, a crate
-changed its licence file. Read the new file, and change the entry in
-`about.toml`. If `cargo-about` or `cargo deny` stops for a licence that is
-not accepted, read the duties of that licence first. Write them in
-[kb/dependency-licences.md](../docs/kb/dependency-licences.md), and add the
-licence to `deny.toml` and to `about.toml` only if the owner accepts it.
+## copy-assets.sh
+
+The script copies the icons, the skill, the starter profiles, and the ready
+profiles into `Contents/Resources/assets` of a bundle. `release.sh` and
+`sign-dev.sh` use it. The application reads these files at run time.
 
 ## lucide-icons.sh
 
-The script makes the icon data of the engine: `crates/engine/icons/lucide.tsv`
-and the licence file `crates/engine/icons/LICENSE`. The decision is
+The script makes the icon data of the engine: `assets/lucide.tsv`
+and the licence file `assets/lucide-LICENSE`. The decision is
 [decision 0033](../docs/decisions/0033-surface-icons.md). The facts are in
 [kb/ui-research.md](../docs/kb/ui-research.md#the-lucide-icons-for-surfaces-2026-11-13).
 
@@ -276,11 +263,9 @@ scripts/lucide-icons.sh lucide.tar.gz   # use an archive that you downloaded
 The script stops if the SHA-256 of the archive is not the value in the
 script. Run it only to change the Lucide version. Then:
 
-1. Change `VERSION` and `SHA256` in the script. Use the version of the icons
-   of the GUI toolkit (`lucide.json` of `gpui-kit-assets`).
+1. Change `VERSION` and `SHA256` in the script.
 2. Run the script and `scripts/notices.sh`.
-3. Run the tests. The tests of `crates/engine/src/icons.rs` give the number
-   of icons and categories, and check the kind icons.
+3. Run the tests.
 4. Commit the two files, `THIRD-PARTY-NOTICES.txt`, and the changes of the
    tests.
 
@@ -401,39 +386,3 @@ swift scripts/make-icon.swift assets/macos/OpenCraft.icns
 A second argument names a directory for PNG copies at 1024, 256, 64, 32,
 and 16 pixels, to look at the icon. To change the icon, change the script,
 run it, and commit the script and the `.icns` file together.
-
-## phase-10-check.sh
-
-This script guides the owner through the checks of
-[Phase 10](../docs/checks/phase-10-checks.md). It records press and release
-times to `/tmp/opencraft-press.txt`, then starts a release build with a scratch
-profiles directory. It prompts each step with a single-key `y` or `n` answer
-and saves the results to `/tmp/opencraft-phase-10-answers.txt`.
-
-```sh
-scripts/phase-10-check.sh
-```
-
-## phase-11-check.sh
-
-This script guides the owner through the checks of
-[Phase 11](../docs/checks/phase-11-checks.md). It copies the profiles
-directory to a temporary directory, adds the profile
-`docs/checks/phase-11-checks.opencraft`, and starts a release build on the
-copy. It prompts each step with a single-key `y` or `n` answer and saves the
-results to `/tmp/opencraft-phase-11-answers.txt`. The copy is removed at the
-end, and the installed OpenCraft starts again. It starts again also when the
-owner quit it before the check. A Ctrl-C runs the same cleanup and exits with
-a code that is not 0.
-
-The copy is necessary: a Phase 11 build writes profile schema version 8, and
-release 0.6.0 cannot read that version. The script never opens the profiles of
-the owner.
-
-```sh
-scripts/phase-11-check.sh
-```
-
-`--dry-run` prints the steps and tests the check profile. It reads no profile
-of the owner and starts no program. `--no-device` starts the build with
-`OPENCRAFT_NO_DEVICE=1`, to look at the window with no device.

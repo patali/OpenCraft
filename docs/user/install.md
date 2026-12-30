@@ -3,7 +3,7 @@
 ## What you need
 
 - A Mac with Apple silicon.
-- macOS 12 or later. The project tested OpenCraft on macOS 27 only.
+- macOS 12 or later. The version after 0.7.0 needs macOS 15 or later. The project tested OpenCraft on macOS 27 only.
 - A VSD StreamDock N4 Pro. See [The supported device](faults.md#the-supported-device).
 - A USB cable from the device to the Mac.
 

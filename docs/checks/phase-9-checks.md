@@ -1,5 +1,8 @@
 # Checks of Phase 9 on the device
 
+This is a record of a check of the Rust version. To do it again, use commit
+`8a1e190`: the current version has a different window.
+
 This procedure is for the owner. Answer each question with yes or no. Write
 the answers in the issue of the check.
 

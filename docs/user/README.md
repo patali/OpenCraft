@@ -3,6 +3,10 @@
 OpenCraft operates the VSD StreamDock N4 Pro controller on a Mac. You do not
 need the vendor software VSD Craft.
 
+The text and the pictures of the chapters show version 0.7.0, the latest
+release. The next version has a different window. Read
+[the differences](#differences-from-version-070) if you built it from source.
+
 Read the first two chapters in their order. Then use the other chapters when
 you need them.
 
@@ -18,6 +22,22 @@ you need them.
 | 8. [Control by other programs](control.md) | Turn on the control, use the command `opencraft ctl`, install the skill for an agent, connect an agent through MCP, and what a program can and cannot do |
 
 OpenCraft itself does not use the network. See [Privacy](privacy.md).
+
+## Differences from version 0.7.0
+
+The next version is written again in a different language, with a new window.
+Your profiles stay the same. It needs macOS 15 or later. These functions of
+version 0.7.0 are not in it yet:
+
+- OpenCraft stops when you close its window. Version 0.7.0 continued with no
+  window. A start at login still opens no window.
+- A second start does not show the window of the OpenCraft that runs. Use
+  **Open OpenCraft** in the menu bar item.
+- The window cannot crop or zoom an image, and you cannot drop a file or an
+  application from Finder on a key. A profile keeps the crop that it has.
+- The window cannot change the default title style of a profile.
+- There is no log file, no **Copy diagnostics**, and no button for the licence
+  notices.
 
 ## Words in this guide
 

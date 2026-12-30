@@ -1,5 +1,8 @@
 # Dependency licences and licence notices
 
+This entry is a record of the Rust version. OpenCraft does not use the Rust crates
+since [decision 0044](../decisions/0044-blood-replaces-rust.md).
+
 Last update: 2026-11-13
 
 The decision that uses these facts is

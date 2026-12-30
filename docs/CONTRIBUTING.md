@@ -44,7 +44,8 @@ issues are organized. The roadmap issue is
 8. **Issues with `needs-hardware`.** An agent with no device prepares the code
    and a test procedure, and writes the procedure in the issue. The owner does
    the procedure on the device and writes the result in the issue.
-9. **Changes to the device layer.** A pull request that changes `crates/core`
+9. **Changes to the device layer.** A pull request that changes `pkg/core` or
+   `pkg/hid`
    needs a test on the device before the merge. The owner runs
    `opencraft-probe test` and writes the result in the pull request.
 10. **Write no personal data.** Do not put a device serial number, a home path,

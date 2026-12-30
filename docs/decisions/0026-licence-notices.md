@@ -1,6 +1,6 @@
 # 0026: cargo-about makes a committed notices file, CI checks it, and the menu bar item opens it
 
-- Status: Accepted
+- Status: Replaced by [0044](0044-blood-replaces-rust.md)
 - Date: 2026-11-12
 
 ## Context
