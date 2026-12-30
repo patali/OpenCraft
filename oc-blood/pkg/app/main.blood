@@ -174,113 +174,114 @@ priv fn run_mcp_cli(args: [str], sock_path: str, skill_text: str) -> u8 needs { 
     0u8
 }
 
+priv fn upload_painted(mut sh: ui.Window, img: image.Image) -> u32 needs { ui.WindowHost } {
+    sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()).raw
+}
+
+/// Upload the painted controller of the active appearance, and release the previous one.
+priv fn upload_rig_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost, std.tasks.Tasks } {
+    let mode = s.theme_mode
+    if s.rig_textures.mode == .Some(mode) { return }
+    let old = s.rig_textures
+    for id in [old.deck, old.knob, old.knob_lit, old.preview, old.backdrop] {
+        if id != 0u32 { sh.release_image(ui.ImageId { raw: id }) }
+    }
+    s.rig_textures = RigTextures {
+        mode: .Some(mode),
+        deck: upload_painted(mut sh, paint_deck(mode)),
+        knob: upload_painted(mut sh, paint_knob(mode, false)),
+        knob_lit: upload_painted(mut sh, paint_knob(mode, true)),
+        preview: upload_painted(mut sh, paint_preview_tile(mode)),
+        backdrop: upload_painted(mut sh, paint_backdrop(mode)),
+    }
+    for i in 0u64..s.surfaces.len() { s.surfaces[i].dirty = true }
+}
+
+/// Repaint the icon in the preview tile if the selected key or its content changed. The tile of the
+/// ceramic appearance shows a blank cap.
+priv fn upload_preview_icon(
+    mut s: ViewState,
+    mut eng: oc.engine.Engine,
+    mut sh: ui.Window,
+) -> bool needs { std.sys.Fs, oc.engine.TextRenderer, ui.WindowHost } {
+    let wanted: Option<oc.core.SurfaceId> = if s.theme_mode == .Dark { s.selected_surface } else { .None }
+    let is_stale = for e in s.surfaces { if wanted == .Some(e.id) { break e.dirty } } else { false }
+    if s.preview_of == wanted && !is_stale { return false }
+    s.preview_of = wanted
+    let prev = match s.preview_icon { .Some(t) => ui.ImageId { raw: t.id }, .None => ui.ImageId.none() }
+    let .Some(sid) = wanted else {
+        if prev.raw != 0u32 { sh.release_image(prev) }
+        s.preview_icon = .None
+        return true
+    }
+    let p = s.palette()
+    let side = (PREVIEW_CAP * PREVIEW_PX).to_u32()
+    let face = eng.surface_preview(sid, oc.engine.PreviewBox {
+        width: side,
+        height: side,
+        icon_side: side * 3u32 / 4u32,
+        icon_cy: side / 2u32,
+        label_cy: 0u32,
+        label_scale: 0.0,
+        label_min: 0.0,
+    }, oc.engine.PreviewInk {
+        ink: rgb_of_hex(p.key_ink.hex),
+        accent: rgb_of_hex(p.key_ink.hex),
+        selected: true,
+        stroke: "1.5",
+        outline: false,
+    })
+    let next = sh.replace_image(prev, face.layer.pixels.view_of(), side.to_u64(), side.to_u64())
+    s.preview_icon = if next.raw == 0u32 { .None } else { .Some(TextureSlot { id: next.raw, w: side, h: side }) }
+    true
+}
+
+/// Repaint the keys and panels whose content or marks changed. Returns true if any changed.
 priv fn upload_dirty_textures(
     mut s: ViewState,
     mut eng: oc.engine.Engine,
     mut sh: ui.Window,
-) needs { std.sys.Fs, oc.engine.TextRenderer, ui.WindowHost } {
-    if !s.surfaces_dirty && !s.bg_dirty { return }
-    let light_mode = s.theme_mode == .Light
-    if s.surfaces_dirty {
-        s.surfaces_dirty = false
-        for i in 0u64..s.surfaces.len() {
-            if !s.surfaces[i].dirty { continue }
-            let sid = s.surfaces[i].id
-            let prev_id = match s.surfaces[i].texture {
-                .Some(slot) => ui.ImageId { raw: slot.id },
-                .None => ui.ImageId.none(),
-            }
-            let (pw, ph): (u32, u32) = match sid.kind {
-                .KeyFace => (240u32, 202u32),
-                .BarPanel => (254u32, 108u32),
-                _ => (s.surfaces[i].state.image.w * 2u32, s.surfaces[i].state.image.h * 2u32),
-            }
-            let preview_opt: Option<image.Image> = if sid.kind is .KeyFace | .BarPanel {
-                eng.render_surface_preview(sid, pw, ph, 2u32, light_mode)
-            } else {
-                .None
-            }
-            let uploaded_id: u32 = 0u32
-            let up_w: u32 = 0u32
-            let up_h: u32 = 0u32
-            match preview_opt {
-                .Some(pimg) => {
-                    let next_id = sh.replace_image(prev_id, pimg.pixels.view_of(), pimg.w.to_u64(), pimg.h.to_u64())
-                    uploaded_id = next_id.raw
-                    up_w = pimg.w
-                    up_h = pimg.h
-                },
-                .None => {
-                    let w = s.surfaces[i].state.image.w.to_u64()
-                    let h = s.surfaces[i].state.image.h.to_u64()
-                    if w > 0u64 && h > 0u64 {
-                        let next_id = sh.replace_image(prev_id, s.surfaces[i].state.image.pixels.view_of(), w, h)
-                        uploaded_id = next_id.raw
-                        up_w = w.to_u32()
-                        up_h = h.to_u32()
-                    }
-                },
-            }
-            let next_ver = match s.surfaces[i].texture {
-                .Some(slot) => slot.version + 1u64,
-                .None => 1u64,
-            }
-            if uploaded_id != 0u32 {
-                s.surfaces[i].texture = .Some(TextureSlot {
-                    id: uploaded_id,
-                    w: up_w,
-                    h: up_h,
-                    version: next_ver,
-                })
-            }
-            // Free CPU RGBA buffer immediately after GPU upload.
-            let _dropped = std.mem.replace(mut s.surfaces[i].state.image.pixels, [])
-            s.surfaces[i].state.image.w = 0u32
-            s.surfaces[i].state.image.h = 0u32
-            s.surfaces[i].dirty = false
-        }
-    }
-    if s.bg_dirty {
-        s.bg_dirty = false
-        let prev_bg = match s.bg_texture {
-            .Some(slot) => ui.ImageId { raw: slot.id },
+) -> bool needs { std.sys.Fs, oc.engine.TextRenderer, ui.WindowHost } {
+    let mode = s.theme_mode
+    let rig = deck_rig(mode)
+    let p = palette_for(mode)
+    let changed = upload_preview_icon(mut s, mut eng, mut sh)
+    for i in 0u64..s.surfaces.len() {
+        let sid = s.surfaces[i].id
+        let slot_opt: Option<SurfaceSlot> = match s.layout { .Some(l) => surface_slot(l, sid, rig), .None => .None }
+        let .Some(slot) = slot_opt else { continue }
+        let look = s.surface_look(sid)
+        if !s.surfaces[i].dirty && s.surfaces[i].look == look { continue }
+        let ink = if slot.is_bar { p.glass_ink } else { p.key_ink }
+        let accent = if slot.is_bar { p.glass_ink_accent } else { p.key_ink_accent }
+        let face = eng.surface_preview(sid, slot.art_box(rig), oc.engine.PreviewInk {
+            ink: rgb_of_hex(ink.hex),
+            accent: rgb_of_hex(accent.hex),
+            selected: look.selected,
+            stroke: if slot.is_bar { "1.35" } else if mode == .Dark { "1.3" } else { "1.15" },
+            outline: mode == .Light || slot.is_bar,
+        })
+        let img = paint_surface(slot, mode, face, look)
+        let prev = match s.surfaces[i].texture {
+            .Some(t) => ui.ImageId { raw: t.id },
             .None => ui.ImageId.none(),
         }
-        let had_bg_image = false
-        let saved_bg: Option<oc.engine.Background> = .None
-        match s.background {
-            .Some(bs) => {
-                saved_bg = bs.background.clone()
-                match bs.image {
-                    .Some(img) => {
-                        had_bg_image = true
-                        let bw = img.w.to_u64()
-                        let bh = img.h.to_u64()
-                        if bw > 0u64 && bh > 0u64 {
-                            let next_bg = sh.replace_image(prev_bg, img.pixels.view_of(), bw, bh)
-                            if next_bg.raw != 0u32 {
-                                s.bg_texture = .Some(TextureSlot { id: next_bg.raw, w: bw.to_u32(), h: bh.to_u32(), version: 1u64 })
-                            }
-                        }
-                    },
-                    .None => {
-                        if prev_bg.raw != 0u32 { sh.release_image(prev_bg) }
-                        s.bg_texture = .None
-                    },
-                }
-            },
-            .None => {
-                if prev_bg.raw != 0u32 { sh.release_image(prev_bg) }
-                s.bg_texture = .None
-            },
+        let next = sh.replace_image(prev, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+        if next.raw != 0u32 {
+            s.surfaces[i].texture = .Some(TextureSlot { id: next.raw, w: img.w, h: img.h })
         }
-        if had_bg_image {
-            s.background = .Some(oc.engine.BackgroundState {
-                background: move saved_bg,
-                image: .None,
-            })
+        // The window never draws the device image, so its pixels can go.
+        let _dropped = std.mem.replace(mut s.surfaces[i].state.image, image.Image { w: 0u32, h: 0u32, pixels: [] })
+        s.surfaces[i].look = look
+        s.surfaces[i].dirty = false
+        changed = true
+    }
+    if s.background is .Some(bs) {
+        if bs.image is .Some(_) {
+            s.background = .Some(oc.engine.BackgroundState { background: bs.background.clone(), image: .None })
         }
     }
+    changed
 }
 
 priv fn release_icon_thumbs(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
@@ -436,6 +437,7 @@ priv fn run_gui_app(
     oc.actions.WallClock,
     oc.sys.Native,
     ui.WindowHost,
+    std.tasks.Tasks,
 } {
     // Enforce single-instance lock (Architecture Rule 1).
     let lock_path = "${config_dir}/opencraft.lock"
@@ -546,7 +548,7 @@ priv fn run_gui_app(
     let _min = sh.set_min_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
     // Opaque studio canvas covers the full window; skip redundant NSGlassEffectView/NSVisualEffectView textures.
     let _gl = sh.set_glass(ui.GlassKnobs.off())
-    upload_hardware_textures(mut state, mut sh)
+    upload_rig_textures(mut state, mut sh)
     if !show_win {
         sh.set_visible(false)
     }
@@ -745,11 +747,7 @@ priv fn run_gui_app(
             last_mode = state.theme_mode
             let _th = sh.set_theme(ui_theme_of(last_mode))
             let _gl = sh.set_glass(ui.GlassKnobs.off())
-            upload_hardware_textures(mut state, mut sh)
-            for i in 0u64..state.surfaces.len() {
-                state.surfaces[i].dirty = true
-            }
-            state.surfaces_dirty = true
+            upload_rig_textures(mut state, mut sh)
             dirty = true
         }
         if state.expire_highlights(now_ns) {
@@ -757,7 +755,7 @@ priv fn run_gui_app(
         }
 
         // 7. Upload dirty surface/background/icon-picker textures and present GPU frame.
-        upload_dirty_textures(mut state, mut eng, mut sh)
+        if upload_dirty_textures(mut state, mut eng, mut sh) { dirty = true }
         if state.modal == .IconPicker {
             if picker_icons is .Some(pic) {
                 if upload_visible_icon_thumbs(mut state, pic, mut sh) {
@@ -804,6 +802,7 @@ pub fn main() -> u8 {
         oc.sys.SystemHost.Live,
         oc.sys.WallClock.Live,
         ui.WindowHost,
+        std.tasks.PoolTasks,
     } {
         run_cli_or_app()
     }
@@ -827,6 +826,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     oc.core.SleepClock,
     oc.engine.TextRenderer,
     ui.WindowHost,
+    std.tasks.Tasks,
 } {
     let theme_arg = flag_value(args, "--theme") ?? "dark"
     let mode: ThemeMode = if theme_arg.lower() == "light" { .Light } else { .Dark }
@@ -860,7 +860,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let state = ViewState.new()
     state.theme_mode = mode
     state.system_is_dark = mode == .Dark
-    state.no_device_mode = true
+    state.connected = true
     state.icon_names = move icon_names
     state.starters = move starters
     state.first_start_selected = 1u64
@@ -939,9 +939,15 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     } else if modal_arg == "first-start" {
         state.modal = .FirstStart
     } else if modal_arg == "library" {
-        state.shell.panes.right_panel_tab = .Library
+        state.modal = .ActionLibrary
     } else if modal_arg == "style" {
-        state.control_tab = .Style
+        state.modal = .KeyDesign
+    } else if modal_arg == "details" {
+        state.modal = .ActionDetails
+    } else if modal_arg == "knob" {
+        state.select_control(oc.core.ControlId.new(.Knob, 2u8))
+    } else if modal_arg == "bar" {
+        state.select_control(oc.core.ControlId.new(.BarPanel, 2u8))
     } else if modal_arg == "unassigned" {
         if state.selected_control is .Some(cid) {
             state.set_open_card(cid, .Some(.DoublePress))
@@ -967,10 +973,10 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     }
     defer sh.close()
     let _gl = sh.set_glass(ui.GlassKnobs.off())
-    upload_hardware_textures(mut state, mut sh)
+    upload_rig_textures(mut state, mut sh)
 
     let scene = ui.Scene.new<Msg>(WINDOW_WIDTH, WINDOW_HEIGHT)
-    upload_dirty_textures(mut state, mut eng, mut sh)
+    let _up = upload_dirty_textures(mut state, mut eng, mut sh)
     if modal_arg == "icons" {
         let pic = load_icon_set(assets_dir)
         let _it = upload_visible_icon_thumbs(mut state, pic, mut sh)
@@ -1005,6 +1011,7 @@ priv fn run_cli_or_app() -> u8 needs {
     oc.actions.WallClock,
     oc.sys.Native,
     ui.WindowHost,
+    std.tasks.Tasks,
 } {
     let args = std.os.args()
 

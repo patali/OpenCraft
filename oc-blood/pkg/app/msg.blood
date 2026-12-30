@@ -103,6 +103,7 @@ pub enum Msg {
     ClearControl,
 
     // Modals, pickers, palette
+    OpenSheet { sheet: ActiveModal },
     SetLibraryQuery { text: str },
     OpenPalette,
     SetPaletteQuery { text: str },

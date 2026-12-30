@@ -1,0 +1,167 @@
+/// Geometry of the drawn controller, shared by the texture painter and by the hit targets
+/// of the canvas, so that a key is always clicked where it is painted.
+///
+/// All lengths are in design units: the Studio layout is `STUDIO_H` units high. Horizontal positions
+/// are deck positions `u`; `DeckRig.scale_at(y)` gives the perspective of the row at `y`.
+namespace oc.app
+
+/// Size of the painted deck, with the space that its shadow needs.
+pub const RIG_W: f32 = 700.0
+pub const RIG_H: f32 = 500.0
+/// Space around a key texture for its selection glow.
+pub const KEY_MARGIN: f32 = 12.0
+/// Size of the knob sprite. The centre of the cap is at (`KNOB_BOX_W / 2`, `KNOB_CAP_Y`).
+pub const KNOB_BOX_W: f32 = 80.0
+pub const KNOB_BOX_H: f32 = 80.0
+pub const KNOB_CAP_Y: f32 = 31.0
+
+/// Placement and body shape of one row of keys.
+@derive(Copy)
+pub struct KeyRow {
+    y: f32,
+    h: f32,
+    w: f32,
+    pitch: f32,
+    /// Height of the visible front wall.
+    wall: f32,
+    /// Width of the visible side walls.
+    side_l: f32,
+    side_r: f32,
+    face_r: f32,
+    /// Vertical centre of the icon and of the label, from the top of the key.
+    icon_cy: f32,
+    label_cy: f32,
+    icon_box: f32,
+    label_pt: f32,
+}
+
+@derive(Copy)
+pub struct DeckRig {
+    /// Perspective: relative growth of the width for each unit of `y`.
+    grow: f32,
+    half_w: f32,
+    top: f32,
+    front: f32,
+    base: f32,
+    corner: f32,
+    pocket_half_w: f32,
+    pocket_top: f32,
+    pocket_bottom: f32,
+    pocket_corner: f32,
+    key_top: KeyRow,
+    key_bottom: KeyRow,
+    bar: KeyRow,
+    knob_pitch: f32,
+    knob_y: f32,
+    knob_rx: f32,
+    knob_ry: f32,
+    knob_drop: f32,
+    ring_y: f32,
+    ring_rx: f32,
+    ring_ry: f32,
+    ring_len: f32,
+    ring_ticks: u64,
+    /// Angle of the first and of the last tick below the horizontal, in radians.
+    ring_dip: f32,
+    label_y: f32,
+    label_pt: f32,
+    groove_y: f32,
+    groove_half_w: f32,
+    groove_half_h: f32,
+}
+
+/// Row of `y` at which the deck has its nominal width.
+const PERSPECTIVE_ROW: f32 = 224.0
+
+pub fn DeckRig.scale_at(r: DeckRig, y: f32) -> f32 {
+    1.0 + r.grow * (y - PERSPECTIVE_ROW)
+}
+
+/// Deck position of the centre of item `i` in a centred row of `n` items.
+pub fn row_center(i: u64, n: u64, pitch: f32) -> f32 {
+    (i.to_f32() - (n.to_f32() - 1.0) * 0.5) * pitch
+}
+
+/// Row `i` of the display from the top; `is_bar` selects the touch bar below the keys.
+pub fn DeckRig.row(r: DeckRig, i: u64, is_bar: bool) -> KeyRow {
+    if is_bar { r.bar } else if i == 0u64 { r.key_top } else { r.key_bottom }
+}
+
+pub fn deck_rig(mode: ThemeMode) -> DeckRig {
+    match mode {
+        .Dark => nordic_slate_rig(),
+        .Light => ceramic_silver_rig(),
+    }
+}
+
+priv fn nordic_slate_rig() -> DeckRig {
+    let key = KeyRow {
+        y: 65.0, h: 66.0, w: 74.0, pitch: 87.0,
+        wall: 5.8, side_l: 1.9, side_r: 1.9, face_r: 9.5,
+        icon_cy: 25.0, label_cy: 47.5, icon_box: 32.0, label_pt: 10.6,
+    }
+    DeckRig {
+        grow: 0.00027, half_w: 260.3,
+        top: 20.0, front: 426.0, base: 449.5, corner: 24.0,
+        pocket_half_w: 241.0, pocket_top: 35.5, pocket_bottom: 286.5, pocket_corner: 19.0,
+        key_top: key,
+        key_bottom: KeyRow { y: 141.0, ..key },
+        bar: KeyRow {
+            y: 222.5, h: 47.5, w: 105.5, pitch: 105.5,
+            wall: 3.0, side_l: 0.9, side_r: 0.9, face_r: 11.0,
+            icon_cy: 15.6, label_cy: 32.6, icon_box: 21.0, label_pt: 10.4,
+        },
+        knob_pitch: 120.3, knob_y: 321.0, knob_rx: 30.5, knob_ry: 26.0, knob_drop: 17.0,
+        ring_y: 338.0, ring_rx: 47.0, ring_ry: 39.5, ring_len: 7.6, ring_ticks: 19u64, ring_dip: 0.7853982,
+        label_y: 379.5, label_pt: 11.4,
+        groove_y: 404.8, groove_half_w: 117.0, groove_half_h: 9.0,
+    }
+}
+
+priv fn ceramic_silver_rig() -> DeckRig {
+    let key = KeyRow {
+        y: 73.3, h: 61.6, w: 79.0, pitch: 89.8,
+        wall: 8.4, side_l: 2.0, side_r: 3.6, face_r: 8.8,
+        icon_cy: 21.6, label_cy: 41.8, icon_box: 28.0, label_pt: 10.8,
+    }
+    DeckRig {
+        grow: 0.00029, half_w: 261.0,
+        top: 38.0, front: 403.0, base: 431.5, corner: 28.0,
+        pocket_half_w: 238.5, pocket_top: 55.2, pocket_bottom: 269.4, pocket_corner: 18.0,
+        key_top: key,
+        key_bottom: KeyRow { y: 141.1, ..key },
+        bar: KeyRow {
+            y: 209.4, h: 47.5, w: 109.6, pitch: 109.6,
+            wall: 3.0, side_l: 0.9, side_r: 0.9, face_r: 11.0,
+            icon_cy: 15.6, label_cy: 32.6, icon_box: 21.0, label_pt: 10.6,
+        },
+        knob_pitch: 121.6, knob_y: 307.8, knob_rx: 27.4, knob_ry: 23.4, knob_drop: 16.6,
+        ring_y: 321.6, ring_rx: 45.5, ring_ry: 41.0, ring_len: 7.2, ring_ticks: 22u64, ring_dip: 0.6283185,
+        label_y: 362.7, label_pt: 11.4,
+        groove_y: 385.2, groove_half_w: 108.5, groove_half_h: 5.4,
+    }
+}
+
+/// Place of a key face or a touch bar panel on the drawn deck, from its order on the display.
+pub fn surface_slot(layout: oc.engine.DeviceLayout, sid: oc.core.SurfaceId, rig: DeckRig) -> Option<SurfaceSlot> {
+    let me: Option<oc.engine.SurfaceLayout> = .None
+    for sl in layout.surfaces { if sl.id == sid { me = .Some(sl) } }
+    let .Some(own) = me else { return .None }
+    if own.id.kind == .Background { return .None }
+    let rows_above: Vec<u16> = []
+    let column = 0u64
+    let count = 0u64
+    for sl in layout.surfaces {
+        if sl.id.kind == .Background { continue }
+        if sl.y == own.y {
+            count += 1u64
+            if sl.x < own.x { column += 1u64 }
+        } else if sl.y < own.y {
+            let known = for y in rows_above { if y == sl.y { break true } } else { false }
+            if !known { rows_above.push(sl.y) }
+        }
+    }
+    let is_bar = own.id.kind == .BarPanel
+    let row = rig.row(rows_above.len(), is_bar)
+    .Some(SurfaceSlot { row, u: row_center(column, count, row.pitch), is_bar })
+}

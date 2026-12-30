@@ -74,7 +74,7 @@ pub fn oc_glass_pill_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, pad
 /// Borderless tonal card inside panels (`Appearance`, `Actions`, `Settings` groups).
 pub fn oc_card_style(mut v: ui.View<Msg>, p: Palette, selected: bool) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(if selected { p.accent_tint.to_ui() } else { p.surface_tile.to_ui() }),
+        bg: .Some(if selected { p.accent_tint.to_ui() } else { p.studio_tile.to_ui() }),
         border: .Some(if selected { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
         border_w: if selected { WIDTH_BORDER } else { 0.0 },
         radius: RADIUS_GLASS_CARD,
@@ -83,7 +83,7 @@ pub fn oc_card_style(mut v: ui.View<Msg>, p: Palette, selected: bool) -> ui.Styl
     })
 }
 
-/// Capsule/squircle button using design tokens and a clean text-only label style.
+/// Button using design tokens and a clean text-only label style.
 pub fn oc_button(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -111,7 +111,7 @@ pub fn oc_button(
             p.transparent.to_ui(),
         ),
         .Destructive => (
-            p.surface_tile.to_ui(),
+            p.studio_tile.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_text.to_ui(),
@@ -119,8 +119,8 @@ pub fn oc_button(
             p.transparent.to_ui(),
         ),
         .Standard => (
-            p.surface_tile.to_ui(),
-            p.surface_tile_hover.to_ui(),
+            p.studio_tile.to_ui(),
+            p.studio_tile_hover.to_ui(),
             p.pressed.to_ui(),
             p.text_primary.to_ui(),
             0.0,
@@ -134,7 +134,7 @@ pub fn oc_button(
         pressed_bg: .Some(if enabled { pbg } else { p.transparent.to_ui() }),
         border: .Some(if enabled { bc } else { p.line_section.to_ui() }),
         border_w: bw,
-        corners: .Capsule,
+        radius: RADIUS_TRACK,
         pad: ui.Insets.xy(SPACE_12, SPACE_4),
     })
     let lbl_st = text_style(mut v, ink, font_label())
@@ -144,7 +144,7 @@ pub fn oc_button(
     }
 }
 
-/// Compact capsule button pairing a native SF Symbol with a text label.
+/// Compact button pairing a native SF Symbol with a text label.
 pub fn oc_symbol_label_button(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -173,7 +173,7 @@ pub fn oc_symbol_label_button(
             p.transparent.to_ui(),
         ),
         .Destructive => (
-            p.surface_tile.to_ui(),
+            p.studio_tile.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_tint.to_ui(),
             p.destructive_text.to_ui(),
@@ -181,8 +181,8 @@ pub fn oc_symbol_label_button(
             p.transparent.to_ui(),
         ),
         .Standard => (
-            p.surface_tile.to_ui(),
-            p.surface_tile_hover.to_ui(),
+            p.studio_tile.to_ui(),
+            p.studio_tile_hover.to_ui(),
             p.pressed.to_ui(),
             p.text_primary.to_ui(),
             0.0,
@@ -196,7 +196,7 @@ pub fn oc_symbol_label_button(
         pressed_bg: .Some(if enabled { pbg } else { p.transparent.to_ui() }),
         border: .Some(if enabled { bc } else { p.line_section.to_ui() }),
         border_w: bw,
-        corners: .Capsule,
+        radius: RADIUS_TRACK,
         pad: ui.Insets.xy(SPACE_10, SPACE_4),
     })
     let lbl_st = text_style(mut v, ink, font_label())
@@ -207,7 +207,7 @@ pub fn oc_symbol_label_button(
     }
 }
 
-/// Compact circular SF Symbol button used in floating toolbar capsules and section headers.
+/// Compact SF Symbol button used in sheets and section headers.
 pub fn oc_symbol_button(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -230,7 +230,7 @@ pub fn oc_symbol_button(
         bg: .Some(if active { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
         hover_bg: .Some(if enabled { p.hover_icon.to_ui() } else { p.transparent.to_ui() }),
         pressed_bg: .Some(if enabled { p.pressed.to_ui() } else { p.transparent.to_ui() }),
-        corners: .Capsule,
+        radius: RADIUS_TRACK,
     })
     v.row(key, ui.Box { w: .Fixed { pt: WIDTH_ICON_BUTTON }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
         if enabled { v.on_click(move msg) }
@@ -259,7 +259,7 @@ pub fn oc_icon_button(
         bg: .Some(if active { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
         hover_bg: .Some(if enabled { p.hover_icon.to_ui() } else { p.transparent.to_ui() }),
         pressed_bg: .Some(if enabled { p.pressed.to_ui() } else { p.transparent.to_ui() }),
-        corners: .Capsule,
+        radius: RADIUS_TRACK,
     })
     let txt_st = text_style(mut v, ink, font_control())
     v.row(key, ui.Box { w: .Fixed { pt: WIDTH_SQUARE_BUTTON }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
@@ -345,12 +345,6 @@ pub fn oc_divider_h(mut v: ui.View<Msg>, p: Palette, key: str) {
     v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: WIDTH_BORDER }, style: st })
 }
 
-/// Short vertical separator inside floating pill clusters.
-pub fn oc_pill_sep(mut v: ui.View<Msg>, p: Palette, key: str) {
-    let st = v.style(ui.Style { bg: .Some(p.line_section.to_ui()) })
-    v.rect(key, ui.Box { w: .Fixed { pt: WIDTH_BORDER }, h: .Fixed { pt: SPACE_16 }, style: st })
-}
-
 /// Thin vertical pane divider.
 pub fn oc_divider_v(mut v: ui.View<Msg>, p: Palette, key: str) {
     let st = v.style(ui.Style { bg: .Some(p.line_pane.to_ui()) })
@@ -369,9 +363,7 @@ pub fn oc_switch_row(
 ) {
     let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
     let track_st = v.style(ui.Style {
-        bg: .Some(if checked { p.accent.to_ui() } else { p.neutral_tint.to_ui() }),
-        border: .Some(if checked { p.transparent.to_ui() } else { p.glass_rim_ink.to_ui() }),
-        border_w: if checked { 0.0 } else { WIDTH_BORDER },
+        bg: .Some(if checked { p.accent.to_ui() } else { p.switch_off.to_ui() }),
         corners: .Capsule,
         pad: ui.Insets.all(SPACE_2),
     })
@@ -397,7 +389,7 @@ pub fn oc_switch_row(
     }
 }
 
-/// Styled single-line squircle text input field.
+/// Styled single-line text input field.
 pub fn oc_field(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -407,11 +399,11 @@ pub fn oc_field(
     send: |move str| -> Msg,
 ) {
     let st = v.style(ui.Style {
-        bg: .Some(p.surface_field.to_ui()),
-        border: .Some(p.transparent.to_ui()),
-        border_w: 0.0,
-        radius: RADIUS_CARD,
-        corners: .Squircle,
+        bg: .Some(p.studio_field.to_ui()),
+        border: .Some(p.studio_field_line.to_ui()),
+        hover_border: .Some(p.studio_panel_line.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_TRACK,
         color: .Some(p.text_primary.to_ui()),
         font: font_body(),
         pad: ui.Insets.xy(SPACE_10, SPACE_4),
@@ -419,7 +411,29 @@ pub fn oc_field(
     v.field(key, label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, style: st }, send)
 }
 
-/// Capsule segmented control item with clean text-only inner label.
+/// Recessed track of a segmented control.
+pub fn oc_track_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.studio_track.to_ui()),
+        radius: RADIUS_TRACK,
+        pad: ui.Insets.all(SPACE_2),
+    })
+}
+
+/// Raised segment of a segmented control.
+pub fn oc_segment_style(mut v: ui.View<Msg>, p: Palette, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if selected { p.studio_segment.to_ui() } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if selected { p.studio_segment.to_ui() } else { p.hover_row.to_ui() }),
+        radius: RADIUS_SEGMENT,
+        shadow_blur: if selected { SPACE_4 } else { 0.0 },
+        shadow_dy: if selected { SPACE_1 } else { 0.0 },
+        shadow_alpha: if selected { 0.16 } else { 0.0 },
+        pad: ui.Insets.xy(SPACE_10, SPACE_2),
+    })
+}
+
+/// Segmented control item with clean text-only inner label.
 pub fn oc_segment_btn(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -428,12 +442,7 @@ pub fn oc_segment_btn(
     selected: bool,
     move msg: Msg,
 ) {
-    let st = v.style(ui.Style {
-        bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
-        hover_bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.hover_row.to_ui() }),
-        corners: .Capsule,
-        pad: ui.Insets.xy(SPACE_10, SPACE_2),
-    })
+    let st = oc_segment_style(mut v, p, selected)
     let lbl_st = text_style(
         mut v,
         if selected { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() },

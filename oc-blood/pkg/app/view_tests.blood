@@ -220,6 +220,7 @@ test "no literal ui.Color constructors exist outside theme.blood" {
             "pkg/app/toolbar.blood",
             "pkg/app/sidebar.blood",
             "pkg/app/canvas.blood",
+            "pkg/app/studio.blood",
             "pkg/app/library.blood",
             "pkg/app/inspector.blood",
             "pkg/app/pickers.blood",
@@ -234,4 +235,91 @@ test "no literal ui.Color constructors exist outside theme.blood" {
             assert !text.contains("ui.Color.srgb(")
         }
     }
+}
+
+priv fn click(mut scene: ui.Scene<Msg>, mut s: ViewState, mut sh: ui.FakeShell, x: f32, y: f32) {
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Move { x, y }, draw, update)
+    scene.input_with(mut s, .Down { x, y }, draw, update)
+    scene.input_with(mut s, .Up { x, y }, draw, update)
+}
+
+test "a click on the drawn deck selects the control painted there" {
+    let sizes: [(f32, f32); 2] = [(WINDOW_WIDTH, WINDOW_HEIGHT), (WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)]
+    for mode in [ThemeMode.Dark, ThemeMode.Light] {
+        for size in sizes {
+            let s = make_sample_state()
+            let sh = ui.FakeShell {}
+            let scene = ui.Scene.open<Msg>(256u64, size.0, size.1)
+            s.theme_mode = mode
+            let layout = oc.engine.DeviceLayout.from_descriptor(oc.core.descriptors()[0u64])
+            let rig = deck_rig(mode)
+            let z = studio_of(s, size.0, size.1)
+
+            let clicked = 0u64
+            for sl in layout.surfaces {
+                let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
+                let y = slot.row.y + slot.row.h * 0.4
+                click(mut scene, mut s, mut sh, z.mid_x + slot.u * rig.scale_at(y) * z.f, z.deck_y + y * z.f)
+                assert s.scope == .Control
+                assert s.selected_control == s.control_of_surface(sl.id)
+                assert s.selected_control is .Some(_)
+                clicked += 1u64
+            }
+            assert clicked == 14u64
+
+            for i in 0u64..4u64 {
+                let u = row_center(i, 4u64, rig.knob_pitch)
+                click(mut scene, mut s, mut sh, z.mid_x + u * rig.scale_at(rig.knob_y) * z.f, z.deck_y + rig.knob_y * z.f)
+                assert s.selected_control == .Some(oc.core.ControlId.new(.Knob, (i + 1u64).to_u8()))
+            }
+
+            click(mut scene, mut s, mut sh, z.mid_x, z.deck_y + rig.groove_y * z.f)
+            assert s.scope == .Page
+        }
+    }
+}
+
+test "a click on a page in the sidebar shows that page" {
+    let s = make_sample_state()
+    s.shell.panes.sidebar_visible = true
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let list = ui.key("root").child("shell").child("workspace").child("sidebar").child("sb_scroll").child("sec_pages").child("pages_list")
+    let rect = scene.rect_of(list)
+    assert rect is .Some(_)
+    if rect is .Some(r) {
+        s.pending_commands.clear()
+        click(mut scene, mut s, mut sh, r.x + SPACE_24, r.y + r.h - HEIGHT_CONTROL * 0.5)
+        assert s.scope == .Page
+        assert s.drag_page is .None
+        assert s.pending_commands.len() == 1u64
+    }
+}
+
+test "drawn keys stay apart and inside the pocket of the deck" {
+    let layout = oc.engine.DeviceLayout.from_descriptor(oc.core.descriptors()[0u64])
+    for mode in [ThemeMode.Dark, ThemeMode.Light] {
+        let rig = deck_rig(mode)
+        assert rig.key_top.pitch > rig.key_top.w
+        assert rig.key_top.y > rig.pocket_top
+        assert rig.key_bottom.y >= rig.key_top.y + rig.key_top.h
+        assert rig.bar.y >= rig.key_bottom.y + rig.key_bottom.h
+        assert rig.pocket_bottom >= rig.bar.y + rig.bar.h
+        // The sections of the touch bar touch each other: they are one piece of glass.
+        assert rig.bar.pitch == rig.bar.w
+        for sl in layout.surfaces {
+            let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
+            assert std.f32.abs(slot.u) + slot.row.w * 0.5 < rig.pocket_half_w
+        }
+    }
+}
+
+test "the action line of the card shows a long value in one line" {
+    assert shortened("Finder", ACTION_LINE_MAX) == "Finder"
+    let cut = shortened("https://example.com/a/very/long/path", ACTION_LINE_MAX)
+    assert cut.starts_with("https://example.com")
+    assert cut.ends_with("…")
 }

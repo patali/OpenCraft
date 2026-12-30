@@ -5,13 +5,7 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
     let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
     let help_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
     let group_st = oc_card_style(mut v, p, false)
-    let track_st = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
-        corners: .Capsule,
-        pad: ui.Insets.all(SPACE_2),
-    })
+    let track_st = oc_track_style(mut v, p)
 
     v.col("general", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12 }) { mut v =>
         v.col("grp_app", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: group_st }) { mut v =>
@@ -104,12 +98,7 @@ priv fn settings_tab_btn(
     move msg: Msg,
 ) {
     let ink = if selected { p.text_on_segment.to_ui() } else { p.text_secondary.to_ui() }
-    let st = v.style(ui.Style {
-        bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.transparent.to_ui() }),
-        hover_bg: .Some(if selected { p.bg_segment_on.to_ui() } else { p.hover_row.to_ui() }),
-        corners: .Capsule,
-        pad: ui.Insets.xy(SPACE_10, SPACE_2),
-    })
+    let st = oc_segment_style(mut v, p, selected)
     let lbl_st = text_style(mut v, ink, font_label())
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_SEGMENT }, gap: SPACE_6, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
@@ -119,34 +108,9 @@ priv fn settings_tab_btn(
 }
 
 pub fn draw_settings(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dim_st = v.style(ui.Style {
-        bg: .Some(p.modal_dim.to_ui()),
-        overlay: true,
-        blocks_input: true,
-        frost: FROST_PANEL,
-    })
-    let card_st = v.style(ui.Style {
-        bg: .Some(p.glass_modal.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
-        radius: RADIUS_MODAL,
-        corners: .Squircle,
-        glass: .Surface,
-        glass_rim: .Some(glass_rim_panel(mode)),
-        frost: FROST_MODAL,
-        fade_enter: true,
-        pad: ui.Insets.all(SPACE_20),
-        shadow_blur: SPACE_32,
-        shadow_dy: SPACE_12,
-        shadow_alpha: panel_shadow_alpha(mode) * 1.15,
-    })
-    let track_st = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
-        corners: .Capsule,
-        pad: ui.Insets.all(SPACE_2),
-    })
+    let dim_st = modal_overlay_style(mut v, p)
+    let card_st = modal_card_style(mut v, p, mode)
+    let track_st = oc_track_style(mut v, p)
     let title_st = text_style(mut v, p.text_primary.to_ui(), font_sheet_title())
 
     v.col("settings_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>

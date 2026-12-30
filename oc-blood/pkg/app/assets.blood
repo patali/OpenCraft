@@ -21,12 +21,11 @@ priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
     r
 }
 
-/// Load the bundled Lucide SVG icon set, or an empty set if not found.
+/// Load the bundled SVG icons (Lucide and the OpenCraft additions), or an empty set if not found.
 pub fn load_icon_set(assets_dir: str) -> oc.engine.IconSet needs { std.sys.Fs } {
-    match read_text_opt("${assets_dir}/lucide.tsv") {
-        .Some(text) => oc.engine.IconSet.parse(text),
-        .None => oc.engine.IconSet.empty(),
-    }
+    let .Some(lucide) = read_text_opt("${assets_dir}/lucide.tsv") else { return oc.engine.IconSet.empty() }
+    let own = read_text_opt("${assets_dir}/opencraft-icons.tsv") ?? ""
+    oc.engine.IconSet.parse("${lucide}\n${own}")
 }
 
 /// Load the bundled agent skill markdown (`assets/skill.md`).

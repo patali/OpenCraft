@@ -1,0 +1,253 @@
+/// Face artwork for the drawn controller of the window. The device keeps its own renderer in
+/// `render.blood`; here the ink lies on a transparent layer, because the window paints the key.
+namespace oc.engine
+
+/// Placement of the artwork in pixels of the layer.
+@derive(Copy)
+pub struct PreviewBox {
+    pub width: u32,
+    pub height: u32,
+    pub icon_side: u32,
+    pub icon_cy: u32,
+    pub label_cy: u32,
+    /// Pixels of the label for each point of the profile label size, or 0 for no label, and the
+    /// smallest label.
+    pub label_scale: f32,
+    pub label_min: f32,
+}
+
+/// Ink of the window appearance for faces that have no colours of their own.
+pub struct PreviewInk {
+    pub ink: Color,
+    pub accent: Color,
+    /// The selected face shows its neutral ink in the accent colour.
+    pub selected: bool,
+    /// Stroke width of icons, on their grid of 24 units.
+    pub stroke: str,
+    /// Prefer the outline variant of an icon (`<name>-line`).
+    pub outline: bool,
+}
+
+pub struct FacePreview {
+    /// Straight-alpha artwork.
+    pub layer: image.Image,
+    /// Fill of the key, or none for the neutral key of the appearance.
+    pub fill: Option<Color>,
+    pub level: Option<u8>,
+    pub is_on: bool,
+}
+
+/// Part of the page background that lies behind one surface.
+pub struct PagePart {
+    pub picture: Option<image.Image>,
+    pub fill: Option<Color>,
+}
+
+
+priv fn composite_layer(mut dst: image.Image, src: image.Image, dx: i64, dy: i64) {
+    for sy in 0u32..src.h {
+        let ty = dy + sy.to_i64()
+        if ty < 0 || ty >= dst.h.to_i64() { continue }
+        for sx in 0u32..src.w {
+            let tx = dx + sx.to_i64()
+            if tx < 0 || tx >= dst.w.to_i64() { continue }
+            let from = (sy.to_u64() * src.w.to_u64() + sx.to_u64()) * 4u64
+            let sa = src.pixels[from + 3u64].to_u32()
+            if sa == 0u32 { continue }
+            let at = (ty.to_u64() * dst.w.to_u64() + tx.to_u64()) * 4u64
+            let keep = dst.pixels[at + 3u64].to_u32() * (255u32 - sa) / 255u32
+            let total = sa + keep
+            for ch in 0u64..3u64 {
+                let mixed = (src.pixels[from + ch].to_u32() * sa + dst.pixels[at + ch].to_u32() * keep + total / 2u32) / total
+                dst.pixels[at + ch] = mixed.to_u8()
+            }
+            dst.pixels[at + 3u64] = total.to_u8()
+        }
+    }
+}
+
+priv fn color_sum(c: Color) -> u32 {
+    c.r.to_u32() + c.g.to_u32() + c.b.to_u32()
+}
+
+priv fn color_spread(c: Color) -> u32 {
+    let hi = std.num.max(c.r, std.num.max(c.g, c.b))
+    let lo = std.num.min(c.r, std.num.min(c.g, c.b))
+    (hi - lo).to_u32()
+}
+
+/// True for the slates and creams that starters and themes use as "no colour". Real black is a
+/// colour that the person chose.
+pub fn is_neutral_fill(c: Color) -> bool {
+    let sum = color_sum(c)
+    color_spread(c) <= 36u32 && ((sum >= 60u32 && sum < 260u32) || sum > 660u32)
+}
+
+/// Colour of ink that the profile gives as `wanted`, on a neutral key.
+priv fn neutral_ink(wanted: Option<Color>, look: PreviewInk) -> Color {
+    if look.selected { return look.accent }
+    match wanted {
+        .Some(c) if color_spread(c) > 60u32 => {
+            // The accent colours of the two appearances stand for each other.
+            let teal = c.g > 180u8 && c.b > 160u8 && c.r < 110u8
+            let vermilion = c.r > 190u8 && c.g < 95u8 && c.b < 70u8
+            if teal || vermilion { look.accent } else { c }
+        },
+        _ => look.ink,
+    }
+}
+
+/// Colour of ink on a face: it must be legible on the fill, on a picture, or on the neutral key.
+priv fn face_ink(wanted: Option<Color>, fill: Option<Color>, over_picture: bool, look: PreviewInk) -> Color {
+    if fill is .Some(c) { return wanted ?? text_color(c) }
+    if over_picture { wanted ?? Color.rgb(255u8, 255u8, 255u8) } else { neutral_ink(wanted, look) }
+}
+
+priv fn fit_picture(img: image.Image, width: u32, height: u32, crop: Option<ImageCrop>) -> Option<(image.Image, i64, i64)> {
+    if img.w == 0u32 || img.h == 0u32 || width == 0u32 || height == 0u32 { return .None }
+    let zoom = match crop { .Some(c) => c.zoom, .None => MIN_IMAGE_ZOOM }
+    let to = image_scaled_size(Size { width: img.w, height: img.h }, Size { width, height }, zoom)
+    let r = try { image.resample(img, to.width, to.height, .Bicubic)? }
+    let .Ok(scaled) = move r else { return .None }
+    let free_x = width.to_f64() - scaled.w.to_f64()
+    let free_y = height.to_f64() - scaled.h.to_f64()
+    let (pan_x, pan_y): (f64, f64) = match crop {
+        .Some(c) => (c.x.to_f64() / MAX_IMAGE_PAN.to_f64(), c.y.to_f64() / MAX_IMAGE_PAN.to_f64()),
+        .None => (0.0, 0.0),
+    }
+    let over_x = if free_x < 0.0 { -free_x } else { 0.0 }
+    let over_y = if free_y < 0.0 { -free_y } else { 0.0 }
+    let x = std.f64.round(free_x / 2.0 + over_x / 2.0 * pan_x).to_i64()
+    let y = std.f64.round(free_y / 2.0 + over_y / 2.0 * pan_y).to_i64()
+    .Some((move scaled, x, y))
+}
+
+/// Draw the picture, icon and label of `face` on a transparent layer. The ink fits `fill`, or the
+/// neutral key of the appearance if there is no fill.
+pub fn draw_face_layer(
+    place: PreviewBox,
+    face: SurfaceFace,
+    profile_default: LabelStyle,
+    img: Option<view image.Image>,
+    behind: Option<view image.Image>,
+    fill: Option<Color>,
+    icons: IconSet,
+    look: PreviewInk,
+) -> image.Image needs { TextRenderer } {
+    let count = place.width.to_u64() * place.height.to_u64() * 4u64
+    let layer = image.Image { w: place.width, h: place.height, pixels: Vec.filled(count, 0u8) }
+    if count == 0u64 { return layer }
+
+    let style = face.label_style.resolve(profile_default)
+    let icon_opt: Option<view Icon> = match face.icon {
+        .Some(fi) if img.is_none() => {
+            let line: Option<view Icon> = if look.outline { icons.get("${fi.name}-line") } else { .None }
+            if line.is_some() { line } else { icons.get(fi.name) }
+        },
+        _ => .None,
+    }
+    let has_picture = img.is_some() || icon_opt.is_some()
+    let pos = style.position_for(has_picture)
+    let label: Option<str> = match face.label {
+        .Some(t) if !t.trim().is_empty() && pos != .Hidden && place.label_scale > 0.0 => .Some(t.clone()),
+        _ => .None,
+    }
+    let over_picture = img.is_some() || behind.is_some()
+    let label_ink = face_ink(style.color, fill, over_picture, look)
+
+    if behind is .Some(pic) {
+        if fit_picture(pic, place.width, place.height, .None) is .Some(fitted) {
+            composite_layer(mut layer, fitted.0, fitted.1, fitted.2)
+        }
+    }
+    if img is .Some(pic) {
+        if fit_picture(pic, place.width, place.height, face.image_crop) is .Some(fitted) {
+            composite_layer(mut layer, fitted.0, fitted.1, fitted.2)
+        }
+    }
+    if icon_opt is .Some(ic) {
+        let own: Option<Color> = match face.icon { .Some(fi) => fi.color, .None => .None }
+        let ink = face_ink(own, fill, over_picture, look)
+        let cy = if label.is_none() || pos == .Middle {
+            place.height / 2u32
+        } else if pos == .Top {
+            place.height - place.icon_cy
+        } else {
+            place.icon_cy
+        }
+        if draw_icon_stroked(ic, place.icon_side, ink, look.stroke) is .Some(drawn) {
+            composite_layer(
+                mut layer,
+                drawn,
+                (place.width.to_i64() - place.icon_side.to_i64()) / 2,
+                cy.to_i64() - place.icon_side.to_i64() / 2,
+            )
+        }
+    }
+    if label is .Some(txt) {
+        let wanted = std.f32.max(place.label_min, style.size.to_f32() * place.label_scale)
+        let size = std.f32.clamp(wanted, 8.0, 250.0)
+        let font = LabelFont {
+            size: size.to_u8(),
+            bold: style.bold,
+            family: style.font.clone(),
+            italic: style.italic,
+            underline: style.underline,
+        }
+        let pad = place.width / 28u32
+        let text_w = place.width - 2u32 * pad
+        if has_picture && pos != .Middle {
+            let band = (size * 1.5).to_u32()
+            let cy = if pos == .Top { place.height - place.label_cy } else { place.label_cy }
+            let drawn = TextRenderer.draw_label(txt, font, label_ink, .Middle, text_w, band)
+            composite_layer(mut layer, drawn, pad.to_i64(), cy.to_i64() - band.to_i64() / 2)
+        } else {
+            let text_h = place.height - 2u32 * pad
+            let align: Align = match pos { .Top => .Top, .Bottom => .Bottom, _ => .Middle }
+            let drawn = TextRenderer.draw_label(txt, font, label_ink, align, text_w, text_h)
+            composite_layer(mut layer, drawn, pad.to_i64(), pad.to_i64())
+        }
+    }
+    layer
+}
+
+/// Preview of a surface with its feedback applied.
+pub fn face_preview(
+    place: PreviewBox,
+    content: SurfaceContent,
+    profile_default: LabelStyle,
+    base_img: Option<view image.Image>,
+    on_img: Option<view image.Image>,
+    icons: IconSet,
+    feedback: Option<Feedback>,
+    page: PagePart,
+    look: PreviewInk,
+) -> FacePreview needs { TextRenderer } {
+    let is_on = match feedback { .Some(fb) => fb.state == .Some(.On), .None => false }
+    let use_on = is_on && content.on_face.is_some()
+    let face: SurfaceFace = match content.on_face {
+        .Some(f) if use_on => f.clone(),
+        _ => content.base.clone(),
+    }
+    let level: Option<u8> = match feedback { .Some(fb) => fb.level, .None => .None }
+    if feedback is .Some(fb) {
+        if fb.label is .Some(lbl) { face.label = .Some(lbl.clone()) }
+    }
+    let img: Option<view image.Image> = if use_on { on_img } else { base_img }
+    // The page background shows only through a face that has no colour of its own.
+    let shown: Option<Color> = if face.color.is_some() { face.color } else { page.fill }
+    let fill: Option<Color> = match shown {
+        .Some(c) if !is_neutral_fill(c) => .Some(c),
+        _ => .None,
+    }
+    let behind: Option<view image.Image> = match page.picture {
+        .Some(pic) if face.color.is_none() => .Some(pic),
+        _ => .None,
+    }
+    FacePreview {
+        layer: draw_face_layer(place, face, profile_default, img, behind, fill, icons, look),
+        fill,
+        level,
+        is_on: is_on && !use_on,
+    }
+}

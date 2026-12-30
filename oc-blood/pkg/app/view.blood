@@ -352,6 +352,8 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
 
         // Drag-and-drop & keyboard grid movement
         .DragControlStart { id } => {
+            // A press on a draggable control sends no click, so the press selects it.
+            s.select_control(id)
             s.drag_control = .Some(id)
             s.drag_target_control = .Some(id)
         },
@@ -401,6 +403,10 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
                 if s.drag_target_page is .Some(to) {
                     if from != to {
                         s.queue(.MovePage { page: from, to })
+                    } else {
+                        // A press on a draggable row sends no click, so a release in place selects it.
+                        s.queue(.SelectPage { page: from })
+                        s.scope = .Page
                     }
                 }
             }
@@ -491,6 +497,7 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
         },
 
         // Modals & settings
+        .OpenSheet { sheet } => s.modal = sheet,
         .SetLibraryQuery { text } => s.library_query = text,
         .OpenPalette => {
             s.modal = .Palette
@@ -632,22 +639,18 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
     move cmds
 }
 
-/// Root UI draw function for OpenCraft (macOS Tahoe Liquid Glass layout).
+/// Root UI draw function for OpenCraft.
 pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
     let p = s.palette()
     let mode = s.theme_mode
-    let root_st = v.style(ui.Style {
-        bg: .Some(p.stage_bottom.to_ui()),
-        gradient: .Some(stage_gradient(p)),
-    })
+    let vw = v.width()
+    let vh = v.height()
+    let z = studio_of(s, vw, vh)
+    let root_st = v.style(ui.Style { bg: .Some(p.stage_bottom.to_ui()) })
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
-        // Concept 3 luminous Midnight Sapphire / Studio Alabaster radial backdrop halo
-        let bg_tid = if mode == .Dark { s.tex_backdrop_dark } else { s.tex_backdrop_light }
-        if bg_tid != 0u32 {
-            v.col("backdrop_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.image("bg_glow", ui.Size { w: 1200.0, h: 780.0 }, ui.ImageId { raw: bg_tid })
-            }
+        if s.rig_textures.backdrop != 0u32 {
+            v.image("backdrop", ui.Size { w: vw, h: vh }, ui.ImageId { raw: s.rig_textures.backdrop })
         }
         // Global keyboard shortcuts
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)
@@ -664,19 +667,22 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         v.key(.Down, ui.Mods { opt: true }, .MoveSelectedKey { drow: 1, dcol: 0 })
         v.key(.Escape, ui.Mods {}, .CloseModal)
 
-        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: STUDIO_GAP, pad: ui.Insets.all(STUDIO_OUTER_PAD) }) { mut v =>
-            draw_toolbar(mut v, s, p, mode)
-            v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: STUDIO_GAP }) { mut v =>
-                if s.shell.panes.sidebar_visible {
+        draw_canvas(mut v, s, p, mode, z)
+
+        v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.shell.panes.sidebar_visible {
+                v.row("workspace", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets.all(STUDIO_GAP) }) { mut v =>
                     draw_sidebar(mut v, s, p, mode)
                 }
-                draw_canvas(mut v, s, p, mode)
             }
-            if s.shell.panes.inspector_visible {
-                draw_bento_dock(mut v, s, p, mode)
+            v.col("studio", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, z.pt(BAR_TOP)) }) { mut v =>
+                draw_toolbar(mut v, s, p, mode, z)
+                v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: z.pt(CARD_GAP), align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: z.pt(CARD_BOTTOM - BAR_TOP), specified: true } }) { mut v =>
+                    draw_problems(mut v, s, p, mode)
+                    draw_status_bar(mut v, s, p, mode)
+                    if s.shell.panes.inspector_visible { draw_cards(mut v, s, p, mode, z) }
+                }
             }
-            draw_problems(mut v, s, p, mode)
-            draw_status_bar(mut v, s, p, mode)
         }
 
         // Overlay modals / pickers
@@ -692,6 +698,9 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
             .FillColorPicker => draw_fill_picker(mut v, p, mode),
             .TitleColorPicker => draw_title_color_picker(mut v, p, mode),
             .KnobColorPicker => draw_knob_color_picker(mut v, p, mode, s.modal_target_index),
+            .KeyDesign => draw_key_design_sheet(mut v, s, p, mode),
+            .ActionDetails => draw_action_sheet(mut v, s, p, mode),
+            .ActionLibrary => draw_library_sheet(mut v, s, p, mode),
             .AddPage => draw_name_modal(mut v, s, p, mode, "Add page", "Page name", "Add page"),
             .RenamePage => draw_name_modal(mut v, s, p, mode, "Rename page", "Page name", "Rename"),
             .AddFolder => draw_name_modal(mut v, s, p, mode, "Add folder", "Folder name", "Add folder"),

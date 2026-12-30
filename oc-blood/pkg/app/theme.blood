@@ -90,6 +90,7 @@ pub struct Palette {
     neutral_tint: TokenColor,
     border_sample_other: TokenColor,
     switch_knob_colour: TokenColor,
+    switch_off: TokenColor,
     kind_tile_system: TokenColor,
     kind_tile_media: TokenColor,
     kind_tile_navigation: TokenColor,
@@ -105,15 +106,12 @@ pub struct Palette {
     device_touch_bar_border: TokenColor,
     device_knob_dot: TokenColor,
     device_key_empty_border: TokenColor,
-    device_key_empty_icon: TokenColor,
-    device_touch_bar_hover: TokenColor,
     device_text_secondary: TokenColor,
     device_text_tertiary: TokenColor,
     device_accent_text: TokenColor,
     device_touch_bar_bg: TokenColor,
     accent_line_hover: TokenColor,
     badge_on_image: TokenColor,
-    accent_tint_drop: TokenColor,
     modal_dim: TokenColor,
     tile_on_accent: TokenColor,
     bg_context_chip: TokenColor,
@@ -145,33 +143,50 @@ pub struct Palette {
     device_skirt: TokenColor,
     device_key_well: TokenColor,
     device_key_skirt: TokenColor,
-    knob_metal_top: TokenColor,
-    knob_metal_bottom: TokenColor,
     knob_metal_rim: TokenColor,
-    knob_arc_off: TokenColor,
-    knob_arc_glow: TokenColor,
     knob_pip_dark: TokenColor,
     patch_recess: TokenColor,
     hairline_grid: TokenColor,
     surface_dock: TokenColor,
-    surface_tile: TokenColor,
-    surface_tile_hover: TokenColor,
-    surface_field: TokenColor,
     rim_whisper: TokenColor,
-    oled_sheen_top: TokenColor,
-    oled_sheen_bot: TokenColor,
     spotlight_center: TokenColor,
     spotlight_edge: TokenColor,
     knob_cone_dark: TokenColor,
     knob_cone_mid: TokenColor,
     knob_cone_hi: TokenColor,
     knob_collar: TokenColor,
-    knob_bevel_rim: TokenColor,
     device_plinth_top: TokenColor,
     device_plinth_bottom: TokenColor,
     device_plinth_rim: TokenColor,
-    device_touchbar_glass: TokenColor,
-    device_touchbar_div: TokenColor,
+    // Studio layout: toolbar and cards
+    studio_panel: TokenColor,
+    studio_panel_line: TokenColor,
+    studio_track: TokenColor,
+    studio_field: TokenColor,
+    studio_field_line: TokenColor,
+    studio_segment: TokenColor,
+    studio_tile: TokenColor,
+    studio_tile_hover: TokenColor,
+    studio_tile_line: TokenColor,
+    studio_ghost: TokenColor,
+    studio_ghost_line: TokenColor,
+    studio_quiet: TokenColor,
+    studio_swatch_line: TokenColor,
+    status_fill: TokenColor,
+    status_line: TokenColor,
+    status_text: TokenColor,
+    // Ink on the drawn controller
+    key_ink: TokenColor,
+    key_ink_accent: TokenColor,
+    key_hover: TokenColor,
+    glass_ink: TokenColor,
+    glass_ink_accent: TokenColor,
+    deck_label: TokenColor,
+    tick_near: TokenColor,
+    tick_far: TokenColor,
+    tick_lit: TokenColor,
+    tick_rest: TokenColor,
+    tick_halo: TokenColor,
     glass_knob_tint_rgb: u32,
 }
 
@@ -216,15 +231,16 @@ pub fn dark_palette() -> Palette {
         warning: c(0xf7c56eu32),
         input_glow: c(0xffce73u32),
         hover_control: c(0x34465bu32),
-        hover_icon: ca(0xffffffu32, 0.08),
+        hover_icon: ca(0x6f8dadu32, 0.22),
         transparent: ca(0x000000u32, 0.0),
-        hover_row: ca(0xffffffu32, 0.07),
+        hover_row: ca(0x6f8dadu32, 0.18),
         menu_highlight: ca(0x38d9c0u32, 0.24),
-        selected_unfocused: ca(0xffffffu32, 0.09),
+        selected_unfocused: ca(0x6f8dadu32, 0.26),
         pressed: c(0x384b63u32),
-        neutral_tint: ca(0xffffffu32, 0.08),
+        neutral_tint: ca(0x6f8dadu32, 0.22),
         border_sample_other: c(0x5d738eu32),
         switch_knob_colour: c(0xffffffu32),
+        switch_off: c(0x46556au32),
         kind_tile_system: c(0x324256u32),
         kind_tile_media: c(0x254954u32),
         kind_tile_navigation: c(0x284b4du32),
@@ -240,16 +256,13 @@ pub fn dark_palette() -> Palette {
         device_touch_bar_border: ca(0xd8e8f8u32, 0.16),
         device_knob_dot: c(0xf0f6fcu32),
         device_key_empty_border: c(0x445770u32),
-        device_key_empty_icon: c(0x7c92abu32),
-        device_touch_bar_hover: ca(0xffffffu32, 0.12),
         device_text_secondary: c(0xc4d4e4u32),
         device_text_tertiary: c(0xa2b6ccu32),
         device_accent_text: c(0x42e3cau32),
         device_touch_bar_bg: ca(0xffffffu32, 0.06),
         accent_line_hover: ca(0x42e3cau32, 0.60),
         badge_on_image: ca(0x0a141du32, 0.55),
-        accent_tint_drop: ca(0x38d9c0u32, 0.26),
-        modal_dim: ca(0x0a1118u32, 0.36),
+        modal_dim: ca(0x0c131bu32, 0.62),
         tile_on_accent: ca(0xffffffu32, 0.18),
         bg_context_chip: c(0x2e3f54u32),
         text_icon_cell: c(0xd8e4f0u32),
@@ -264,9 +277,9 @@ pub fn dark_palette() -> Palette {
         shadow_sheet: ca(0x080d14u32, 0.60),
         // Scheme B: Nordic Blue-Slate & Frost Teal.
         glass_surface: ca(0x202b38u32, 0.94),
-        glass_card: ca(0xffffffu32, 0.05),
+        glass_card: ca(0x3b4a5bu32, 0.46),
         glass_pill: ca(0x232f3eu32, 0.92),
-        glass_modal: ca(0x202b38u32, 0.97),
+        glass_modal: c(0x222d39u32),
         glass_rim_ink: ca(0xc8def4u32, 0.12),
         glass_rim_strong: ca(0xd8e8f8u32, 0.30),
         stage_top: c(0x1d2836u32),
@@ -280,33 +293,48 @@ pub fn dark_palette() -> Palette {
         device_skirt: c(0x0f151du32),
         device_key_well: c(0x151c26u32),
         device_key_skirt: c(0x202a37u32),
-        knob_metal_top: c(0xe4edf6u32),
-        knob_metal_bottom: c(0x647890u32),
         knob_metal_rim: ca(0xffffffu32, 0.58),
-        knob_arc_off: ca(0xc8dcf0u32, 0.24),
-        knob_arc_glow: ca(0x38d9c0u32, 0.34),
         knob_pip_dark: c(0x141c26u32),
         patch_recess: c(0x18222eu32),
         hairline_grid: ca(0xc8def4u32, 0.045),
         surface_dock: c(0x202b38u32),
-        surface_tile: c(0x2a3849u32),
-        surface_tile_hover: c(0x34465bu32),
-        surface_field: c(0x17202bu32),
         rim_whisper: ca(0xc8def4u32, 0.10),
-        oled_sheen_top: ca(0xffffffu32, 0.10),
-        oled_sheen_bot: ca(0xffffffu32, 0.0),
         spotlight_center: ca(0x34475eu32, 0.56),
         spotlight_edge: ca(0x141c26u32, 0.0),
         knob_cone_dark: c(0x222c38u32),
         knob_cone_mid: c(0x5d7088u32),
         knob_cone_hi: c(0xe4edf6u32),
         knob_collar: c(0x141c26u32),
-        knob_bevel_rim: ca(0xffffffu32, 0.42),
         device_plinth_top: c(0x2a3646u32),
         device_plinth_bottom: c(0x151d27u32),
         device_plinth_rim: ca(0xb8d0e8u32, 0.22),
-        device_touchbar_glass: c(0x121923u32),
-        device_touchbar_div: ca(0xd8e8f8u32, 0.12),
+        studio_panel: ca(0x232e3au32, 0.84),
+        studio_panel_line: ca(0xaec4d8u32, 0.19),
+        studio_track: ca(0x141b23u32, 0.62),
+        studio_field: ca(0x141b23u32, 0.72),
+        studio_field_line: ca(0xaec4d8u32, 0.12),
+        studio_segment: c(0x46556au32),
+        studio_tile: ca(0x3b4a5bu32, 0.46),
+        studio_tile_hover: ca(0x4b5d71u32, 0.70),
+        studio_tile_line: ca(0xaec4d8u32, 0.15),
+        studio_ghost: ca(0x000000u32, 0.0),
+        studio_ghost_line: ca(0x000000u32, 0.0),
+        studio_quiet: c(0x9fabb8u32),
+        studio_swatch_line: ca(0xffffffu32, 0.16),
+        status_fill: ca(0x2aa391u32, 0.30),
+        status_line: ca(0x3dd6beu32, 0.42),
+        status_text: c(0x5fe6d0u32),
+        key_ink: c(0xe2e8eeu32),
+        key_ink_accent: c(0x4aeed6u32),
+        key_hover: ca(0xffffffu32, 0.045),
+        glass_ink: c(0xe9eff5u32),
+        glass_ink_accent: c(0x4aeed6u32),
+        deck_label: c(0xa9b3bdu32),
+        tick_near: ca(0xe6ecf2u32, 0.92),
+        tick_far: ca(0x8f9ba8u32, 0.45),
+        tick_lit: c(0x45e4ccu32),
+        tick_rest: c(0x36424eu32),
+        tick_halo: ca(0x3dd6beu32, 0.14),
         glass_knob_tint_rgb: 0x161f2au32,
     }
 }
@@ -361,6 +389,7 @@ pub fn light_palette() -> Palette {
         neutral_tint: ca(0x1b1c1fu32, 0.06),
         border_sample_other: c(0x8a8780u32),
         switch_knob_colour: c(0xffffffu32),
+        switch_off: c(0xc9c5bcu32),
         kind_tile_system: c(0xe6e2dau32),
         kind_tile_media: c(0xdbe5edu32),
         kind_tile_navigation: c(0xd8e8e5u32),
@@ -376,16 +405,13 @@ pub fn light_palette() -> Palette {
         device_touch_bar_border: ca(0x1b1c1fu32, 0.14),
         device_knob_dot: c(0x25282eu32),
         device_key_empty_border: c(0x9fa3aau32),
-        device_key_empty_icon: c(0x5d6068u32),
-        device_touch_bar_hover: ca(0x1b1c1fu32, 0.14),
         device_text_secondary: c(0x25282eu32),
         device_text_tertiary: c(0x3d4149u32),
         device_accent_text: c(0x9e2513u32),
         device_touch_bar_bg: ca(0x1b1c1fu32, 0.08),
         accent_line_hover: ca(0xd9442bu32, 0.55),
         badge_on_image: ca(0x1b1c1fu32, 0.65),
-        accent_tint_drop: ca(0xd9442bu32, 0.18),
-        modal_dim: ca(0x1b1c1fu32, 0.22),
+        modal_dim: ca(0x3b352bu32, 0.34),
         tile_on_accent: ca(0xffffffu32, 0.22),
         bg_context_chip: c(0xe5e1d9u32),
         text_icon_cell: c(0x36383eu32),
@@ -400,9 +426,9 @@ pub fn light_palette() -> Palette {
         shadow_sheet: ca(0x1b1c1fu32, 0.22),
         // Scheme A: Ceramic Alabaster & Warm Silver.
         glass_surface: ca(0xf9f8f5u32, 0.94),
-        glass_card: ca(0xffffffu32, 0.78),
+        glass_card: c(0xeeece6u32),
         glass_pill: ca(0xfbfaf7u32, 0.94),
-        glass_modal: ca(0xfbfaf7u32, 0.97),
+        glass_modal: c(0xf8f7f3u32),
         glass_rim_ink: ca(0x1b1c1fu32, 0.09),
         glass_rim_strong: ca(0xffffffu32, 0.94),
         stage_top: c(0xf2efe9u32),
@@ -416,33 +442,48 @@ pub fn light_palette() -> Palette {
         device_skirt: c(0x7d828au32),
         device_key_well: c(0xb8bcc2u32),
         device_key_skirt: c(0xd2cec5u32),
-        knob_metal_top: c(0xf2f3f5u32),
-        knob_metal_bottom: c(0x9ca0a8u32),
         knob_metal_rim: ca(0xffffffu32, 0.78),
-        knob_arc_off: ca(0x25282eu32, 0.34),
-        knob_arc_glow: ca(0xd9442bu32, 0.28),
         knob_pip_dark: c(0x25282eu32),
         patch_recess: c(0xf0ede6u32),
         hairline_grid: ca(0x1b1c1fu32, 0.055),
-        surface_dock: c(0xf9f8f5u32),
-        surface_tile: c(0xeeeae3u32),
-        surface_tile_hover: c(0xe4dfd6u32),
-        surface_field: c(0xffffffu32),
+        surface_dock: c(0xf8f7f3u32),
         rim_whisper: ca(0x1b1c1fu32, 0.09),
-        oled_sheen_top: ca(0xffffffu32, 0.14),
-        oled_sheen_bot: ca(0xffffffu32, 0.0),
         spotlight_center: ca(0xfdfbf7u32, 0.88),
         spotlight_edge: ca(0xe5e1d8u32, 0.0),
         knob_cone_dark: c(0x6e727au32),
         knob_cone_mid: c(0xb4b8beu32),
         knob_cone_hi: c(0xf5f6f8u32),
         knob_collar: c(0x9da1a8u32),
-        knob_bevel_rim: ca(0xffffffu32, 0.72),
         device_plinth_top: c(0xb4b8beu32),
         device_plinth_bottom: c(0x8d929au32),
         device_plinth_rim: ca(0xffffffu32, 0.45),
-        device_touchbar_glass: c(0xe6e3dcu32),
-        device_touchbar_div: ca(0x1b1c1fu32, 0.14),
+        studio_panel: ca(0xf8f7f3u32, 0.95),
+        studio_panel_line: ca(0x3b352bu32, 0.11),
+        studio_track: c(0xe7e5dfu32),
+        studio_field: c(0xfbfaf8u32),
+        studio_field_line: ca(0x3b352bu32, 0.14),
+        studio_segment: c(0xffffffu32),
+        studio_tile: c(0xeceae4u32),
+        studio_tile_hover: c(0xe2dfd7u32),
+        studio_tile_line: ca(0x000000u32, 0.0),
+        studio_ghost: c(0xfbfaf8u32),
+        studio_ghost_line: ca(0x3b352bu32, 0.16),
+        studio_quiet: c(0x54544fu32),
+        studio_swatch_line: ca(0x1b1c1fu32, 0.16),
+        status_fill: c(0xfbfaf8u32),
+        status_line: ca(0x3b352bu32, 0.14),
+        status_text: c(0x54544fu32),
+        key_ink: c(0x2b2b29u32),
+        key_ink_accent: c(0xd9432bu32),
+        key_hover: ca(0xffffffu32, 0.16),
+        glass_ink: c(0xf0f3f6u32),
+        glass_ink_accent: c(0xff8066u32),
+        deck_label: c(0x33332fu32),
+        tick_near: ca(0x8a8a86u32, 0.95),
+        tick_far: c(0x2f2f2cu32),
+        tick_lit: c(0xe0705eu32),
+        tick_rest: c(0x8a8a86u32),
+        tick_halo: ca(0xd9442bu32, 0.0),
         glass_knob_tint_rgb: 0xf2efe9u32,
     }
 }
@@ -507,26 +548,6 @@ pub fn knob_cap_gradient(p: Palette) -> ui.Gradient {
         to: p.knob_cap_bottom.to_ui(),
         vertical: true,
         rim_alpha: 0.22,
-    }
-}
-
-/// Brushed silver-aluminum vertical gradient for machined 3D rotary encoders.
-pub fn knob_metal_gradient(p: Palette) -> ui.Gradient {
-    ui.Gradient {
-        from: p.knob_metal_top.to_ui(),
-        to: p.knob_metal_bottom.to_ui(),
-        vertical: true,
-        rim_alpha: 0.30,
-    }
-}
-
-/// Subtle top-down backlit glass reflection sheen over OLED keycaps.
-pub fn oled_sheen_gradient(p: Palette) -> ui.Gradient {
-    ui.Gradient {
-        from: p.oled_sheen_top.to_ui(),
-        to: p.oled_sheen_bot.to_ui(),
-        vertical: true,
-        rim_alpha: 0.0,
     }
 }
 
@@ -645,20 +666,16 @@ pub const RADIUS_POPOVER: f32 = 12.0
 pub const RADIUS_SHEET: f32 = 14.0
 pub const RADIUS_CHIP: f32 = 12.0
 pub const RADIUS_PICTURE: f32 = 16.0
-pub const RADIUS_GLASS_CARD: f32 = 14.0
-pub const RADIUS_FLOATING_PANEL: f32 = 18.0
-pub const RADIUS_MODAL: f32 = 22.0
+pub const RADIUS_GLASS_CARD: f32 = 9.0
+pub const RADIUS_FLOATING_PANEL: f32 = 12.0
+pub const RADIUS_MODAL: f32 = 14.0
 pub const RADIUS_PILL: f32 = 999.0
 
 // --- Floating Liquid Glass layout constants ----------------------------------
 
 pub const FLOAT_MARGIN: f32 = 14.0
 pub const FLOAT_GAP: f32 = 14.0
-pub const TRAFFIC_LIGHT_SAFE_LEFT: f32 = 76.0
-pub const STUDIO_OUTER_PAD: f32 = 14.0
 pub const STUDIO_GAP: f32 = 12.0
-pub const PILL_BAR_HEIGHT: f32 = 44.0
-pub const PILL_CLUSTER_HEIGHT: f32 = 38.0
 pub const DOCK_HEIGHT: f32 = 40.0
 pub const TELEMETRY_PILL_HEIGHT: f32 = 28.0
 pub const KEY_PREVIEW_SIZE: f32 = 56.0
@@ -672,13 +689,9 @@ pub const CANVAS_ROW_STUDIO: f32 = 588.0
 pub const CANVAS_ROW_COMPACT: f32 = 432.0
 pub const CANVAS_ROW_CONSOLE: f32 = 488.0
 pub const CANVAS_ROW_SHOWCASE: f32 = 600.0
-pub const BENTO_DOCK_HEIGHT: f32 = 212.0
 pub const BENTO_DOCK_MAX_W: f32 = 980.0
-pub const CHASSIS_BASE_W: f32 = 700.0
-pub const CHASSIS_BASE_H: f32 = 516.0
 pub const KNOB_ARC_BOX: f32 = 90.0
 pub const KNOB_ALUMINUM_SIZE: f32 = 70.0
-pub const KEY_BENTO_PREVIEW: f32 = 72.0
 pub const DEVICE_PLINTH_LIP: f32 = 16.0
 pub const KEY_PLINTH_LIP: f32 = 5.5
 pub const WIDTH_PROFILE_SWITCHER: f32 = 460.0
@@ -687,11 +700,9 @@ pub const SWATCH_TILE_SIZE: f32 = 26.0
 pub const SWATCH_MODAL_TILE: f32 = 36.0
 pub const SYMBOL_SIZE_SM: f32 = 13.0
 pub const SYMBOL_SIZE_MD: f32 = 15.0
-pub const SYMBOL_SIZE_LG: f32 = 18.0
 pub const SYMBOL_SIZE_XL: f32 = 28.0
 pub const SYMBOL_BOX_SM: f32 = 16.0
 pub const SYMBOL_BOX_MD: f32 = 20.0
-pub const SYMBOL_BOX_LG: f32 = 24.0
 pub const SYMBOL_BOX_XL: f32 = 36.0
 pub const SHADOW_BLUR_PANEL: f32 = 24.0
 pub const SHADOW_DY_PANEL: f32 = 8.0
@@ -717,7 +728,6 @@ pub const HEIGHT_MENU_ROW: f32 = 28.0
 pub const HEIGHT_ACTION_POPUP: f32 = 30.0
 pub const HEIGHT_SEARCH_FIELD: f32 = 30.0
 pub const HEIGHT_SHEET_CONTROL: f32 = 30.0
-pub const HEIGHT_LIBRARY_ROW: f32 = 34.0
 pub const HEIGHT_STEP_ROW: f32 = 34.0
 pub const HEIGHT_PALETTE_ROW: f32 = 36.0
 pub const HEIGHT_EMPTY_CARD: f32 = 40.0
@@ -732,7 +742,6 @@ pub const WIDTH_GESTURE_NAME: f32 = 84.0
 pub const WIDTH_SAMPLE: f32 = 22.0
 pub const WIDTH_COLOUR_CIRCLE: f32 = 20.0
 pub const WIDTH_DOT: f32 = 6.0
-pub const WIDTH_KIND_TILE: f32 = 20.0
 pub const WIDTH_KIND_TILE_LIBRARY: f32 = 24.0
 pub const WIDTH_DEVICE_TILE: f32 = 32.0
 pub const WIDTH_DEVICE_HEADER_TILE: f32 = 48.0
@@ -744,6 +753,9 @@ pub const HEIGHT_PALETTE: f32 = 460.0
 pub const WIDTH_SETTINGS: f32 = 640.0
 pub const WIDTH_FIRST_START_LEFT: f32 = 300.0
 pub const WIDTH_PROFILE_SHEET: f32 = 560.0
+pub const WIDTH_SHEET: f32 = 460.0
+pub const HEIGHT_SHEET_FORM: f32 = 420.0
+pub const HEIGHT_LIBRARY_SHEET: f32 = 560.0
 pub const WIDTH_PICKER: f32 = 340.0
 pub const HEIGHT_PICKER: f32 = 360.0
 pub const ICON_CELL_HEIGHT: f32 = 36.0
@@ -773,10 +785,7 @@ pub const DEVICE_SCALE_MIN: f32 = 0.5
 pub const DEVICE_SCALE_MAX: f32 = 1.0
 pub const DEVICE_BODY_MARGIN: f32 = 28.0
 pub const DEVICE_BODY_BOTTOM: f32 = 44.0
-pub const DEVICE_BODY_RADIUS: f32 = 33.0
-pub const DEVICE_DISPLAY_RADIUS: f32 = 12.0
 pub const DEVICE_KEY_RADIUS: f32 = 14.0
-pub const DEVICE_PANEL_RADIUS: f32 = 10.0
 pub const DEVICE_KNOB_DIAMETER: f32 = 90.0
 pub const DEVICE_KNOB_TOP: f32 = 22.0
 pub const DEVICE_KNOB_RING_WIDTH: f32 = 4.0
@@ -817,10 +826,6 @@ pub fn font_help() -> ui.Font {
 
 pub fn font_badge() -> ui.Font {
     ui.Font { size_pt: TEXT_BADGE, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
-}
-
-pub fn font_mono() -> ui.Font {
-    ui.Font { size_pt: TEXT_CAPTION, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
 }
 
 pub fn font_section() -> ui.Font {

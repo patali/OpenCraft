@@ -23,10 +23,19 @@ pub fn Icon.tag_list(icon: Icon) -> Vec<str> {
     out
 }
 
+/// Stroke width of the Lucide set on its 24x24 grid.
+pub const ICON_STROKE: str = "2"
+/// Divides a body into the drawn part and the part that is cut out of it.
+const CUT_MARK: str = "<!--cut-->"
+
+priv fn svg_document(body: str, stroke: str, stroke_width: str) -> str {
+    let inked = body.replace("currentColor", stroke)
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"${stroke}\" stroke-width=\"${stroke_width}\" stroke-linecap=\"round\" stroke-linejoin=\"round\">${inked}</svg>"
+}
+
 /// Full 24x24 SVG document with stroke set to `stroke` (e.g. `"currentColor"` or `"#FFFFFF"`).
 pub fn Icon.svg_with(icon: Icon, stroke: str) -> str {
-    let body = icon.body.replace("currentColor", stroke)
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"${stroke}\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">${body}</svg>"
+    svg_document(icon.body, stroke, ICON_STROKE)
 }
 
 /// SVG document with `currentColor` stroke for UI rendering.
@@ -173,17 +182,30 @@ pub fn IconSet.search(set: IconSet, query: str, limit: u64) -> Vec<u64> {
     out
 }
 
-/// Rasterize an icon to a transparent straight-RGBA8 `image.Image` of size `side x side`.
-pub fn draw_icon_rgba(icon: Icon, side: u32, color: Color) -> Option<image.Image> {
-    if side == 0u32 { return .None }
-    let markup = icon.svg_with(color.to_hex())
+priv fn rasterize_svg(markup: str, side: u32) -> Option<image.Image> {
     let s = side.to_u64()
     let rendered = try { svg.render(std.bytes.of_str(markup), s, s)? }
     let .Ok(surf) = move rendered else { return .None }
     if surf.width != s || surf.height != s { return .None }
-    .Some(image.Image {
-        w: side,
-        h: side,
-        pixels: move surf.pixels,
-    })
+    .Some(image.Image { w: side, h: side, pixels: move surf.pixels })
+}
+
+/// Rasterize an icon to a transparent straight-RGBA8 `image.Image` of size `side x side`.
+pub fn draw_icon_rgba(icon: Icon, side: u32, color: Color) -> Option<image.Image> {
+    draw_icon_stroked(icon, side, color, ICON_STROKE)
+}
+
+/// Rasterize an icon with a stroke width other than the one of the set.
+pub fn draw_icon_stroked(icon: Icon, side: u32, color: Color, stroke_width: str) -> Option<image.Image> {
+    if side == 0u32 { return .None }
+    let parts = icon.body.split(CUT_MARK)
+    let drawn = rasterize_svg(svg_document(parts[0], color.to_hex(), stroke_width), side)
+    if parts.len() < 2u64 { return drawn }
+    let .Some(cut) = rasterize_svg(svg_document(parts[1], color.to_hex(), stroke_width), side) else { return .None }
+    let .Some(out) = move drawn else { return .None }
+    for i in 0u64..(out.pixels.len() / 4u64) {
+        let at = i * 4u64 + 3u64
+        out.pixels[at] = (out.pixels[at].to_u32() * (255u32 - cut.pixels[at].to_u32()) / 255u32).to_u8()
+    }
+    .Some(move out)
 }

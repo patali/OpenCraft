@@ -2794,104 +2794,33 @@ pub fn Engine.drain_events(mut e: Engine) -> Vec<Event> {
     std.mem.replace(mut e.events, [])
 }
 
-priv fn color_near(c: Color, r: u8, g: u8, b: u8, tol: i32) -> bool {
-    let dr = c.r.to_i32() - r.to_i32()
-    let dg = c.g.to_i32() - g.to_i32()
-    let db = c.b.to_i32() - b.to_i32()
-    let ar = if dr < 0 { -dr } else { dr }
-    let ag = if dg < 0 { -dg } else { dg }
-    let ab = if db < 0 { -db } else { db }
-    ar <= tol && ag <= tol && ab <= tol
-}
-
-priv fn is_neutral_dark(c: Color) -> bool {
-    color_near(c, 45u8, 58u8, 75u8, 10)
-        || color_near(c, 21u8, 29u8, 39u8, 10)
-        || color_near(c, 27u8, 35u8, 46u8, 10)
-        || color_near(c, 30u8, 34u8, 40u8, 10)
-        || color_near(c, 0u8, 0u8, 0u8, 8)
-}
-
-priv fn is_neutral_light(c: Color) -> bool {
-    color_near(c, 246u8, 244u8, 239u8, 10)
-        || color_near(c, 245u8, 242u8, 236u8, 10)
-        || color_near(c, 244u8, 241u8, 234u8, 10)
-        || color_near(c, 230u8, 227u8, 220u8, 10)
-}
-
-priv fn is_teal_accent(c: Color) -> bool {
-    c.g > 180u8 && c.b > 160u8 && c.r < 110u8
-}
-
-priv fn is_vermilion_accent(c: Color) -> bool {
-    c.r > 190u8 && c.g < 95u8 && c.b < 70u8
-}
-
-priv fn remap_ink_for_preview(c: Color, light_mode: bool) -> Color {
-    if light_mode {
-        if is_teal_accent(c) {
-            return Color.rgb(217u8, 68u8, 43u8)
-        }
-        let sum = c.r.to_u32() + c.g.to_u32() + c.b.to_u32()
-        if sum > 420u32 {
-            return Color.rgb(30u8, 33u8, 38u8)
-        }
-        c
-    } else {
-        if is_vermilion_accent(c) {
-            return Color.rgb(56u8, 217u8, 192u8)
-        }
-        let sum = c.r.to_u32() + c.g.to_u32() + c.b.to_u32()
-        if sum < 240u32 {
-            return Color.rgb(237u8, 243u8, 249u8)
-        }
-        c
+/// Part of the active page background behind a surface.
+priv fn page_part(e: Engine, sid: oc.core.SurfaceId) -> PagePart {
+    match e.background_spec {
+        .Some(.Color(c)) => PagePart { picture: .None, fill: .Some(c) },
+        .Some(.Image { .. }) => {
+            for surf in e.descriptor.surfaces {
+                if surf.id != sid { continue }
+                if e.background is .Some(page) {
+                    let picture = crop_image(page, surf.x.to_u32(), surf.y.to_u32(), surf.width.to_u32(), surf.height.to_u32())
+                    return PagePart { picture: .Some(move picture), fill: .None }
+                }
+            }
+            PagePart { picture: .None, fill: .None }
+        },
+        .None => PagePart { picture: .None, fill: .None },
     }
 }
 
-priv fn adapt_face_for_preview(mut face: SurfaceFace, is_bar: bool, light_mode: bool) {
-    let adapt = match face.color {
-        .None => true,
-        .Some(c) => if light_mode { is_neutral_dark(c) } else { is_neutral_light(c) },
-    }
-    if !adapt { return }
-    face.color = .Some(if light_mode {
-        if is_bar { Color.rgb(230u8, 227u8, 220u8) } else { Color.rgb(245u8, 242u8, 236u8) }
-    } else {
-        if is_bar { Color.rgb(20u8, 28u8, 38u8) } else { Color.rgb(45u8, 58u8, 75u8) }
-    })
-    if face.label_style.color is .Some(.Value(lc)) {
-        face.label_style.color = .Some(.Value(remap_ink_for_preview(lc, light_mode)))
-    }
-    if face.icon is .Some(ic) {
-        if ic.color is .Some(ic_c) {
-            face.icon = .Some(SurfaceIcon {
-                name: ic.name.clone(),
-                color: .Some(remap_ink_for_preview(ic_c, light_mode)),
-            })
-        }
-    }
-}
-
-/// Render a surface at crisp 2x Retina preview resolution adapted to the window appearance,
-/// leaving physical HID hardware output and saved profile files untouched.
-pub fn Engine.render_surface_preview(
+/// Artwork of a surface for the drawn controller of the window. It reads the profile and the
+/// feedback only; the image that the device shows does not change.
+pub fn Engine.surface_preview(
     mut e: Engine,
     sid: oc.core.SurfaceId,
-    width: u32,
-    height: u32,
-    scale: u32,
-    light_mode: bool,
-) -> Option<image.Image> needs { std.sys.Fs, TextRenderer } {
-    if width == 0u32 || height == 0u32 { return .None }
+    place: PreviewBox,
+    look: PreviewInk,
+) -> FacePreview needs { std.sys.Fs, TextRenderer } {
     let content = e.location.content(e.profile.value, sid).clone()
-    let is_bar = sid.kind == .BarPanel
-    adapt_face_for_preview(mut content.base, is_bar, light_mode)
-    if content.on_face is .Some(onf) {
-        let onf_copy = onf.clone()
-        adapt_face_for_preview(mut onf_copy, is_bar, light_mode)
-        content.on_face = .Some(move onf_copy)
-    }
     if content.base.image is .Some(p) { ensure_decoded_image(mut e, p) }
     if content.on_face is .Some(onf) {
         if onf.image is .Some(p) { ensure_decoded_image(mut e, p) }
@@ -2910,21 +2839,8 @@ pub fn Engine.render_surface_preview(
         .None => .None,
     }
     let fb = newest_feedback_for(e.descriptor, e.feedback, sid)
-    let sz = Size { width, height }
-    let (fnum, fden): (u32, u32) = if is_bar { (16u32, 10u32) } else { (19u32, 10u32) }
-    .Some(surface_image_scaled(
-        sz,
-        content,
-        e.profile.value.default_label_style,
-        base_view,
-        on_view,
-        e.icons,
-        fb,
-        .None,
-        scale,
-        fnum,
-        fden,
-    ))
+    let page = page_part(e, sid)
+    face_preview(place, content, e.profile.value.default_label_style, base_view, on_view, e.icons, fb, page, look)
 }
 
 /// Access active profile view for inspection.

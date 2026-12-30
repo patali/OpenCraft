@@ -1,476 +1,201 @@
-/// Crisp 2x Retina wide-landscape 3D CNC StreamDock N4 Pro hardware twin matching
-/// Scheme A (Light) and Scheme B (Dark). Locked to the `700 x 516` base grid of `chassis_3d`.
+/// The drawn controller: the painted deck, the artwork of its keys and touch bar, the knobs, and
+/// the click targets, all placed by the same `DeckRig`.
 namespace oc.app
-
-priv fn find_surface_texture(s: ViewState, sid: oc.core.SurfaceId) -> Option<TextureSlot> {
-    for e in s.surfaces {
-        if e.id == sid { return e.texture }
-    }
-    .None
-}
-
-priv fn find_control_for_surface(layout: oc.engine.DeviceLayout, sid: oc.core.SurfaceId) -> Option<oc.core.ControlId> {
-    for c in layout.controls {
-        if c.surface == .Some(sid) { return .Some(c.id) }
-    }
-    .None
-}
-
-/// Return non-background surfaces ordered top-to-bottom by `y`, then left-to-right by `x`.
-priv fn sorted_display_surfaces(surfaces: [oc.engine.SurfaceLayout]) -> Vec<oc.engine.SurfaceLayout> {
-    let out: Vec<oc.engine.SurfaceLayout> = []
-    for sl in surfaces {
-        if sl.id.kind == .Background { continue }
-        out.push(sl)
-    }
-    let n = out.len()
-    for i in 1u64..n {
-        let cur = out[i]
-        let j = i
-        while j > 0u64 {
-            let prev = out[j - 1u64]
-            let before = cur.y < prev.y || (cur.y == prev.y && cur.x < prev.x)
-            if !before { break }
-            out[j] = prev
-            j -= 1u64
-        }
-        out[j] = cur
-    }
-    out
-}
 
 priv fn pad_two(n: u8) -> str {
     if n < 10u8 { "0${n}" } else { "${n}" }
 }
 
-/// Sculpted beveled 3D molded physical keycap locked to `build_keycap_3d_rgba` plateau bounds.
-priv fn draw_surface_slot(
-    mut v: ui.View<Msg>,
-    s: ViewState,
-    p: Palette,
-    mode: ThemeMode,
-    sl: oc.engine.SurfaceLayout,
-    cid_opt: Option<oc.core.ControlId>,
-    sw: f32,
-    sh: f32,
-    slot_gap: f32,
-) {
-    let is_selected = match cid_opt {
-        .Some(cid) => s.scope == .Control && s.selected_control == .Some(cid),
-        .None => false,
-    }
-    let is_lit = match cid_opt {
-        .Some(cid) => s.is_highlighted(cid) || s.is_pressed(cid),
-        .None => false,
-    }
-    let is_drop = match cid_opt {
-        .Some(cid) => s.drag_target_control == .Some(cid) && s.drag_control != .Some(cid),
-        .None => false,
-    }
+/// Deck in the window: converts deck positions to points.
+@derive(Copy)
+priv struct Stage { rig: DeckRig, z: Studio }
 
-    let keycap_tid = if mode == .Dark { s.tex_keycap_dark } else { s.tex_keycap_light }
-    let keyglow_tid = if mode == .Dark { s.tex_keyglow_dark } else { s.tex_keyglow_light }
-    let bevel_tid = s.tex_key_bevel
+priv fn Stage.x(t: Stage, u: f32, y: f32) -> f32 { t.z.mid_x + u * t.rig.scale_at(y) * t.z.f }
 
-    // Exact inset matching `d_top = squircle_sdf(px, py + 0.055, 0.84, 0.785, 0.18)`.
-    let pad_x = sw * 0.080
-    let pad_top = sh * 0.080
-    let pad_bot = sh * 0.135
-    let face_w = sw - pad_x * 2.0
-    let face_h = sh - pad_top - pad_bot
-    let face_r = sh * 0.10
+priv fn Stage.y(t: Stage, y: f32) -> f32 { t.z.deck_y + y * t.z.f }
 
-    let slot_st = v.style(ui.Style {
-        bg: .Some(if is_drop { p.accent_tint_drop.to_ui() } else { p.transparent.to_ui() }),
-        border: .Some(if keycap_tid == 0u32 && (is_selected || is_lit) { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
-        border_w: if keycap_tid == 0u32 && (is_selected || is_lit) { 2.0 } else { 0.0 },
-        radius: face_r,
-        corners: .Squircle,
+/// Artwork and marks of one key or panel. The click target covers the key only, because the
+/// texture is larger than the key by the space of its glow.
+priv fn draw_surface(mut v: ui.View<Msg>, s: ViewState, p: Palette, t: Stage, sid: oc.core.SurfaceId, slot: SurfaceSlot) {
+    let f = t.z.f
+    let row = slot.row
+    if s.surface_texture(sid) is .Some(tex) {
+        let (x, y, w, h) = slot.frame(t.rig)
+        placed(mut v, "art_${sid.kind.name()}_${sid.number}", t.z.mid_x + x * f, t.z.deck_y + y * f) { mut v =>
+            v.image("i", ui.Size { w: w * f, h: h * f }, ui.ImageId { raw: tex.id })
+        }
+    }
+    let .Some(cid) = s.control_of_surface(sid) else { return }
+    let mid = row.y + row.h * 0.5
+    let w = row.w * t.rig.scale_at(mid) * f
+    let h = (row.h - row.wall) * f
+    let step_x = row.pitch * t.rig.scale_at(mid) * f
+    let step_y = (t.rig.key_bottom.y - t.rig.key_top.y) * f
+    let hit = v.style(ui.Style {
+        bg: .Some(p.transparent.to_ui()),
+        hover_bg: .Some(p.key_hover.to_ui()),
+        radius: row.face_r * f,
     })
-    let face_st = v.style(ui.Style {
-        bg: .Some(if keycap_tid == 0u32 { p.device_display.to_ui() } else { p.transparent.to_ui() }),
-        radius: face_r,
-        corners: .Squircle,
-        clip_children: true,
-    })
-    let inset_box = ui.Insets { left: pad_x, top: pad_top, right: pad_x, bottom: pad_bot, specified: true }
-
-    v.stack("sf_${sl.id.kind.name()}_${sl.id.number}", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, style: slot_st }) { mut v =>
-        if cid_opt is .Some(cid) {
+    placed(mut v, "hit_${sid.kind.name()}_${sid.number}", t.x(slot.u, mid) - w * 0.5, t.y(row.y)) { mut v =>
+        v.stack("key", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: hit }) { mut v =>
             v.on_click(.SelectControl { id: cid })
-            let step_w = if sw > 1.0 { sw + slot_gap } else { 1.0 }
-            let step_h = if sh > 1.0 { sh + slot_gap } else { 1.0 }
             v.on_drag(|ev| match ev.kind {
                 .Start => .Some(Msg.DragControlStart { id: cid }),
-                .Move => {
-                    let dcol = std.f64.round((ev.dx / step_w).to_f64()).to_i64()
-                    let drow = std.f64.round((ev.dy / step_h).to_f64()).to_i64()
-                    .Some(Msg.DragControlMove { id: cid, dcol, drow })
-                },
+                .Move => .Some(Msg.DragControlMove {
+                    id: cid,
+                    dcol: std.f32.round(ev.dx / step_x).to_i64(),
+                    drow: std.f32.round(ev.dy / step_y).to_i64(),
+                }),
                 .End | .Cancel => .Some(Msg.DragControlEnd),
             })
         }
-        // Layer 1: Sculpted beveled 3D molded keycap shell + tight grounded contact shadow.
-        if keycap_tid != 0u32 {
-            v.image("cap3d", ui.Size { w: sw, h: sh }, ui.ImageId { raw: keycap_tid })
-        }
-        // Layer 2: Crisp 2x Retina artwork inset onto the chamfered top plateau.
-        v.col("cap_in", ui.Box { w: .Fixed { pt: sw }, h: .Fixed { pt: sh }, pad: inset_box, align: .Center, justify: .Center }) { mut v =>
-            v.stack("cap_face", ui.Box { w: .Fixed { pt: face_w }, h: .Fixed { pt: face_h }, align: .Center, justify: .Center, style: face_st }) { mut v =>
-                match find_surface_texture(s, sl.id) {
-                    .Some(tex) => {
-                        v.image("img", ui.Size { w: face_w, h: face_h }, ui.ImageId { raw: tex.id })
-                    },
-                    .None => {
-                        oc_symbol(mut v, "plus", "plus", SYMBOL_BOX_LG, SYMBOL_SIZE_LG, 1u8, p.device_key_empty_icon.to_ui())
-                    },
-                }
-                if bevel_tid != 0u32 {
-                    v.image("bevel", ui.Size { w: face_w, h: face_h }, ui.ImageId { raw: bevel_tid })
-                }
-            }
-        }
-        // Layer 3: Razor-crisp selection/press glow hugging the 3D top plateau rim.
-        if (is_selected || is_lit || is_drop) && keyglow_tid != 0u32 {
-            v.image("glow", ui.Size { w: sw, h: sh }, ui.ImageId { raw: keyglow_tid })
-        }
     }
 }
 
-priv fn knob_arc_lit_color(s: ViewState, p: Palette, knob_index: u64, selected: bool, lit: bool) -> (u64, ui.Color) {
-    if lit { return (25u64, p.input_glow.to_ui()) }
+/// Light of the ring of a knob: its own colour on the device, or the accent if it has an action.
+priv fn ring_light(s: ViewState, p: Palette, index: u64, cid: oc.core.ControlId) -> Option<ui.Color> {
+    if s.is_highlighted(cid) || s.is_pressed(cid) { return .Some(p.input_glow.to_ui()) }
     if s.device_settings is .Some(ds) {
-        if ds.knob_lights.mode == .Colors && knob_index < ds.knob_lights.colors.len() {
-            return (25u64, engine_color(ds.knob_lights.colors[knob_index]))
+        if ds.knob_lights.mode == .Colors && index < ds.knob_lights.colors.len() {
+            return .Some(engine_color(ds.knob_lights.colors[index]))
         }
     }
-    if selected { return (18u64, p.accent_line.to_ui()) }
-    if knob_index == 0u64 { return (17u64, p.accent_line.to_ui()) }
-    if s.control_primary_action_name(oc.core.ControlId.new(.Knob, (knob_index + 1u64).to_u8())) is .Some(_) {
-        return (12u64, p.accent_line.to_ui())
-    }
-    (0u64, p.accent_line.to_ui())
+    let is_selected = s.scope == .Control && s.selected_control == .Some(cid)
+    if is_selected || s.control_primary_action_name(cid) is .Some(_) { .Some(p.tick_lit.to_ui()) } else { .None }
 }
 
-/// Continuous shiny glass Touch Bar housing 4 completely flat flush keys (`508 x 54 * s_dev`).
-priv fn draw_glass_touchbar_row(
-    mut v: ui.View<Msg>,
-    s: ViewState,
-    p: Palette,
-    mode: ThemeMode,
-    layout: oc.engine.DeviceLayout,
-    row_items: [oc.engine.SurfaceLayout],
-    target_row_w: f32,
-    bar_h: f32,
-) {
-    let cnt = row_items.len()
-    if cnt == 0u64 { return }
-    let seg_w = target_row_w / cnt.to_f32()
-    let glass_r = DEVICE_PANEL_RADIUS + SPACE_2
-    let glass_st = v.style(ui.Style {
-        bg: .Some(p.device_touchbar_glass.to_ui()),
-        border: .Some(p.rim_whisper.to_ui()),
-        border_w: 1.0,
-        radius: glass_r,
-        corners: .Squircle,
-        clip_children: true,
-    })
-    let div_st = v.style(ui.Style {
-        bg: .Some(p.device_touchbar_div.to_ui()),
-    })
-    let glass_tid = if mode == .Dark { s.tex_touchbar_dark } else { s.tex_touchbar_light }
+priv fn draw_knob(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, t: Stage, index: u64, count: u64, cid: oc.core.ControlId) {
+    let rig = t.rig
+    let f = t.z.f
+    let u = row_center(index, count, rig.knob_pitch)
+    let is_selected = s.scope == .Control && s.selected_control == .Some(cid)
+    let light = ring_light(s, p, index, cid)
+    let is_lit = light.is_some()
+    let ink = light ?? p.tick_near.to_ui()
+    let ring_w = (rig.ring_rx * 2.0 + 8.0) * f
+    let ring_h = (rig.ring_ry * 2.0 + 8.0) * f
+    let cx = t.x(u, rig.knob_y)
+    // The dark deck lights the first half of a ring; the ceramic deck prints the whole ring.
+    let lit_ticks = if !is_lit { 0u64 } else if mode == .Dark && !is_selected { rig.ring_ticks * 14u64 / 19u64 } else { rig.ring_ticks }
+    let near = p.tick_near.to_ui()
+    let far = p.tick_far.to_ui()
+    let halo = p.tick_halo.to_ui()
+    let rest = p.tick_rest.to_ui()
+    let hex = if s.device_settings is .Some(ds) { if ds.knob_lights.mode == .Colors && index < ds.knob_lights.colors.len() { 1u64 } else { 0u64 } } else { 0u64 }
+    let tag = "ring_${mode == .Dark}_${lit_ticks}_${hex}_${s.is_highlighted(cid)}_${ring_w}"
+    placed(mut v, "ring_${cid.number}", cx - ring_w * 0.5, t.y(rig.ring_y) - ring_h * 0.5) { mut v =>
+        v.canvas_static(tag, ui.Size { w: ring_w, h: ring_h }, |mut c| {
+            let last = (rig.ring_ticks - 1u64).to_f32()
+            for i in 0u64..rig.ring_ticks {
+                let k = i.to_f32() / last
+                // From below the left side, over the top, to below the right side.
+                let a = 3.1415927 - rig.ring_dip + (3.1415927 + 2.0 * rig.ring_dip) * k
+                let (ca, sa) = (std.f32.cos(a), std.f32.sin(a))
+                let inner = 1.0 - rig.ring_len / rig.ring_rx
+                let from = ui.canvas.Pt.new(ring_w * 0.5 + rig.ring_rx * inner * ca * f, ring_h * 0.5 + rig.ring_ry * inner * sa * f)
+                let to = ui.canvas.Pt.new(ring_w * 0.5 + rig.ring_rx * ca * f, ring_h * 0.5 + rig.ring_ry * sa * f)
+                let on = i < lit_ticks
+                let shade = if on { ink } else if is_lit { rest } else { ui.Color.over_srgb(near, far, k) }
+                if on && mode == .Dark {
+                    c.line(from, to, ui.canvas.StrokeStyle { width: 5.0 * f, ink: halo, caps: ui.CAP_ROUND })
+                }
+                c.line(from, to, ui.canvas.StrokeStyle { width: 2.05 * f, ink: shade, caps: ui.CAP_ROUND })
+            }
+        })
+    }
+    let sprite = if is_lit { s.rig_textures.knob_lit } else { s.rig_textures.knob }
+    let size = ui.Size { w: KNOB_BOX_W * f, h: KNOB_BOX_H * f }
+    let hit = v.style(ui.Style { bg: .Some(p.transparent.to_ui()) })
+    placed(mut v, "knob_${cid.number}", cx - size.w * 0.5, t.y(rig.knob_y - KNOB_CAP_Y)) { mut v =>
+        v.stack("k", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: hit }) { mut v =>
+            v.on_click(.SelectControl { id: cid })
+            if sprite != 0u32 { v.image("i", size, ui.ImageId { raw: sprite }) }
+        }
+    }
+    let label = text_style(mut v, if is_selected { p.key_ink_accent.to_ui() } else { p.deck_label.to_ui() }, t.z.font(rig.label_pt, ui.FACE_MONO))
+    let label_w = rig.knob_pitch * f
+    placed(mut v, "label_${cid.number}", t.x(u, rig.label_y) - label_w * 0.5, t.y(rig.label_y - 9.0)) { mut v =>
+        v.row("l", ui.Box { w: .Fixed { pt: label_w }, h: .Fixed { pt: 18.0 * f }, align: .Center, justify: .Center }) { mut v =>
+            v.text("t", "CH ${pad_two(cid.number)}", label)
+        }
+    }
+}
 
-    v.stack("glass_touchbar", ui.Box { w: .Fixed { pt: target_row_w }, h: .Fixed { pt: bar_h }, style: glass_st }) { mut v =>
-        v.row("bar_keys", ui.Box { w: .Fixed { pt: target_row_w }, h: .Fixed { pt: bar_h }, gap: 0.0, align: .Center }) { mut v =>
-            for bi in 0u64..cnt {
-                let sl = row_items[bi]
-                let cid_opt = find_control_for_surface(layout, sl.id)
-                let is_sel = match cid_opt {
-                    .Some(cid) => s.scope == .Control && s.selected_control == .Some(cid),
-                    .None => false,
-                }
-                let is_lit = match cid_opt {
-                    .Some(cid) => s.is_highlighted(cid) || s.is_pressed(cid),
-                    .None => false,
-                }
-                let seg_st = v.style(ui.Style {
-                    bg: .Some(if is_sel { p.accent_tint.to_ui() } else { p.transparent.to_ui() }),
-                    border: .Some(if is_sel { p.accent_line.to_ui() } else if is_lit { p.input_glow.to_ui() } else { p.transparent.to_ui() }),
-                    border_w: if is_sel || is_lit { 1.5 } else { 0.0 },
-                    hover_bg: .Some(p.device_touch_bar_hover.to_ui()),
-                    radius: if is_sel || is_lit { DEVICE_PANEL_RADIUS } else { 0.0 },
-                    corners: .Squircle,
-                })
-                let cell_w = if bi > 0u64 { seg_w - 1.0 } else { seg_w }
-                if bi > 0u64 {
-                    v.rect("div_${bi}", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: bar_h * 0.60 }, style: div_st })
-                }
-                v.stack("bar_${sl.id.number}", ui.Box { w: .Fixed { pt: cell_w }, h: .Fixed { pt: bar_h }, align: .Center, justify: .Center, style: seg_st }) { mut v =>
-                    if cid_opt is .Some(cid) {
-                        v.on_click(.SelectControl { id: cid })
-                    }
-                    match find_surface_texture(s, sl.id) {
-                        .Some(tex) => {
-                            v.image("bimg", ui.Size { w: cell_w, h: bar_h }, ui.ImageId { raw: tex.id })
-                        },
-                        .None => {
-                            oc_symbol(mut v, "plus", "plus", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.device_key_empty_icon.to_ui())
-                        },
-                    }
-                }
+/// Accent line around the deck while the settings of the device are open.
+priv fn draw_deck_outline(mut v: ui.View<Msg>, p: Palette, t: Stage) {
+    let rig = t.rig
+    let f = t.z.f
+    let ink = p.accent_line.to_ui()
+    placed(mut v, "deck_outline", t.z.mid_x - RIG_W * 0.5 * f, t.z.deck_y) { mut v =>
+        v.canvas_static("line_${f}", ui.Size { w: RIG_W * f, h: RIG_H * f }, |mut c| {
+            let out: f32 = 5.0
+            let hw = rig.half_w + out
+            let r = rig.corner + out
+            let (top, foot) = (rig.top - out, rig.base + out)
+            let last = ui.canvas.Pt.new(0.0, 0.0)
+            for i in 0u64..69u64 {
+                // Each quarter of the walk turns around one corner, clockwise from the right.
+                let step = i % 68u64
+                let q = step / 17u64
+                let a = (q.to_f32() + (step % 17u64).to_f32() / 16.0) * 1.5707963
+                let sx: f32 = if q == 0u64 || q == 3u64 { 1.0 } else { -1.0 }
+                let cy = if q < 2u64 { foot - r } else { top + r }
+                let u = sx * (hw - r) + r * std.f32.cos(a)
+                let y = cy + r * std.f32.sin(a)
+                let next = ui.canvas.Pt.new((RIG_W * 0.5 + u * rig.scale_at(y)) * f, y * f)
+                if i > 0u64 { c.line(last, next, ui.canvas.StrokeStyle { width: 1.8 * f, ink, caps: ui.CAP_ROUND }) }
+                last = next
+            }
+        })
+    }
+}
+
+pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
+    let .Some(layout) = s.layout else {
+        v.col("canvas", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            oc_empty_state(mut v, p, "no_layout", "Waiting for device layout…")
+        }
+        return
+    }
+    let t = Stage { rig: deck_rig(mode), z }
+    let rig = t.rig
+    let f = z.f
+    v.stack("canvas", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.rig_textures.deck != 0u32 {
+            placed(mut v, "deck", z.mid_x - RIG_W * 0.5 * f, z.deck_y) { mut v =>
+                v.image("i", ui.Size { w: RIG_W * f, h: RIG_H * f }, ui.ImageId { raw: s.rig_textures.deck })
             }
         }
-        if glass_tid != 0u32 {
-            v.image("glass_sheen", ui.Size { w: target_row_w, h: bar_h }, ui.ImageId { raw: glass_tid })
+        if s.scope == .Device { draw_deck_outline(mut v, p, t) }
+        for sl in layout.surfaces {
+            if surface_slot(layout, sl.id, rig) is .Some(slot) { draw_surface(mut v, s, p, t, sl.id, slot) }
         }
-    }
-}
-
-/// Large tilted 3D spun-aluminum cylinder encoder rising above a perspective elliptical 25-tick LED arc.
-priv fn draw_knob_control(
-    mut v: ui.View<Msg>,
-    s: ViewState,
-    p: Palette,
-    mode: ThemeMode,
-    cl: oc.engine.ControlLayout,
-    knob_idx: u64,
-    col_w: f32,
-    s_dev: f32,
-) {
-    let is_selected = s.scope == .Control && s.selected_control == .Some(cl.id)
-    let is_lit = s.is_highlighted(cl.id) || s.is_pressed(cl.id)
-    let arc_w = 114.0 * s_dev
-    let arc_h = 96.0 * s_dev
-    let metal_diam = 98.0 * s_dev
-    let knob_tid = if mode == .Dark { s.tex_knob_dark } else { s.tex_knob_light }
-    let (lit_count, lit_ink) = knob_arc_lit_color(s, p, knob_idx, is_selected, is_lit)
-    let glow_ink = p.knob_arc_glow.to_ui()
-    let off_ink = p.knob_arc_off.to_ui()
-    let mode_tag: u8 = if mode == .Dark { 1u8 } else { 0u8 }
-
-    let fallback_cap_st = v.style(ui.Style {
-        bg: .Some(p.knob_metal_bottom.to_ui()),
-        gradient: .Some(knob_metal_gradient(p)),
-        border: .Some(p.knob_bevel_rim.to_ui()),
-        border_w: 1.0,
-        corners: .Circle,
-    })
-    let ch_st = text_style(
-        mut v,
-        if is_selected { p.device_accent_text.to_ui() } else { p.device_text_secondary.to_ui() },
-        font_mono(),
-    )
-
-    v.col("knob_${cl.id.number}", ui.Box { w: .Fixed { pt: col_w }, h: .Hug, gap: SPACE_2, align: .Center }) { mut v =>
-        v.stack("dial_stack", ui.Box { w: .Fixed { pt: arc_w }, h: .Fixed { pt: arc_h } }) { mut v =>
-            v.on_click(.SelectControl { id: cl.id })
-            // Key includes theme mode and lit count so live theme switching repaints immediately.
-            v.canvas_static("arc_${mode_tag}_${lit_count}", ui.Size { w: arc_w, h: arc_h }, |mut c| {
-                let cx = arc_w * 0.5
-                let cy_base = 56.0 * s_dev
-                let rx_in = 42.5 * s_dev
-                let rx_out = 51.0 * s_dev
-                let ry_in = rx_in * 0.83
-                let ry_out = rx_out * 0.83
-                let start_ang: f32 = -3.9269908
-                let span_ang: f32 = 4.7123890
-                let ticks: u64 = 25u64
-                for ti in 0u64..ticks {
-                    let frac = ti.to_f32() / 24.0
-                    let ang = start_ang + span_ang * frac
-                    let ca = std.f32.cos(ang)
-                    let sa = std.f32.sin(ang)
-                    let p0 = ui.canvas.Pt.new(cx + rx_in * ca, cy_base + ry_in * sa)
-                    let p1 = ui.canvas.Pt.new(cx + rx_out * ca, cy_base + ry_out * sa)
-                    if ti < lit_count {
-                        c.line(p0, p1, ui.canvas.StrokeStyle { width: 5.5 * s_dev, ink: glow_ink, caps: ui.CAP_ROUND })
-                        c.line(p0, p1, ui.canvas.StrokeStyle { width: 2.4 * s_dev, ink: lit_ink, caps: ui.CAP_ROUND })
-                    } else {
-                        c.line(p0, p1, ui.canvas.StrokeStyle { width: 1.9 * s_dev, ink: off_ink, caps: ui.CAP_ROUND })
-                    }
-                }
+        let count = 0u64
+        for c in layout.controls { if c.id.kind == .Knob { count += 1u64 } }
+        let index = 0u64
+        for c in layout.controls {
+            if c.id.kind != .Knob { continue }
+            draw_knob(mut v, s, p, mode, t, index, count, c.id)
+            index += 1u64
+        }
+        if s.touch_bar_control() is .Some(_) {
+            // The swipe strip stands for the page: its gestures change pages.
+            let is_page = s.scope == .Page
+            let st = v.style(ui.Style {
+                bg: .Some(p.transparent.to_ui()),
+                hover_bg: .Some(p.key_hover.to_ui()),
+                border: .Some(if is_page { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
+                border_w: if is_page { z.pt(1.5) } else { 0.0 },
+                corners: .Capsule,
             })
-            v.col("cap_wrap", ui.Box { w: .Fixed { pt: arc_w }, h: .Fixed { pt: arc_h }, align: .Center, justify: .Start }) { mut v =>
-                if knob_tid != 0u32 {
-                    v.image("knob_pbr", ui.Size { w: metal_diam, h: metal_diam }, ui.ImageId { raw: knob_tid })
-                } else {
-                    v.rect("cap_fb", ui.Box { w: .Fixed { pt: metal_diam * 0.72 }, h: .Fixed { pt: metal_diam * 0.72 }, style: fallback_cap_st })
+            let grow: f32 = if is_page { 3.0 } else { 0.0 }
+            let w = (rig.groove_half_w * rig.scale_at(rig.groove_y) + grow) * 2.0 * f
+            let h = (rig.groove_half_h + grow) * 2.0 * f
+            placed(mut v, "strip", z.mid_x - w * 0.5, t.y(rig.groove_y) - h * 0.5) { mut v =>
+                v.row("touch_bar", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
+                    v.on_click(.SelectPage)
                 }
             }
-        }
-        v.text("lbl", "CH ${pad_two(cl.id.number)}", ch_st)
-    }
-}
-
-priv fn should_draw_pocket_bg(s: ViewState, mode: ThemeMode) -> bool {
-    if !(s.bg_texture is .Some(_)) { return false }
-    match s.background {
-        .Some(bs) => match bs.background {
-            .Some(.Image { .. }) => true,
-            .Some(.Color(_)) => mode == .Dark,
-            .None => false,
-        },
-        .None => false,
-    }
-}
-
-/// Center stage holding the crisp 2x Retina wide-landscape 3D CNC StreamDock N4 Pro chassis.
-pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let sb_on = s.shell.panes.sidebar_visible
-    let dock_on = s.shell.panes.inspector_visible
-    let s_dev: f32 = if !sb_on && !dock_on {
-        1.24
-    } else if sb_on && dock_on {
-        0.86
-    } else {
-        0.98
-    }
-    let cw = CHASSIS_BASE_W * s_dev
-    let ch = CHASSIS_BASE_H * s_dev
-    let row_w = 508.0 * s_dev
-    let slot_gap = 10.0 * s_dev
-    let key_h = 79.0 * s_dev
-    let bar_h = 54.0 * s_dev
-    let chassis_tid = if mode == .Dark { s.tex_chassis_dark } else { s.tex_chassis_light }
-
-    v.col("canvas", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(SPACE_12, SPACE_2) }) { mut v =>
-        match s.layout {
-            .None => {
-                oc_empty_state(mut v, p, "no_layout", "Waiting for device layout…")
-            },
-            .Some(layout) => {
-                let ordered = sorted_display_surfaces(layout.surfaces)
-                let row_seen: Vec<u16> = []
-                for sl in ordered {
-                    let already = for ry in row_seen {
-                        if ry == sl.y { break true }
-                    } else {
-                        false
-                    }
-                    if !already { row_seen.push(sl.y) }
-                }
-
-                let fb_body_st = v.style(ui.Style {
-                    bg: .Some(p.device_body.to_ui()),
-                    border: .Some(if s.scope == .Device { p.accent_line.to_ui() } else { p.device_bezel_rim.to_ui() }),
-                    border_w: if s.scope == .Device { 2.0 } else { 1.0 },
-                    radius: DEVICE_BODY_RADIUS,
-                    corners: .Squircle,
-                })
-                let deck_pad = ui.Insets {
-                    left: 96.0 * s_dev,
-                    top: 48.0 * s_dev,
-                    right: 96.0 * s_dev,
-                    bottom: 0.0,
-                    specified: true,
-                }
-                let pocket_h = 232.0 * s_dev
-                let knob_spacer_h = 18.0 * s_dev
-                let groove_spacer_h = 8.0 * s_dev
-                let dev_ring_st = v.style(ui.Style {
-                    bg: .Some(p.transparent.to_ui()),
-                    border: .Some(p.accent_line.to_ui()),
-                    border_w: 2.0,
-                    radius: DEVICE_BODY_RADIUS,
-                    corners: .Squircle,
-                })
-
-                v.stack("device_3d", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch } }) { mut v =>
-                    if chassis_tid != 0u32 {
-                        v.image("chassis_3d", ui.Size { w: cw, h: ch }, ui.ImageId { raw: chassis_tid })
-                    } else {
-                        v.rect("chassis_fb", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, style: fb_body_st })
-                    }
-
-                    v.col("deck_controls", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, pad: deck_pad, gap: 0.0, align: .Center }) { mut v =>
-                        let disp_inner_h = row_w * (layout.display_height.to_f32() / layout.display_width.to_f32())
-                        let pocket_clip_st = v.style(ui.Style {
-                            bg: .Some(p.transparent.to_ui()),
-                            radius: DEVICE_DISPLAY_RADIUS,
-                            corners: .Squircle,
-                            clip_children: true,
-                        })
-                        v.stack("pocket_rows", ui.Box { w: .Fixed { pt: row_w }, h: .Fixed { pt: pocket_h }, align: .Center, justify: .Start, style: pocket_clip_st }) { mut v =>
-                            if should_draw_pocket_bg(s, mode) {
-                                if s.bg_texture is .Some(bt) {
-                                    v.image("bg_img", ui.Size { w: row_w, h: disp_inner_h }, ui.ImageId { raw: bt.id })
-                                }
-                            }
-                            v.col("display", ui.Box { w: .Fixed { pt: row_w }, h: .Fixed { pt: pocket_h }, gap: slot_gap, align: .Center }) { mut v =>
-                                for r_idx in 0u64..row_seen.len() {
-                                    let target_y = row_seen[r_idx]
-                                    let row_items: Vec<oc.engine.SurfaceLayout> = []
-                                    for sl in ordered {
-                                        if sl.y == target_y { row_items.push(sl) }
-                                    }
-                                    let cnt = row_items.len()
-                                    if cnt == 0u64 { continue }
-                                    let is_bar_row = row_items[0u64].id.kind == .BarPanel
-                                    if is_bar_row {
-                                        v.row_ix(r_idx, ui.Box { w: .Fixed { pt: row_w }, h: .Hug, align: .Center }) { mut v =>
-                                            draw_glass_touchbar_row(mut v, s, p, mode, layout, row_items.view_of(), row_w, bar_h)
-                                        }
-                                    } else {
-                                        let total_gap = slot_gap * (cnt - 1u64).to_f32()
-                                        let slot_w = (row_w - total_gap) / cnt.to_f32()
-                                        v.row_ix(r_idx, ui.Box { w: .Fixed { pt: row_w }, h: .Hug, gap: slot_gap, align: .Center }) { mut v =>
-                                            for sl in row_items {
-                                                let cid_opt = find_control_for_surface(layout, sl.id)
-                                                draw_surface_slot(mut v, s, p, mode, sl, cid_opt, slot_w, key_h, slot_gap)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        v.rect("knob_gap", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: knob_spacer_h } })
-
-                        let knob_controls: Vec<oc.engine.ControlLayout> = []
-                        for c in layout.controls {
-                            if c.id.kind == .Knob { knob_controls.push(c) }
-                        }
-                        let knob_cnt = knob_controls.len()
-                        if knob_cnt > 0u64 {
-                            let k_total_gap = slot_gap * (knob_cnt - 1u64).to_f32()
-                            let knob_col_w = (row_w - k_total_gap) / knob_cnt.to_f32()
-                            v.row("knobs_row", ui.Box { w: .Fixed { pt: row_w }, h: .Hug, gap: slot_gap, align: .Start, justify: .Center }) { mut v =>
-                                for ki in 0u64..knob_cnt {
-                                    draw_knob_control(mut v, s, p, mode, knob_controls[ki], ki, knob_col_w, s_dev)
-                                }
-                            }
-                        }
-
-                        if s.touch_bar_control() is .Some(_) {
-                            v.rect("groove_gap", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: groove_spacer_h } })
-                            let tb_sel = s.scope == .Page
-                            let tb_st = v.style(ui.Style {
-                                bg: .Some(if tb_sel { p.accent_tint.to_ui() } else { p.transparent.to_ui() }),
-                                hover_bg: .Some(p.device_touch_bar_hover.to_ui()),
-                                border: .Some(if tb_sel { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
-                                border_w: if tb_sel { 1.5 } else { 0.0 },
-                                corners: .Capsule,
-                            })
-                            v.row("touch_bar", ui.Box { w: .Fixed { pt: 176.0 * s_dev }, h: .Fixed { pt: 14.0 * s_dev }, align: .Center, justify: .Center, style: tb_st }) { mut v =>
-                                v.on_click(.SelectPage)
-                            }
-                        }
-                    }
-
-                    if s.scope == .Device && chassis_tid != 0u32 {
-                        let dev_pad = ui.Insets {
-                            left: 44.0 * s_dev,
-                            top: 18.0 * s_dev,
-                            right: 44.0 * s_dev,
-                            bottom: 42.0 * s_dev,
-                            specified: true,
-                        }
-                        v.col("dev_sel_wrap", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, pad: dev_pad }) { mut v =>
-                            v.rect("dev_sel_ring", ui.Box { w: .Fill, h: .Fill, style: dev_ring_st })
-                        }
-                    }
-                }
-            },
         }
     }
 }

@@ -1,0 +1,224 @@
+/// Metrics and shared controls of the Studio layout: the toolbar, the drawn deck and the cards.
+///
+/// Metrics are in design units. The layout is 688 units high, and `Studio.pt` converts a length
+/// to points, so the whole composition keeps its proportions in each window size.
+namespace oc.app
+
+pub const STUDIO_H: f32 = 688.0
+pub const STUDIO_MIN_W: f32 = 910.0
+pub const STUDIO_SCALE_MIN: f32 = 0.8
+pub const STUDIO_SCALE_MAX: f32 = 1.6
+
+pub const BAR_TOP: f32 = 16.0
+pub const BAR_H: f32 = 43.0
+pub const BAR_RADIUS: f32 = 9.0
+pub const BAR_PAD: f32 = 14.0
+pub const BAR_GAP: f32 = 13.0
+pub const SEARCH_W: f32 = 146.0
+pub const CHIP_H: f32 = 21.0
+
+pub const CARD_W: f32 = 280.0
+pub const CARD_H: f32 = 104.0
+pub const CARD_GAP: f32 = 12.0
+pub const CARD_BOTTOM: f32 = 26.0
+pub const CARD_PAD: f32 = 14.0
+pub const CARD_HEAD_H: f32 = 33.0
+pub const CARD_RADIUS: f32 = 9.0
+
+pub const CELL_H: f32 = 25.0
+pub const CELL_GAP: f32 = 7.5
+pub const CELL_RADIUS: f32 = 5.5
+pub const SEGMENT_INSET: f32 = 2.0
+pub const PREVIEW_TILE: f32 = 57.0
+pub const SWATCH_D: f32 = 15.0
+pub const SWATCH_RING: f32 = 18.5
+pub const HAIRLINE: f32 = 1.0
+
+pub const TYPE_NAME: f32 = 11.7
+pub const TYPE_BODY: f32 = 10.9
+pub const TYPE_SMALL: f32 = 10.2
+pub const GLYPH: f32 = 11.0
+pub const GLYPH_SMALL: f32 = 8.0
+pub const GLYPH_GEAR: f32 = 13.5
+
+/// Vertical middle of the deck body in the deck texture, the same in both appearances.
+const DECK_MIDDLE: f32 = 234.75
+
+@derive(Copy)
+pub struct Studio {
+    /// Points for each design unit.
+    f: f32,
+    /// Middle of the work area.
+    mid_x: f32,
+    /// Top of the deck texture.
+    deck_y: f32,
+}
+
+pub fn studio_of(s: ViewState, w: f32, h: f32) -> Studio {
+    let left = if s.shell.panes.sidebar_visible { s.shell.panes.sidebar_width + 2.0 * STUDIO_GAP } else { 0.0 }
+    let area = w - left
+    let f = std.f32.clamp(std.f32.min(h / STUDIO_H, area / STUDIO_MIN_W), STUDIO_SCALE_MIN, STUDIO_SCALE_MAX)
+    let top = (BAR_TOP + BAR_H) * f
+    let foot = if s.shell.panes.inspector_visible { h - (CARD_BOTTOM + CARD_H) * f } else { h }
+    Studio { f, mid_x: left + area * 0.5, deck_y: half_point((top + foot) * 0.5 - DECK_MIDDLE * f) }
+}
+
+/// Whole pixels of a Retina display keep edges and artwork sharp.
+pub fn half_point(x: f32) -> f32 { std.f32.round(x * 2.0) * 0.5 }
+
+pub fn Studio.pt(z: Studio, units: f32) -> f32 { half_point(units * z.f) }
+
+pub fn Studio.fixed(z: Studio, units: f32) -> ui.Sizing { .Fixed { pt: z.pt(units) } }
+
+pub fn Studio.font(z: Studio, units: f32, face: u8) -> ui.Font { ui.Font { size_pt: units * z.f, face } }
+
+/// Draw `body` in a box at an absolute place of the surrounding stack.
+pub fn placed(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    let pad = ui.Insets { left: half_point(x), top: half_point(y), right: 0.0, bottom: 0.0, specified: true }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad }, body)
+}
+
+/// Floating panel of the toolbar and of the cards.
+pub fn studio_panel_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: Studio, radius: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.studio_panel.to_ui()),
+        border: .Some(p.studio_panel_line.to_ui()),
+        border_w: HAIRLINE,
+        radius: z.pt(radius),
+        shadow_blur: z.pt(14.0),
+        shadow_dy: z.pt(4.0),
+        shadow_alpha: if mode == .Dark { 0.30 } else { 0.13 },
+    })
+}
+
+/// Recessed box of a segmented control, a field or a search box.
+pub fn studio_well_style(mut v: ui.View<Msg>, p: Palette, z: Studio, is_field: bool, pad_x: f32) -> ui.StyleId {
+    let fill = if is_field { p.studio_field } else { p.studio_track }
+    v.style(ui.Style {
+        bg: .Some(fill.to_ui()),
+        border: .Some(if is_field { p.studio_field_line.to_ui() } else { p.transparent.to_ui() }),
+        hover_border: .Some(if is_field { p.studio_panel_line.to_ui() } else { p.transparent.to_ui() }),
+        border_w: if is_field { HAIRLINE } else { 0.0 },
+        radius: z.pt(CELL_RADIUS),
+        pad: ui.Insets.xy(z.pt(pad_x), 0.0),
+    })
+}
+
+/// One segment of a segmented control. It fills the track, or hugs its label.
+pub fn studio_segment(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: Studio, key: str, label: str, selected: bool, fills: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { p.studio_segment.to_ui() } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if selected { p.studio_segment.to_ui() } else { p.hover_row.to_ui() }),
+        radius: z.pt(CELL_RADIUS - 1.0),
+        shadow_blur: if selected { z.pt(3.0) } else { 0.0 },
+        shadow_dy: if selected { z.pt(0.8) } else { 0.0 },
+        shadow_alpha: if !selected { 0.0 } else if mode == .Dark { 0.28 } else { 0.16 },
+        pad: ui.Insets.xy(if fills { 0.0 } else { z.pt(9.5) }, 0.0),
+    })
+    let ink = if selected { p.text_on_segment } else { p.studio_quiet }
+    let txt = text_style(mut v, ink.to_ui(), z.font(TYPE_BODY, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
+    v.row(key, ui.Box { w: if fills { .Fill } else { .Hug }, h: z.fixed(CELL_H - 2.0 * SEGMENT_INSET), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("l", label, txt)
+    }
+}
+
+pub fn studio_track(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, w: ui.Sizing, body: |mut ui.View<Msg>| -> ()) {
+    let st = studio_well_style(mut v, p, z, false, SEGMENT_INSET)
+    v.row(key, ui.Box { w, h: z.fixed(CELL_H), align: .Center, style: st }, body)
+}
+
+/// Button in a card. `.Primary` is the accent button; `.Ghost` has no box in the dark appearance.
+pub fn studio_button(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, label: str, tone: ButtonTone, enabled: bool, move msg: Msg) {
+    let (fill, hover, line, ink) = match tone {
+        .Primary => (p.accent, p.accent_text_hover, p.transparent, p.text_on_accent),
+        .Ghost | .Destructive => (p.studio_ghost, p.hover_icon, p.studio_ghost_line, p.studio_quiet),
+        .Standard => (p.studio_tile, p.studio_tile_hover, p.studio_tile_line, p.text_primary),
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(fill.to_ui()),
+        hover_bg: .Some(if enabled { hover.to_ui() } else { fill.to_ui() }),
+        border: .Some(line.to_ui()),
+        border_w: HAIRLINE,
+        radius: z.pt(CELL_RADIUS),
+        opacity: if enabled { 1.0 } else { 0.42 },
+        group_opacity: !enabled,
+        pad: ui.Insets.xy(z.pt(8.5), 0.0),
+    })
+    let face = if tone == .Primary { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let txt = text_style(mut v, ink.to_ui(), z.font(TYPE_BODY, face))
+    v.row(key, ui.Box { w: .Hug, h: z.fixed(CELL_H), align: .Center, justify: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.text("l", label, txt)
+    }
+}
+
+/// Tile with an outline symbol and a label.
+pub fn studio_tile(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, symbol: str, label: str, enabled: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.studio_tile.to_ui()),
+        hover_bg: .Some(if enabled { p.studio_tile_hover.to_ui() } else { p.studio_tile.to_ui() }),
+        border: .Some(p.studio_tile_line.to_ui()),
+        border_w: HAIRLINE,
+        radius: z.pt(CELL_RADIUS),
+        pad: ui.Insets.xy(z.pt(6.0), 0.0),
+    })
+    let ink = if enabled { p.text_primary } else { p.text_disabled }
+    let txt = text_style(mut v, ink.to_ui(), z.font(TYPE_SMALL, ui.FACE_REGULAR))
+    v.row(key, ui.Box { w: .Fill, h: z.fixed(CELL_H), gap: z.pt(4.0), align: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        oc_symbol(mut v, "s", symbol, z.pt(GLYPH + 1.0), GLYPH * 0.92 * z.f, 1u8, ink.to_ui())
+        // A no-break space keeps the label in one line in the smallest window.
+        v.text("l", label.replace(" ", "\u{a0}"), txt)
+    }
+}
+
+/// Small symbol without a box, for the toolbar and the card headers.
+pub fn studio_glyph(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, symbol: str, size: f32, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.transparent.to_ui()),
+        hover_bg: .Some(p.hover_icon.to_ui()),
+        radius: z.pt(CELL_RADIUS),
+    })
+    v.row(key, ui.Box { w: z.fixed(size + 8.0), h: z.fixed(size + 8.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        oc_symbol(mut v, "s", symbol, z.pt(size + 3.0), size * z.f, 1u8, p.studio_quiet.to_ui())
+    }
+}
+
+/// Colour circle. The selected one has a ring with a gap.
+pub fn studio_swatch(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, fill: ui.Color, selected: bool, move msg: Msg) {
+    let ring = v.style(ui.Style {
+        bg: .Some(p.transparent.to_ui()),
+        border: .Some(if selected { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
+        hover_border: .Some(if selected { p.accent_line.to_ui() } else { p.studio_panel_line.to_ui() }),
+        border_w: HAIRLINE * 1.25,
+        corners: .Circle,
+    })
+    let dot = v.style(ui.Style {
+        bg: .Some(fill),
+        border: .Some(p.studio_swatch_line.to_ui()),
+        border_w: HAIRLINE,
+        corners: .Circle,
+    })
+    let d = if selected { SWATCH_D - 1.5 } else { SWATCH_D }
+    v.row(key, ui.Box { w: z.fixed(SWATCH_RING), h: z.fixed(SWATCH_RING), align: .Center, justify: .Center, style: ring }) { mut v =>
+        v.on_click(move msg)
+        v.rect("dot", ui.Box { w: z.fixed(d), h: z.fixed(d), style: dot })
+    }
+}
+
+/// Card with a quiet title, and a button for the full set of tools behind it.
+pub fn studio_card(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: Studio, key: str, title: str, more: Option<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let st = studio_panel_style(mut v, p, mode, z, CARD_RADIUS)
+    let (ink, face) = if mode == .Dark { (p.studio_quiet, ui.FACE_REGULAR) } else { (p.text_primary, ui.FACE_SEMIBOLD) }
+    let txt = text_style(mut v, ink.to_ui(), z.font(TYPE_BODY, face))
+    let pad = ui.Insets { left: z.pt(CARD_PAD), top: 0.0, right: z.pt(CARD_PAD), bottom: 0.0, specified: true }
+    v.col(key, ui.Box { w: z.fixed(CARD_W), h: z.fixed(CARD_H), pad, style: st }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: z.fixed(CARD_HEAD_H), align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("t", title, txt)
+            if more is .Some(m) { studio_glyph(mut v, p, z, "more", "ellipsis", GLYPH, m.clone()) }
+        }
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: z.pt(CELL_GAP) }, body)
+    }
+}

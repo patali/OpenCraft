@@ -15,86 +15,97 @@ name = "Apps"
 label = "Finder"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "folder"
+icon = "finder"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-2]
 label = "Safari"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "compass"
+icon = "safari"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-3]
 label = "Mail"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "mail"
+icon = "envelope"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-4]
 label = "Calendar"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "calendar"
+icon = "calendar-dots"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-5]
 label = "Notes"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "sticky-note"
+icon = "notepad-lines"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-6]
 label = "Messages"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "message-circle"
+icon = "speech-bubble"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-7]
 label = "Music"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "music"
+icon = "music-note"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-8]
 label = "Photos"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "image"
+icon = "photo-petals"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-9]
 label = "Screenshot"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
-icon = "scan"
+icon = "camera-frame"
 icon_color = "#EDF3F9"
 
 [pages.surfaces.key-face-10]
 label = "More"
 color = "#2D3A4B"
 label_size = 18
-label_color = "#38D9C0"
-icon = "arrow-right"
-icon_color = "#38D9C0"
+label_bold = false
+label_color = "#EDF3F9"
+icon = "more-dots"
+icon_color = "#EDF3F9"
 
 [pages.surfaces.bar-panel-1]
 label = "Volume"
 color = "#151D27"
 label_size = 18
+label_bold = false
 label_color = "#E4EEF8"
 icon = "volume-2"
 icon_color = "#C4D8EA"
@@ -103,6 +114,7 @@ icon_color = "#C4D8EA"
 label = "Apps"
 color = "#151D27"
 label_size = 18
+label_bold = false
 label_color = "#E4EEF8"
 icon = "layout-grid"
 icon_color = "#C4D8EA"
@@ -111,16 +123,18 @@ icon_color = "#C4D8EA"
 label = "Web"
 color = "#151D27"
 label_size = 18
+label_bold = false
 label_color = "#E4EEF8"
-icon = "globe"
+icon = "globe-grid"
 icon_color = "#C4D8EA"
 
 [pages.surfaces.bar-panel-4]
 label = "Mission Control"
 color = "#151D27"
 label_size = 18
+label_bold = false
 label_color = "#E4EEF8"
-icon = "layers"
+icon = "mission-control"
 icon_color = "#C4D8EA"
 
 [pages.bindings.key-1.press]
@@ -219,12 +233,13 @@ application = "Mission Control"
 
 [[pages]]
 id = "520aca67f56e3776"
-name = "Web and system"
+name = "Web"
 
 [pages.surfaces.key-face-1]
 label = "Wikipedia"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "book-text"
 icon_color = "#EDF3F9"
@@ -233,6 +248,7 @@ icon_color = "#EDF3F9"
 label = "Maps"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "map"
 icon_color = "#EDF3F9"
@@ -241,6 +257,7 @@ icon_color = "#EDF3F9"
 label = "Weather"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "cloud-sun"
 icon_color = "#EDF3F9"
@@ -249,6 +266,7 @@ icon_color = "#EDF3F9"
 label = "Reminders"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "list-checks"
 icon_color = "#EDF3F9"
@@ -257,6 +275,7 @@ icon_color = "#EDF3F9"
 label = "Guide"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "life-buoy"
 icon_color = "#EDF3F9"
@@ -265,6 +284,7 @@ icon_color = "#EDF3F9"
 label = "Settings"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "settings"
 icon_color = "#EDF3F9"
@@ -273,6 +293,7 @@ icon_color = "#EDF3F9"
 label = "Calculator"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "calculator"
 icon_color = "#EDF3F9"
@@ -281,6 +302,7 @@ icon_color = "#EDF3F9"
 label = "Activity"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "activity"
 icon_color = "#EDF3F9"
@@ -289,6 +311,7 @@ icon_color = "#EDF3F9"
 label = "Sleep"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#EDF3F9"
 icon = "moon"
 icon_color = "#EDF3F9"
@@ -297,6 +320,7 @@ icon_color = "#EDF3F9"
 label = "Apps"
 color = "#2D3A4B"
 label_size = 18
+label_bold = false
 label_color = "#38D9C0"
 icon = "arrow-left"
 icon_color = "#38D9C0"
@@ -305,6 +329,7 @@ icon_color = "#38D9C0"
 label = "Volume"
 color = "#151D27"
 label_size = 18
+label_bold = false
 label_color = "#E4EEF8"
 icon = "volume-2"
 icon_color = "#C4D8EA"
@@ -313,6 +338,7 @@ icon_color = "#C4D8EA"
 label = "Apps"
 color = "#151D27"
 label_size = 18
+label_bold = false
 label_color = "#E4EEF8"
 icon = "layout-grid"
 icon_color = "#C4D8EA"
@@ -321,16 +347,18 @@ icon_color = "#C4D8EA"
 label = "Web"
 color = "#151D27"
 label_size = 18
+label_bold = false
 label_color = "#E4EEF8"
-icon = "globe"
+icon = "globe-grid"
 icon_color = "#C4D8EA"
 
 [pages.surfaces.bar-panel-4]
 label = "Mission Control"
 color = "#151D27"
 label_size = 18
+label_bold = false
 label_color = "#E4EEF8"
-icon = "layers"
+icon = "mission-control"
 icon_color = "#C4D8EA"
 
 [pages.bindings.key-1.press]

@@ -1,7 +1,7 @@
 /// Frosted Liquid Glass modals and pickers with wrapped swatch grids and native SF Symbols.
 namespace oc.app
 
-priv fn modal_card_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode) -> ui.StyleId {
+pub fn modal_card_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(p.glass_modal.to_ui()),
         border: .Some(p.glass_rim_ink.to_ui()),
@@ -19,7 +19,7 @@ priv fn modal_card_style(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode) -> ui
     })
 }
 
-priv fn modal_overlay_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+pub fn modal_overlay_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(p.modal_dim.to_ui()),
         overlay: true,
@@ -57,16 +57,13 @@ pub fn draw_icon_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: The
     let card_st = modal_card_style(mut v, p, mode)
     let title_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
     let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_caption())
-    let track_st = v.style(ui.Style {
-        bg: .Some(p.bg_field.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
-        corners: .Capsule,
-        pad: ui.Insets.all(SPACE_2),
-    })
+    let track_st = oc_track_style(mut v, p)
+    // A white or black tint can vanish on the cells of an appearance, so those cells invert.
+    let tint = TokenColor { hex: s.selected_icon_color }
+    let vanishes = contrast_ratio(tint, p.glass_modal) < 1.5
     let cell_st = v.style(ui.Style {
-        bg: .Some(p.glass_card.to_ui()),
-        hover_bg: .Some(p.hover_control.to_ui()),
+        bg: .Some(if vanishes { p.text_tertiary.to_ui() } else { p.glass_card.to_ui() }),
+        hover_bg: .Some(if vanishes { p.text_secondary.to_ui() } else { p.hover_control.to_ui() }),
         border: .Some(p.glass_rim_ink.to_ui()),
         border_w: WIDTH_BORDER,
         radius: RADIUS_CARD,

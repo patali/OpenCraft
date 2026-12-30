@@ -87,3 +87,58 @@ test "surface_image renders fill, icon, label, level bar, on frame, and crop" {
         assert oc.core.get_rgb(bg_fit, 50u32, 50u32) == [200u8, 0u8, 0u8]
     }
 }
+
+priv fn alpha_at(img: image.Image, x: u32, y: u32) -> u8 {
+    img.pixels[(y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64 + 3u64]
+}
+
+test "OpenCraft icons rasterize, and the cut part leaves holes" {
+    provide { std.sys.Host } {
+        let set = IconSet.parse(std.sys.Fs.read_text("assets/opencraft-icons.tsv")?)
+        assert set.icons.len() == 18u64
+        for ic in set.icons {
+            assert !ic.body.is_empty()
+            assert draw_icon_rgba(ic, 48u32, Color.white()) is .Some(_)
+        }
+        let whole = IconSet.parse("icon\tsolid\tshapes\t\t<rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" fill=\"currentColor\"/>")
+        let holed = IconSet.parse("icon\tholed\tshapes\t\t<rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" fill=\"currentColor\"/><!--cut--><circle cx=\"12\" cy=\"12\" r=\"4\" fill=\"currentColor\"/>")
+        let .Some(a) = draw_icon_rgba(whole.icons[0], 48u32, Color.white()) else { fail Error.Image { message: "solid" } }
+        let .Some(b) = draw_icon_rgba(holed.icons[0], 48u32, Color.white()) else { fail Error.Image { message: "holed" } }
+        assert alpha_at(a, 24u32, 24u32) == 255u8
+        assert alpha_at(b, 24u32, 24u32) == 0u8
+        assert alpha_at(b, 8u32, 8u32) == 255u8
+    }
+}
+
+test "the window preview keeps a chosen colour and leaves a neutral key to the appearance" {
+    provide { TextRenderer.Bitmap } {
+        assert is_neutral_fill(Color.rgb(0x24u8, 0x2du8, 0x38u8))
+        assert is_neutral_fill(Color.white())
+        assert !is_neutral_fill(Color.black())
+        assert !is_neutral_fill(Color.rgb(0x2bu8, 0x6cu8, 0xb0u8))
+
+        let set = IconSet.empty()
+        let place = PreviewBox { width: 60u32, height: 60u32, icon_side: 24u32, icon_cy: 20u32, label_cy: 44u32, label_scale: 1.0, label_min: 10.0 }
+        let teal = Color.rgb(0x4au8, 0xeeu8, 0xd6u8)
+        let look = PreviewInk { ink: Color.white(), accent: teal, selected: true, stroke: "1.6", outline: false }
+        let content = SurfaceContent.empty()
+        content.base.label = .Some("A")
+        let page = PagePart { picture: .None, fill: .None }
+        let neutral = face_preview(place, content, LabelStyle.empty(), .None, .None, set, .None, page, look)
+        assert neutral.fill is .None
+        assert alpha_at(neutral.layer, 0u32, 0u32) == 0u8
+        let inked = 0u64
+        for i in 0u64..3600u64 {
+            if neutral.layer.pixels[i * 4u64 + 3u64] == 255u8 {
+                assert neutral.layer.pixels[i * 4u64] == teal.r
+                inked += 1u64
+            }
+        }
+        assert inked > 0u64
+
+        let blue = Color.rgb(0x2bu8, 0x6cu8, 0xb0u8)
+        content.base.color = .Some(blue)
+        let coloured = face_preview(place, content, LabelStyle.empty(), .None, .None, set, .None, page, look)
+        assert coloured.fill == .Some(blue)
+    }
+}

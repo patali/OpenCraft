@@ -25,12 +25,19 @@ pub fn build_palette_items(s: ViewState) -> Vec<PaletteItem> {
         PaletteItem { group: "Commands", title: "Open Settings…", msg: .OpenSettings { pane: s.shell.settings_pane } },
         PaletteItem { group: "Commands", title: "Toggle sidebar", msg: .ToggleSidebar },
         PaletteItem { group: "Commands", title: "Toggle inspector", msg: .ToggleInspector },
-        PaletteItem { group: "Commands", title: "Show action library", msg: .SetRightTab { tab: .Library } },
+        PaletteItem { group: "Commands", title: "Show action library", msg: .OpenSheet { sheet: .ActionLibrary } },
         PaletteItem { group: "Commands", title: "Add page…", msg: .OpenAddPage },
         PaletteItem { group: "Commands", title: "Add profile…", msg: .OpenAddProfile },
         PaletteItem { group: "Commands", title: "Add folder…", msg: .OpenAddFolder },
         PaletteItem { group: "Commands", title: "Edit page", msg: .SelectPage },
         PaletteItem { group: "Commands", title: "Edit device settings", msg: .SelectDevice },
+        PaletteItem { group: "Commands", title: "Undo", msg: .Undo },
+        PaletteItem { group: "Commands", title: "Redo", msg: .Redo },
+        PaletteItem { group: "Commands", title: "Copy control", msg: .CopyControl },
+        PaletteItem { group: "Commands", title: "Paste control", msg: .PasteControl },
+        PaletteItem { group: "Commands", title: "Clear control", msg: .ClearControl },
+        PaletteItem { group: "Commands", title: "Use the dark appearance", msg: .SetShellAppearance { appearance: .Dark } },
+        PaletteItem { group: "Commands", title: "Use the light appearance", msg: .SetShellAppearance { appearance: .Light } },
     ]
     for item in cmds {
         if fuzzy_matches(q, item.title) || fuzzy_matches(q, item.group) {
@@ -125,14 +132,14 @@ pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                         let it = items[i]
                         let is_sel = i == s.palette_cursor
                         let rst = v.style(ui.Style {
-                            bg: .Some(if is_sel { p.accent.to_ui() } else { p.transparent.to_ui() }),
-                            hover_bg: .Some(if is_sel { p.accent.to_ui() } else { p.hover_row.to_ui() }),
+                            bg: .Some(if is_sel { p.menu_highlight.to_ui() } else { p.transparent.to_ui() }),
+                            hover_bg: .Some(if is_sel { p.menu_highlight.to_ui() } else { p.hover_row.to_ui() }),
                             radius: RADIUS_CARD,
                             corners: .Squircle,
                             pad: ui.Insets.xy(SPACE_10, SPACE_6),
                         })
-                        let ink = if is_sel { p.text_on_accent.to_ui() } else { p.text_primary.to_ui() }
-                        let sub_ink = if is_sel { p.text_on_accent.to_ui() } else { p.text_tertiary.to_ui() }
+                        let ink = p.text_primary.to_ui()
+                        let sub_ink = if is_sel { p.text_primary.to_ui() } else { p.text_tertiary.to_ui() }
                         let t_st = text_style(mut v, ink, font_body())
                         let g_st = text_style(mut v, sub_ink, font_caption())
                         v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PALETTE_ROW }, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>

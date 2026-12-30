@@ -26,7 +26,6 @@ pub struct TextureSlot {
     id: u32,
     w: u32,
     h: u32,
-    version: u64,
 }
 
 /// Cached GPU texture for one rendered Lucide icon thumbnail inside the icon picker.
@@ -59,6 +58,9 @@ pub enum ActiveModal {
     FillColorPicker,
     TitleColorPicker,
     KnobColorPicker,
+    KeyDesign,
+    ActionDetails,
+    ActionLibrary,
     AddPage,
     RenamePage,
     AddFolder,
@@ -88,7 +90,21 @@ pub struct SurfaceEntry {
     id: oc.core.SurfaceId,
     state: oc.engine.SurfaceState,
     texture: Option<TextureSlot>,
+    /// Marks that the texture shows.
+    look: SurfaceLook,
     dirty: bool,
+}
+
+/// Uploaded textures of the drawn controller, all for one appearance.
+@derive(Copy)
+pub struct RigTextures {
+    mode: Option<ThemeMode> = .None,
+    deck: u32 = 0u32,
+    knob: u32 = 0u32,
+    knob_lit: u32 = 0u32,
+    /// Blank cap of the preview tile.
+    preview: u32 = 0u32,
+    backdrop: u32 = 0u32,
 }
 
 /// Entry stored for one binding on the active location.
@@ -159,8 +175,6 @@ pub struct ViewState {
     statuses: Vec<StatusEntry> = [],
     device_settings: Option<oc.engine.DeviceSettings> = .None,
     background: Option<oc.engine.BackgroundState> = .None,
-    bg_texture: Option<TextureSlot> = .None,
-    bg_dirty: bool = false,
 
     pressed: Vec<oc.core.ControlId> = [],
     highlights: Vec<Highlight> = [],
@@ -198,7 +212,6 @@ pub struct ViewState {
     starters: Vec<StarterOption> = [],
     installed_apps: Vec<InstalledApp> = [],
     apps_loaded: bool = false,
-    surfaces_dirty: bool = false,
     first_start_selected: u64 = 0u64,
 
     // Commands produced by `update` to be executed on the live engine loop.
@@ -214,20 +227,12 @@ pub struct ViewState {
     // Icon picker rendered thumbnail cache and chosen stroke colour.
     icon_thumbs: Vec<IconThumbSlot> = [],
     selected_icon_color: u32 = 0xffffffu32,
-    // Procedural 2x Retina PBR hardware texture IDs (uploaded once, CPU buffers freed).
-    tex_knob_dark: u32 = 0u32,
-    tex_knob_light: u32 = 0u32,
-    tex_key_bevel: u32 = 0u32,
-    tex_touchbar_dark: u32 = 0u32,
-    tex_touchbar_light: u32 = 0u32,
-    tex_backdrop_dark: u32 = 0u32,
-    tex_backdrop_light: u32 = 0u32,
-    tex_chassis_dark: u32 = 0u32,
-    tex_chassis_light: u32 = 0u32,
-    tex_keycap_dark: u32 = 0u32,
-    tex_keycap_light: u32 = 0u32,
-    tex_keyglow_dark: u32 = 0u32,
-    tex_keyglow_light: u32 = 0u32,
+    // Painted controller of the shown appearance.
+    rig_textures: RigTextures = RigTextures {},
+    /// Icon or picture of the selected key, for the preview tile.
+    preview_icon: Option<TextureSlot> = .None,
+    /// Surface that `preview_icon` shows.
+    preview_of: Option<oc.core.SurfaceId> = .None,
     // Drag-and-drop state for canvas keys and sidebar pages.
     drag_control: Option<oc.core.ControlId> = .None,
     drag_target_control: Option<oc.core.ControlId> = .None,
@@ -272,6 +277,40 @@ pub fn ViewState.surface_entry_idx(s: ViewState, sid: oc.core.SurfaceId) -> Opti
         if s.surfaces[i].id == sid { return .Some(i) }
     }
     .None
+}
+
+/// Control that shows its state on a surface.
+pub fn ViewState.control_of_surface(s: ViewState, sid: oc.core.SurfaceId) -> Option<oc.core.ControlId> {
+    if s.layout is .Some(l) {
+        for c in l.controls {
+            if c.surface == .Some(sid) { return .Some(c.id) }
+        }
+    }
+    .None
+}
+
+pub fn ViewState.surface_texture(s: ViewState, sid: oc.core.SurfaceId) -> Option<TextureSlot> {
+    for e in s.surfaces {
+        if e.id == sid { return e.texture }
+    }
+    .None
+}
+
+/// Marks that a surface must show now.
+pub fn ViewState.surface_look(s: ViewState, sid: oc.core.SurfaceId) -> SurfaceLook {
+    let .Some(cid) = s.control_of_surface(sid) else { return SurfaceLook.plain() }
+    SurfaceLook {
+        selected: s.scope == .Control && s.selected_control == .Some(cid),
+        pressed: s.is_highlighted(cid) || s.is_pressed(cid),
+        drop_target: s.drag_target_control == .Some(cid) && s.drag_control != .Some(cid),
+    }
+}
+
+/// Gesture that the action card edits.
+pub fn ViewState.edited_gesture(s: ViewState, cid: oc.core.ControlId) -> oc.engine.GestureKind {
+    if s.selected_gesture is .Some(g) { return g }
+    let gs = gestures_for_control(s, cid)
+    if gs.len() > 0u64 { gs[0u64] } else { .Press }
 }
 
 pub fn ViewState.binding_for(s: ViewState, bid: oc.engine.BindingId) -> Option<view oc.engine.BindingState> from { s } {
@@ -487,15 +526,6 @@ pub fn display_control_label(cid: oc.core.ControlId) -> str {
     }
 }
 
-/// True when the active binding for `(cid, g)` has an assigned action.
-pub fn ViewState.gesture_has_action(s: ViewState, cid: oc.core.ControlId, g: oc.engine.GestureKind) -> bool {
-    let bid = s.active_binding_id(cid, g)
-    match s.binding_for(bid) {
-        .Some(bs) => bs.action is .Some(_),
-        .None => false,
-    }
-}
-
 /// Short human name of the first assigned action on `cid`, if any (used for knob captions).
 pub fn ViewState.control_primary_action_name(s: ViewState, cid: oc.core.ControlId) -> Option<str> {
     let gs = gestures_for_control(s, cid)
@@ -594,15 +624,16 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
                         id: sid,
                         state: move surface,
                         texture: .None,
+                        look: SurfaceLook.plain(),
                         dirty: true,
                     })
                 },
             }
-            s.surfaces_dirty = true
         },
         .Background(background) => {
             s.background = .Some(move background)
-            s.bg_dirty = true
+            // Faces without a colour show the page background.
+            for i in 0u64..s.surfaces.len() { s.surfaces[i].dirty = true }
         },
         .Firmware(version) => {
             s.firmware = move version

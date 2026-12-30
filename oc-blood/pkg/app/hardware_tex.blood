@@ -1,948 +1,900 @@
-/// Crisp 2x Retina procedural 3D PBR hardware textures matching Scheme A (Light)
-/// and Scheme B (Dark). Temporary CPU RGBA8 buffers are dropped immediately after GPU upload.
+/// Painter of the drawn controller. Each texture is computed from the geometry of `DeckRig`
+/// and from the material ramps below, so the deck, the keys and the hit targets always agree.
+///
+/// Colours here are materials (aluminium, keycap, glass), not interface tokens: the tokens of
+/// the interface stay in `theme.blood`.
 namespace oc.app
 
-priv fn clamp01(x: f32) -> f32 {
-    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+/// Pixels for each design unit. A window of the default size shows the deck without resampling.
+pub const RIG_PX: f32 = 2.5
+const KNOB_PX: f32 = 3.0
+/// Size of the backdrop, in design units. The window stretches it over its whole area.
+pub const BACKDROP_W: f32 = 1024.0
+pub const BACKDROP_H: f32 = STUDIO_H
+
+@derive(Copy)
+priv struct Tone { r: f32, g: f32, b: f32 }
+
+@derive(Copy)
+priv struct Paint { c: Tone, a: f32 }
+
+priv fn tone(hex: u32) -> Tone {
+    Tone {
+        r: ((hex >> 16u32) & 0xffu32).to_f32() / 255.0,
+        g: ((hex >> 8u32) & 0xffu32).to_f32() / 255.0,
+        b: (hex & 0xffu32).to_f32() / 255.0,
+    }
 }
 
-priv fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let span = e1 - e0
-    if span <= 0.00001 { return if x >= e1 { 1.0 } else { 0.0 } }
-    let t = clamp01((x - e0) / span)
+priv fn mix(a: Tone, b: Tone, t: f32) -> Tone {
+    Tone { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t }
+}
+
+priv fn scaled(a: Tone, k: f32) -> Tone {
+    Tone { r: a.r * k, g: a.g * k, b: a.b * k }
+}
+
+priv fn luma(a: Tone) -> f32 {
+    0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b
+}
+
+/// Colour of a material at `x` between `(position, colour)` stops in rising order.
+priv fn ramp(stops: [(f32, u32)], x: f32) -> Tone {
+    let n = stops.len()
+    if x <= stops[0u64].0 { return tone(stops[0u64].1) }
+    for i in 1u64..n {
+        if x < stops[i].0 {
+            let lo = stops[i - 1u64]
+            let hi = stops[i]
+            return mix(tone(lo.1), tone(hi.1), (x - lo.0) / (hi.0 - lo.0))
+        }
+    }
+    tone(stops[n - 1u64].1)
+}
+
+priv fn over(dst: Paint, src: Tone, alpha: f32) -> Paint {
+    if alpha <= 0.0 { return dst }
+    let keep = dst.a * (1.0 - alpha)
+    let total = alpha + keep
+    Paint { c: mix(dst.c, src, alpha / total), a: total }
+}
+
+priv fn unit(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+
+priv fn ease(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = unit((x - e0) / (e1 - e0))
     t * t * (3.0 - 2.0 * t)
 }
 
-priv fn to_u8_clamped(v: f32) -> u8 {
-    let c = clamp01(v)
-    let n = (c * 255.0 + 0.5).to_i32()
-    if n < 0 { 0u8 } else if n > 255 { 255u8 } else { n.to_u8() }
+/// Bell curve that is 1 at 0 and has the given spread.
+priv fn bell(x: f32, spread: f32) -> f32 {
+    std.f32.exp(-(x * x) / (2.0 * spread * spread))
 }
 
-priv fn push_rgba(mut buf: Vec<u8>, r: f32, g: f32, b: f32, a: f32) {
-    buf.push(to_u8_clamped(r))
-    buf.push(to_u8_clamped(g))
-    buf.push(to_u8_clamped(b))
-    buf.push(to_u8_clamped(a))
-}
-
-priv fn dist2(dx: f32, dy: f32) -> f32 {
-    std.f64.sqrt((dx * dx + dy * dy).to_f64()).to_f32()
-}
+/// Coverage of a pixel at signed distance `sd`, for `px` pixels for each unit.
+priv fn cover(sd: f32, px: f32) -> f32 { unit(0.5 - sd * px) }
 
 @overflow(wrap)
-priv fn hash_grain(x: u32, y: u32) -> f32 {
+priv fn grain(x: u32, y: u32) -> f32 {
     let h = x * 374761393u32 + y * 668265263u32
     let h2 = (h ^ (h >> 13u32)) * 1274126177u32
-    let h3 = (h2 ^ (h2 >> 16u32)) & 255u32
-    (h3.to_f32() / 255.0) - 0.5
+    let h3 = (h2 ^ (h2 >> 16u32)) & 0xffffu32
+    h3.to_f32() / 65535.0 - 0.5
 }
 
-priv fn blend_over(
-    dr: f32, dg: f32, db: f32, da: f32,
-    sr: f32, sg: f32, sb: f32, sa: f32,
-) -> (f32, f32, f32, f32) {
-    let inv = 1.0 - sa
-    let na = sa + da * inv
-    if na <= 0.0001 {
-        return (0.0, 0.0, 0.0, 0.0)
+@derive(Copy)
+priv struct Slab { hw: f32, y0: f32, y1: f32, r: f32 }
+
+priv fn slab_sd(s: Slab, u: f32, y: f32) -> f32 {
+    let qx = std.f32.abs(u) - (s.hw - s.r)
+    let qy = std.f32.abs(y - (s.y0 + s.y1) * 0.5) - ((s.y1 - s.y0) * 0.5 - s.r)
+    let ox = std.f32.max(qx, 0.0)
+    let oy = std.f32.max(qy, 0.0)
+    let inner = std.f32.min(std.f32.max(qx, qy), 0.0)
+    std.f32.sqrt(ox * ox + oy * oy) + inner - s.r
+}
+
+/// Outward direction of the nearest edge of the slab.
+priv fn slab_normal(s: Slab, u: f32, y: f32) -> (f32, f32) {
+    let cy = (s.y0 + s.y1) * 0.5
+    let qx = std.f32.abs(u) - (s.hw - s.r)
+    let qy = std.f32.abs(y - cy) - ((s.y1 - s.y0) * 0.5 - s.r)
+    let sx: f32 = if u < 0.0 { -1.0 } else { 1.0 }
+    let sy: f32 = if y < cy { -1.0 } else { 1.0 }
+    if qx > 0.0 && qy > 0.0 {
+        let len = std.f32.sqrt(qx * qx + qy * qy)
+        return (sx * qx / len, sy * qy / len)
     }
-    let nr = (sr * sa + dr * da * inv) / na
-    let ng = (sg * sa + dg * da * inv) / na
-    let nb = (sb * sa + db * da * inv) / na
-    (nr, ng, nb, na)
+    if qx > qy { (sx, 0.0) } else { (0.0, sy) }
 }
 
-priv fn squircle_sdf(px: f32, py: f32, hx: f32, hy: f32, rad: f32) -> f32 {
-    let qx = (if px < 0.0 { -px } else { px }) - (hx - rad)
-    let qy = (if py < 0.0 { -py } else { py }) - (hy - rad)
-    let ox = if qx > 0.0 { qx } else { 0.0 }
-    let oy = if qy > 0.0 { qy } else { 0.0 }
-    let outer = if ox > 0.0 && oy > 0.0 && rad > 1.5 {
-        let ux = (ox / rad).to_f64()
-        let uy = (oy / rad).to_f64()
-        let s = std.f64.pow(ux, 2.7) + std.f64.pow(uy, 2.7)
-        (std.f64.pow(s, 1.0 / 2.7).to_f32()) * rad
+/// Lower edge of the slab at `u`, along its rounded corners.
+priv fn slab_bottom(s: Slab, u: f32) -> f32 {
+    let over_corner = std.f32.max(std.f32.abs(u) - (s.hw - s.r), 0.0)
+    let k = std.f32.min(over_corner, s.r)
+    s.y1 - s.r + std.f32.sqrt(s.r * s.r - k * k)
+}
+
+priv fn store(mut out: [u8], at: u64, p: Paint, noise: f32) {
+    let n = noise / 255.0
+    out[at] = (unit(p.c.r + n) * 255.0 + 0.5).to_u8()
+    out[at + 1u64] = (unit(p.c.g + n) * 255.0 + 0.5).to_u8()
+    out[at + 2u64] = (unit(p.c.b + n) * 255.0 + 0.5).to_u8()
+    out[at + 3u64] = (unit(p.a) * 255.0 + 0.5).to_u8()
+}
+
+/// Part of the drawn controller that one texture shows.
+@derive(Copy)
+priv enum Subject {
+    Deck,
+    Knob { lit: bool },
+    PreviewTile,
+    Backdrop,
+}
+
+priv fn shade(what: Subject, rig: DeckRig, mode: ThemeMode, x: f32, y: f32) -> Paint {
+    match what {
+        .Deck => deck_paint(rig, mode, x / RIG_PX - RIG_W * 0.5, y / RIG_PX),
+        .Knob { lit } => knob_paint(rig, mode, lit, x / KNOB_PX - KNOB_BOX_W * 0.5, y / KNOB_PX - KNOB_CAP_Y),
+        .PreviewTile => preview_paint(mode, x / PREVIEW_PX, y / PREVIEW_PX),
+        .Backdrop => backdrop_paint(mode, x - BACKDROP_W * 0.5, y),
+    }
+}
+
+/// Paint `w * h` straight-alpha pixels, with one row in each parallel task. `grit` is the noise
+/// in steps of 1/255: it hides the bands of a slow gradient.
+priv fn paint(what: Subject, mode: ThemeMode, w: u32, h: u32, grit: f32) -> image.Image needs { std.tasks.Tasks } {
+    let rig = deck_rig(mode)
+    let px: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    std.tasks.par_for_chunks_mut(mut px, w.to_u64() * 4u64, |row, mut out| {
+        let y = row.to_f32() + 0.5
+        for i in 0u32..w {
+            let p = shade(what, rig, mode, i.to_f32() + 0.5, y)
+            store(mut out, i.to_u64() * 4u64, p, grain(i, row.to_u32()) * grit)
+        }
+    })
+    image.Image { w, h, pixels: px }
+}
+
+// --- Materials: nordic slate ---------------------------------------------------------------
+
+const SLATE_FACE_MID: [(f32, u32); 4] = [(20.0, 0xa7b8c7u32), (289.0, 0x62717fu32), (334.0, 0x556576u32), (419.0, 0x4c5b6au32)]
+const SLATE_FACE_EDGE: [(f32, u32); 6] = [(20.0, 0x7b8fa1u32), (64.0, 0x718293u32), (164.0, 0x617181u32), (264.0, 0x50606fu32), (364.0, 0x455261u32), (426.0, 0x3e4c59u32)]
+const SLATE_FRONT: [(f32, u32); 8] = [(0.0, 0x34424fu32), (1.0, 0x283541u32), (3.0, 0x29333du32), (5.0, 0x131d26u32), (8.0, 0x0e151fu32), (13.0, 0x0d131cu32), (18.0, 0x0b1117u32), (22.0, 0x050a0eu32)]
+const SLATE_POCKET_TOP: [(f32, u32); 7] = [(0.0, 0x4b5a65u32), (2.5, 0x5d6b75u32), (5.0, 0x313e46u32), (7.0, 0x11181eu32), (15.0, 0x141b22u32), (21.0, 0x333d48u32), (26.0, 0x47535fu32)]
+const SLATE_POCKET_SIDE: [(f32, u32); 9] = [(0.0, 0x28333eu32), (2.0, 0x313b44u32), (4.0, 0x35414au32), (6.0, 0x2b363fu32), (9.0, 0x29333cu32), (12.0, 0x3a4651u32), (16.0, 0x39464fu32), (21.0, 0x3a4651u32), (26.0, 0x3e4a55u32)]
+const SLATE_POCKET_BOTTOM: [(f32, u32); 8] = [(0.0, 0x202c36u32), (2.0, 0x2d3944u32), (4.5, 0x3e4a58u32), (6.5, 0x6c7b88u32), (8.5, 0x7c8a97u32), (10.5, 0x56626du32), (12.5, 0x39434eu32), (14.5, 0x323a45u32)]
+const SLATE_FLOOR: [(f32, u32); 4] = [(60.0, 0x47535fu32), (100.0, 0x44505eu32), (180.0, 0x363f49u32), (270.0, 0x2e3742u32)]
+const SLATE_KEY_FACE: [(f32, u32); 8] = [(0.0, 0x566470u32), (1.0, 0x506070u32), (3.0, 0x3f4e5cu32), (8.0, 0x42515fu32), (18.0, 0x485563u32), (39.0, 0x4d5a69u32), (55.0, 0x505d6bu32), (60.0, 0x495764u32)]
+const SLATE_KEY_WALL: [(f32, u32); 4] = [(0.0, 0x2c3843u32), (1.0, 0x222d37u32), (3.0, 0x0e161du32), (6.0, 0x0a0f14u32)]
+const SLATE_CAP: [(f32, u32); 19] = [
+    (0.0, 0x8a939au32), (20.0, 0xabb4bbu32), (40.0, 0xc4cbd1u32), (60.0, 0xd1d6dcu32), (80.0, 0xd8dbe0u32),
+    (100.0, 0xd1d6dcu32), (120.0, 0xbac3c7u32), (140.0, 0x98a0a6u32), (160.0, 0x878f97u32), (180.0, 0x808990u32),
+    (200.0, 0x8c949bu32), (220.0, 0xb7c0c8u32), (240.0, 0xd9dce1u32), (260.0, 0xdadce1u32), (280.0, 0xc8ced2u32),
+    (300.0, 0xa6afb6u32), (320.0, 0x868f96u32), (340.0, 0x808991u32), (360.0, 0x8a939au32),
+]
+const SLATE_BARREL: [(f32, u32); 9] = [(-1.0, 0x3a4853u32), (-0.93, 0x52636bu32), (-0.75, 0x29323bu32), (-0.45, 0x414c54u32), (-0.12, 0x6c7b81u32), (0.15, 0x5c6a72u32), (0.5, 0x2a343du32), (0.85, 0x39444cu32), (1.0, 0x1c242cu32)]
+
+// --- Materials: ceramic silver -------------------------------------------------------------
+
+const SILVER_FACE: [(f32, u32); 5] = [(-260.0, 0xefefeeu32), (-140.0, 0xe6e6e6u32), (0.0, 0xdcdcdcu32), (140.0, 0xd0d0cfu32), (260.0, 0xc6c6c4u32)]
+const SILVER_FRONT: [(f32, u32); 7] = [(0.0, 0x92918eu32), (2.6, 0x868582u32), (3.8, 0xb0aea7u32), (10.0, 0xa9a79fu32), (18.0, 0x9c9a92u32), (24.0, 0x8c8a82u32), (28.5, 0x79776eu32)]
+const SILVER_POCKET_TOP: [(f32, u32); 5] = [(0.0, 0x979591u32), (3.0, 0x908d88u32), (6.0, 0x8a8a85u32), (10.0, 0xacaba8u32), (16.0, 0xd5d5d2u32)]
+const SILVER_POCKET_LEFT: [(f32, u32); 6] = [(0.0, 0xc0bab5u32), (2.0, 0x9b8e86u32), (6.0, 0x99918au32), (10.0, 0xbbbab5u32), (14.0, 0xdcdad6u32), (18.0, 0xd9d8d5u32)]
+const SILVER_POCKET_RIGHT: [(f32, u32); 6] = [(0.0, 0xb6b5b2u32), (3.0, 0xcbccc8u32), (6.0, 0xdbdbd8u32), (9.0, 0xf3f2f0u32), (13.0, 0xe8e8e6u32), (18.0, 0xdcdbd8u32)]
+const SILVER_POCKET_BOTTOM: [(f32, u32); 6] = [(0.0, 0x9d9e98u32), (1.5, 0xa8a9a3u32), (3.0, 0xc6c6c1u32), (5.0, 0xdededau32), (8.0, 0xe6e6e2u32), (13.0, 0xd9d8d5u32)]
+const SILVER_KEY_WALL: [(f32, u32); 4] = [(0.0, 0xdad2c9u32), (2.0, 0xc6beb2u32), (5.0, 0xaca496u32), (8.4, 0x8d8477u32)]
+const SILVER_CAP: [(f32, u32); 19] = [
+    (0.0, 0xf0f0eeu32), (20.0, 0xefeeedu32), (40.0, 0xebeaecu32), (60.0, 0xdadadau32), (80.0, 0xc6c6c5u32),
+    (100.0, 0xb3b1b2u32), (120.0, 0xafaeadu32), (140.0, 0xc0c2c0u32), (160.0, 0xd9d9d6u32), (180.0, 0xebece7u32),
+    (200.0, 0xf7f8f6u32), (220.0, 0xf1f1efu32), (240.0, 0xe1e2e3u32), (260.0, 0xcfcfcfu32), (280.0, 0xb8b8b8u32),
+    (300.0, 0xbcbebdu32), (320.0, 0xd8d9d8u32), (340.0, 0xe6e6e4u32), (360.0, 0xf0f0eeu32),
+]
+const SILVER_BARREL: [(f32, u32); 7] = [(-1.0, 0x9a989au32), (-0.88, 0xb6b4b7u32), (-0.5, 0x9a9896u32), (-0.1, 0xb9b8b5u32), (0.3, 0x8b8a86u32), (0.75, 0x6d6c6au32), (1.0, 0x55544fu32)]
+
+// --- Accent light --------------------------------------------------------------------------
+
+priv fn glow_tone(mode: ThemeMode) -> Tone {
+    match mode { .Dark => tone(0x43e8d0u32), .Light => tone(0xf0503au32) }
+}
+
+// --- Keycaps -------------------------------------------------------------------------------
+
+/// Give the material `c` the hue of `tint`. `base` is the luminance of the plain face.
+priv fn recoloured(c: Tone, tint: Option<Tone>, base: f32) -> Tone {
+    let .Some(k) = tint else { return c }
+    let gain = luma(c) / base
+    mix(scaled(k, std.f32.min(gain, 1.0)), tone(0xffffffu32), unit((gain - 1.0) * 0.45))
+}
+
+/// Paint one blank keycap over `under`. `lx` and `ly` are positions from the top centre of the
+/// key; a `tint` replaces the material colour and keeps its light and shade.
+priv fn keycap(under: Paint, row: KeyRow, mode: ThemeMode, lx: f32, ly: f32, tint: Option<Tone>) -> Paint {
+    let body = Slab { hw: row.w * 0.5, y0: 0.0, y1: row.h, r: row.face_r + 0.8 }
+    let body_sd = slab_sd(body, lx, ly)
+    if body_sd > 12.0 { return under }
+    let inset = (row.side_r - row.side_l) * 0.5
+    let face = Slab { hw: row.w * 0.5 - (row.side_l + row.side_r) * 0.5, y0: 0.3, y1: row.h - row.wall, r: row.face_r }
+    let fx = lx + inset
+    let face_sd = slab_sd(face, fx, ly)
+    let t = ly - slab_bottom(face, std.f32.clamp(fx, -face.hw, face.hw))
+    let (nx, ny) = slab_normal(face, fx, ly)
+    let depth = -face_sd
+    let across = lx / body.hw
+
+    let shade: Tone = match mode {
+        .Dark => {
+            let c = mix(ramp(SLATE_KEY_FACE, ly), tone(0x5e6c7au32), 0.14 * bell(across + 0.35, 0.5) * ease(6.0, 22.0, ly))
+            // The bevel catches the light from above and loses it at the lower edge.
+            let lit = unit(-ny * 0.62 - nx * 0.20) * (1.0 - ease(0.4, 2.0, depth))
+            let lost = unit(ny * 0.7 + std.f32.abs(nx) * 0.25) * (1.0 - ease(0.0, 5.0, depth))
+            mix(mix(c, tone(0x9fb0beu32), lit), tone(0x303b46u32), lost * 0.55)
+        },
+        .Light => {
+            let c = mix(tone(0xe6e3d8u32), tone(0xefebe1u32), unit(across * 0.5 + 0.5))
+            let c = mix(c, tone(0xdedacfu32), 0.45 * ease(0.45, 1.0, ly / face.y1))
+            let lit = unit(-ny * 0.8 - nx * 0.35) * (1.0 - ease(0.5, 3.0, depth))
+            let lost = unit(ny * 0.55 + nx * 0.35) * (1.0 - ease(0.2, 3.5, depth))
+            mix(mix(c, tone(0xfbf9f3u32), lit * 0.85), tone(0xcfc9bdu32), lost * 0.6)
+        },
+    }
+    let wall: Tone = match mode {
+        .Dark => mix(ramp(SLATE_KEY_WALL, t), tone(0x0d121bu32), ease(-4.0, 0.0, -t)),
+        .Light => {
+            let front = ramp(SILVER_KEY_WALL, t)
+            let side = if lx > 0.0 { tone(0xc6beb3u32) } else { tone(0xd6d0c6u32) }
+            let side = mix(side, tone(0xa1988bu32), ease(row.h * 0.55, row.h, ly))
+            let (_, down) = slab_normal(body, lx, ly)
+            mix(side, front, unit(down) * unit(down))
+        },
+    }
+    let (reach, dark): (f32, f32) = match mode { .Dark => (9.0, 0.62), .Light => (5.0, 0.42) }
+    let cast = slab_sd(body, lx, ly - reach * 0.35)
+    let p = over(under, if mode == .Dark { tone(0x04070au32) } else { tone(0x4a443du32) }, dark * (1.0 - ease(-2.0, reach, cast)))
+    // The outline separates the cap from the floor of the pocket.
+    let rim = if mode == .Dark { tone(0x080c11u32) } else { tone(0x57514au32) }
+    let rim_sd = if mode == .Dark { body_sd - 0.5 } else { slab_sd(body, lx + 0.35, ly - 0.45) - 0.75 }
+    let p = over(p, rim, cover(rim_sd, RIG_PX) * 0.92)
+    let base: f32 = if mode == .Dark { 0.355 } else { 0.885 }
+    let p = over(p, recoloured(wall, tint, base), cover(body_sd, RIG_PX))
+    over(p, recoloured(shade, tint, base), cover(face_sd, RIG_PX))
+}
+
+// --- Glass touch bar -----------------------------------------------------------------------
+
+pub const RIG_PANELS: u64 = 4u64
+pub const RIG_COLUMNS: u64 = 5u64
+pub const RIG_KNOBS: u64 = 4u64
+
+priv fn glass_slab(rig: DeckRig) -> Slab {
+    let row = rig.bar
+    Slab { hw: row.pitch * RIG_PANELS.to_f32() * 0.5, y0: row.y, y1: row.y + row.h - row.wall, r: row.face_r }
+}
+
+/// Strength of the white light that the glass reflects at a point.
+priv fn glass_light(g: Slab, u: f32, y: f32) -> f32 {
+    let depth = -slab_sd(g, u, y)
+    if depth < 0.0 { return 0.0 }
+    let v = (y - g.y0) / (g.y1 - g.y0)
+    let x = u / g.hw
+    // The softbox of the studio: a crisp lower edge that sags towards the middle of the bar.
+    let sag = 0.40 + 0.07 * (1.0 - x * x)
+    let inside = 1.0 - ease(sag - 0.012, sag + 0.012, v)
+    let box = inside * (0.07 + 0.11 * unit(v / sag)) * (0.55 + 0.45 * bell(x + 0.28, 0.55))
+    // A second window throws a slanted streak across the whole thickness.
+    let s = x + (v - 0.5) * 0.10
+    let streak = 0.055 * (ease(-0.66, -0.655, s) - ease(-0.50, -0.495, s)) + 0.035 * (ease(-0.475, -0.47, s) - ease(-0.44, -0.435, s))
+    box + streak * ease(0.0, 0.25, v)
+}
+
+priv fn glass_bar(under: Paint, rig: DeckRig, mode: ThemeMode, u: f32, y: f32) -> Paint {
+    let row = rig.bar
+    let g = glass_slab(rig)
+    let body = Slab { hw: g.hw + row.side_l, y0: g.y0 - 0.6, y1: row.y + row.h, r: g.r + row.side_l }
+    let body_sd = slab_sd(body, u, y)
+    if body_sd > 14.0 { return under }
+    let face_sd = slab_sd(g, u, y)
+    let depth = -face_sd
+    let (nx, ny) = slab_normal(g, u, y)
+    let v = (y - g.y0) / (g.y1 - g.y0)
+    let x = u / g.hw
+
+    let cast = slab_sd(body, u, y - 3.0)
+    let (dark, reach): (f32, f32) = match mode { .Dark => (0.62, 9.0), .Light => (0.46, 8.0) }
+    let p = over(under, tone(0x05080bu32), dark * (1.0 - ease(-2.0, reach, cast)))
+    // Polished edge of the slab: dark, with a thin line of light where it meets the face.
+    let t = y - slab_bottom(g, std.f32.clamp(u, -g.hw, g.hw))
+    let edge = mix(tone(0x1b232bu32), tone(0x07090cu32), ease(0.0, 0.7, ny))
+    let edge = mix(edge, tone(0x4b5966u32), unit(ny) * (1.0 - ease(0.0, 1.6, t)))
+    let p = over(p, edge, cover(body_sd, RIG_PX))
+
+    let c = mix(tone(0x171e26u32), tone(0x080b0fu32), ease(0.0, 0.55, v))
+    let c = mix(c, tone(0x131a21u32), ease(0.62, 1.0, v))
+    let c = mix(c, tone(0xe9f2fau32), glass_light(g, u, y))
+    // Bevelled rim: bright above, faint below.
+    let rim = 1.0 - ease(0.25, 1.1, depth)
+    let bright = unit(-ny) * (0.40 + 0.45 * bell(x + 0.25, 0.42)) + unit(ny) * 0.16 + std.f32.abs(nx) * 0.22
+    let c = mix(c, tone(0xf4faffu32), rim * unit(bright))
+    // Fine dividers that fade at both ends, engraved behind the glass.
+    let cell = u / row.pitch + RIG_PANELS.to_f32() * 0.5
+    let nearest = std.f32.round(cell)
+    let is_divider = nearest > 0.5 && nearest < RIG_PANELS.to_f32() - 0.5
+    let off = (cell - nearest) * row.pitch
+    let fade = ease(0.10, 0.34, v) * (1.0 - ease(0.66, 0.90, v))
+    let c = if is_divider { mix(c, tone(0xc9d8e6u32), cover(std.f32.abs(off) - 0.3, RIG_PX) * fade * 0.34) } else { c }
+    over(p, c, cover(face_sd, RIG_PX))
+}
+
+// --- Deck ----------------------------------------------------------------------------------
+
+priv fn pocket_tone(mode: ThemeMode, pocket: Slab, u: f32, y: f32, depth: f32) -> Tone {
+    // A wide corner keeps the seam between wall and end below the depth where both reach the floor.
+    let (_, ny) = slab_normal(Slab { r: 30.0, ..pocket }, u, y)
+    let floor = if mode == .Dark {
+        mix(ramp(SLATE_FLOOR, y), tone(0x27303au32), 0.35 * ease(120.0, 240.0, std.f32.abs(u)))
     } else {
-        dist2(ox, oy)
+        tone(0xd9d8d5u32)
     }
-    let inside_max = if qx > qy { qx } else { qy }
-    let inside = if inside_max < 0.0 { inside_max } else { 0.0 }
-    outer + inside - rad
-}
-
-/// Fast rounded-box SDF with exact circular corners for razor-crisp analytic 3D fillet normals.
-priv fn rbox_sdf(px: f32, py: f32, hx: f32, hy: f32, rad: f32) -> f32 {
-    let qx = (if px < 0.0 { -px } else { px }) - (hx - rad)
-    let qy = (if py < 0.0 { -py } else { py }) - (hy - rad)
-    let ox = if qx > 0.0 { qx } else { 0.0 }
-    let oy = if qy > 0.0 { qy } else { 0.0 }
-    let inside_max = if qx > qy { qx } else { qy }
-    let inside = if inside_max < 0.0 { inside_max } else { 0.0 }
-    dist2(ox, oy) + inside - rad
-}
-
-/// Wide landscape perspective-tapered SDF for the StreamDock top aluminum deck (`700 x 516`).
-/// Top edge `y = 18`: `x = 62..638` (`hw = 288`). Front edge `y = 444`: `x = 34..666` (`hw = 316`).
-priv fn chassis_deck_sdf(lx: f32, ly: f32) -> f32 {
-    let t_y = clamp01((ly - 18.0) / 426.0)
-    let hw = 288.0 + 28.0 * t_y
-    rbox_sdf(lx - 350.0, ly - 231.0, hw, 213.0, 26.0)
-}
-
-/// Continuous lower base SDF for the 30pt extruded 3D front slab wall (`y = 444..474`).
-priv fn chassis_foot_sdf(lx: f32, ly: f32) -> f32 {
-    let t_y = clamp01((ly - 18.0) / 426.0)
-    let deck_hw = 288.0 + 28.0 * t_y
-    let foot_hw = if ly > 444.0 {
-        let bt = clamp01((ly - 444.0) / 30.0)
-        316.0 - 2.0 * bt * bt
+    let up = if mode == .Dark { ramp(SLATE_POCKET_TOP, depth) } else { ramp(SILVER_POCKET_TOP, depth) }
+    let down = if mode == .Dark { ramp(SLATE_POCKET_BOTTOM, depth) } else { ramp(SILVER_POCKET_BOTTOM, depth) }
+    let side = if mode == .Dark {
+        ramp(SLATE_POCKET_SIDE, depth)
+    } else if u < 0.0 {
+        ramp(SILVER_POCKET_LEFT, depth)
     } else {
-        deck_hw
+        ramp(SILVER_POCKET_RIGHT, depth)
     }
-    rbox_sdf(lx - 350.0, ly - 261.0, foot_hw, 213.0, 26.0)
+    let ends = if ny < 0.0 { up } else { down }
+    let c = mix(side, ends, ny * ny)
+    let reach: f32 = if mode == .Light { 17.0 } else if ny < 0.0 { 26.0 } else { 18.0 }
+    mix(c, floor, ease(reach * 0.62, reach, depth))
 }
 
-/// Exact 2x Retina (`1400 x 1032`) wide landscape 3D CNC-machined StreamDock chassis.
-/// Logical coordinate grid is `700 x 516`.
-pub fn build_chassis_3d_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
-    let count = w.to_u64() * h.to_u64()
-    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
-    let sx = 700.0 / w.to_f32()
-    let sy = 516.0 / h.to_f32()
-    let e_base: f64 = 2.718281828459045
-    let aa: f32 = 0.45
-
-    let sh_r: f32 = if dark { 0.015 } else { 0.11 }
-    let sh_g: f32 = if dark { 0.025 } else { 0.10 }
-    let sh_b: f32 = if dark { 0.045 } else { 0.09 }
-    let sh_diff_peak: f32 = if dark { 0.56 } else { 0.21 }
-    let sh_cont_peak: f32 = if dark { 0.82 } else { 0.36 }
-
-    for yi in 0u32..h {
-        let ly = (yi.to_f32() + 0.5) * sy
-        let deck_t = clamp01((ly - 18.0) / 426.0)
-        for xi in 0u32..w {
-            let lx = (xi.to_f32() + 0.5) * sx
-            let d_deck = chassis_deck_sdf(lx, ly)
-            let d_foot = chassis_foot_sdf(lx, ly)
-
-            if d_foot > 46.0 && d_deck > 46.0 {
-                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
-                continue
-            }
-
-            let out_r: f32 = 0.0
-            let out_g: f32 = 0.0
-            let out_b: f32 = 0.0
-            let out_a: f32 = 0.0
-
-            // Layer 1: Directional studio table shadow + crisp dark contact crease beneath front wall.
-            let d_sh_wide = chassis_foot_sdf(lx - 4.0, ly - 14.0)
-            let d_sh_mid = chassis_foot_sdf(lx - 1.0, ly - 5.0)
-            let side_fade = 1.0 - smoothstep(0.0, 40.0, d_sh_wide)
-            let bottom_boost = 0.40 + 0.60 * smoothstep(290.0, 470.0, ly)
-            let sh_wide = side_fade * side_fade * bottom_boost * sh_diff_peak
-            let sh_contact = (1.0 - smoothstep(-1.0, 9.5, d_sh_mid)) * smoothstep(420.0, 470.0, ly) * sh_cont_peak
-            let sh_a = if sh_contact > sh_wide { sh_contact } else { sh_wide }
-            if sh_a > 0.001 {
-                out_r = sh_r
-                out_g = sh_g
-                out_b = sh_b
-                out_a = clamp01(sh_a)
-            }
-
-            // Layer 2: Solid 30pt extruded 3D vertical front aluminum slab wall (y = 444..474).
-            let wall_cov = 1.0 - smoothstep(-aa, aa, d_foot)
-            if wall_cov > 0.001 && ly >= 412.0 {
-                let ux = clamp01(((lx - 350.0) / 316.0) * 0.5 + 0.5) * 2.0 - 1.0
-                let vy = clamp01((ly - 444.0) / 30.0)
-                let dl = (ux + 0.34) * 1.65
-                let spec_l = std.f64.pow(e_base, (-(dl * dl) * 2.8).to_f64()).to_f32()
-                let dr = (ux - 0.80) * 3.1
-                let bounce_r = std.f64.pow(e_base, (-(dr * dr) * 2.6).to_f64()).to_f32() * 0.24
-                let corner_dk = smoothstep(0.70, 1.0, if ux < 0.0 { -ux } else { ux }) * 0.22
-                let v_shade = (1.0 - 0.44 * vy * vy) * (1.0 - corner_dk)
-                let foot_ao = 1.0 - smoothstep(0.72, 1.0, vy) * (if dark { 0.46 } else { 0.28 })
-                let gr = hash_grain(xi, yi) * 0.008
-
-                let wr: f32 = 0.0
-                let wg: f32 = 0.0
-                let wb: f32 = 0.0
-                if dark {
-                    let base = (0.14 + 0.14 * spec_l + bounce_r * 0.55) * v_shade * foot_ao + gr
-                    wr = clamp01(base * 0.86)
-                    wg = clamp01(base * 1.02)
-                    wb = clamp01(base * 1.24)
-                } else {
-                    let base = (0.63 + 0.19 * spec_l + bounce_r * 0.50) * v_shade * foot_ao + gr
-                    wr = clamp01(base * 0.99)
-                    wg = clamp01(base * 0.99)
-                    wb = clamp01(base * 0.98)
-                }
-                let bl = blend_over(out_r, out_g, out_b, out_a, wr, wg, wb, wall_cov)
-                out_r = bl.0
-                out_g = bl.1
-                out_b = bl.2
-                out_a = bl.3
-            }
-
-            // Layer 3: Perspective-tilted anodized aluminum top deck plate.
-            let deck_cov = 1.0 - smoothstep(-aa, aa, d_deck)
-            if deck_cov > 0.001 {
-                let inset = if d_deck < 0.0 { -d_deck } else { 0.0 }
-                let gr = hash_grain(xi, yi) * (if dark { 0.009 } else { 0.007 })
-                let ux = (lx - 350.0) / 316.0
-                let studio_x = 1.0 - 0.055 * (ux * ux)
-
-                let dr_c: f32 = 0.0
-                let dg_c: f32 = 0.0
-                let db_c: f32 = 0.0
-                if dark {
-                    let r0 = 0.258 - 0.068 * deck_t
-                    let g0 = 0.318 - 0.072 * deck_t
-                    let b0 = 0.394 - 0.078 * deck_t
-                    dr_c = clamp01(r0 * studio_x + gr)
-                    dg_c = clamp01(g0 * studio_x + gr)
-                    db_c = clamp01(b0 * studio_x + gr)
-                } else {
-                    let r0 = 0.922 - 0.112 * deck_t
-                    let g0 = 0.924 - 0.110 * deck_t
-                    let b0 = 0.926 - 0.104 * deck_t
-                    dr_c = clamp01(r0 * studio_x + gr)
-                    dg_c = clamp01(g0 * studio_x + gr)
-                    db_c = clamp01(b0 * studio_x + gr)
-                }
-
-                // Crisp broad 3D outer fillet bevel catching overhead studio softbox light.
-                if inset < 10.0 {
-                    let gx = chassis_deck_sdf(lx + 0.75, ly) - chassis_deck_sdf(lx - 0.75, ly)
-                    let gy = chassis_deck_sdf(lx, ly + 0.75) - chassis_deck_sdf(lx, ly - 0.75)
-                    let glen = dist2(gx, gy)
-                    let nx = if glen > 0.0001 { gx / glen } else { 0.0 }
-                    let ny = if glen > 0.0001 { gy / glen } else { 0.0 }
-                    let ft = 1.0 - smoothstep(0.0, 9.5, inset)
-                    let ft_ridge = smoothstep(0.5, 2.5, inset) * (1.0 - smoothstep(2.5, 9.5, inset))
-
-                    if ny < 0.25 {
-                        let up_f = clamp01(-ny * 0.85 - nx * 0.18 + 0.15)
-                        let hi = (ft * 0.52 + ft_ridge * 0.48) * up_f * (if dark { 0.26 } else { 0.36 })
-                        dr_c = clamp01(dr_c + hi * (if dark { 0.82 } else { 1.0 }))
-                        dg_c = clamp01(dg_c + hi * (if dark { 0.92 } else { 1.0 }))
-                        db_c = clamp01(db_c + hi * 1.04)
-                    }
-                    if ny > 0.18 {
-                        let dn_f = clamp01(ny)
-                        let lip_hi = smoothstep(1.6, 3.8, inset) * (1.0 - smoothstep(3.8, 8.2, inset)) * dn_f
-                        let lip_str = lip_hi * (if dark { 0.27 } else { 0.38 })
-                        let lip_dk = (1.0 - smoothstep(0.0, 1.9, inset)) * dn_f * (if dark { 0.32 } else { 0.20 })
-                        dr_c = clamp01(dr_c * (1.0 - lip_dk) + lip_str * (if dark { 0.84 } else { 1.0 }))
-                        dg_c = clamp01(dg_c * (1.0 - lip_dk) + lip_str * (if dark { 0.94 } else { 1.0 }))
-                        db_c = clamp01(db_c * (1.0 - lip_dk) + lip_str * 1.05)
-                    }
-                    let abs_nx = if nx < 0.0 { -nx } else { nx }
-                    if abs_nx > 0.45 {
-                        let sd = smoothstep(0.0, 3.2, inset) * (1.0 - smoothstep(3.2, 9.0, inset))
-                        let s_hi = sd * clamp01(abs_nx - 0.35) * (if nx < 0.0 { if dark { 0.15 } else { 0.22 } } else { if dark { 0.10 } else { 0.14 } })
-                        dr_c = clamp01(dr_c + s_hi * (if dark { 0.86 } else { 1.0 }))
-                        dg_c = clamp01(dg_c + s_hi * (if dark { 0.94 } else { 1.0 }))
-                        db_c = clamp01(db_c + s_hi * 1.02)
-                    }
-                }
-
-                // Carved 3D recessed machined pocket (`x = 86..614`, `y = 38..290`, `rad = 17`).
-                let d_pkt = squircle_sdf(lx - 350.0, ly - 164.0, 264.0, 126.0, 17.0)
-                if d_pkt < 5.5 {
-                    let gx = squircle_sdf(lx - 349.25, ly - 164.0, 264.0, 126.0, 17.0) - squircle_sdf(lx - 350.75, ly - 164.0, 264.0, 126.0, 17.0)
-                    let gy = squircle_sdf(lx - 350.0, ly - 163.25, 264.0, 126.0, 17.0) - squircle_sdf(lx - 350.0, ly - 164.75, 264.0, 126.0, 17.0)
-                    let glen = dist2(gx, gy)
-                    let nx = if glen > 0.0001 { gx / glen } else { 0.0 }
-                    let ny = if glen > 0.0001 { gy / glen } else { 0.0 }
-
-                    if d_pkt >= 0.0 {
-                        let ot = 1.0 - smoothstep(0.0, 4.5, d_pkt)
-                        let lip_bot = clamp01(ny) * ot * (if dark { 0.18 } else { 0.28 })
-                        let lip_top = clamp01(-ny) * ot * (if dark { 0.16 } else { 0.12 })
-                        dr_c = clamp01(dr_c * (1.0 - lip_top) + lip_bot * (if dark { 0.85 } else { 1.0 }))
-                        dg_c = clamp01(dg_c * (1.0 - lip_top) + lip_bot * (if dark { 0.94 } else { 1.0 }))
-                        db_c = clamp01(db_c * (1.0 - lip_top) + lip_bot * 1.04)
-                    } else {
-                        let pin = -d_pkt
-                        let floor_cov = smoothstep(6.8, 9.2, pin)
-                        let w_r: f32 = 0.0
-                        let w_g: f32 = 0.0
-                        let w_b: f32 = 0.0
-                        if dark {
-                            let bot_catch = clamp01(ny) * smoothstep(0.0, 1.8, pin) * (1.0 - smoothstep(1.8, 7.6, pin))
-                            let side_catch = (if nx < 0.0 { -nx } else { nx }) * smoothstep(0.0, 3.2, pin) * (1.0 - smoothstep(3.2, 8.0, pin)) * 0.08
-                            let wall_base = 0.062 + 0.052 * (pin / 9.0)
-                            w_r = clamp01(wall_base * 0.86 + bot_catch * 0.22 + side_catch)
-                            w_g = clamp01(wall_base * 1.00 + bot_catch * 0.25 + side_catch)
-                            w_b = clamp01(wall_base * 1.24 + bot_catch * 0.29 + side_catch)
-                        } else {
-                            let bot_catch = clamp01(ny) * smoothstep(0.0, 2.0, pin) * (1.0 - smoothstep(2.0, 7.6, pin))
-                            let top_sh = clamp01(-ny) * (1.0 - smoothstep(0.0, 8.5, pin)) * 0.30
-                            let wall_base = 0.74 - top_sh + bot_catch * 0.30
-                            w_r = clamp01(wall_base * 0.99)
-                            w_g = clamp01(wall_base * 0.99)
-                            w_b = clamp01(wall_base * 0.98)
-                        }
-
-                        let top_ao = 1.0 - smoothstep(38.0, 62.0, ly)
-                        let left_ao = 1.0 - smoothstep(86.0, 106.0, lx)
-                        let right_ao = smoothstep(596.0, 614.0, lx)
-                        let ao = clamp01(top_ao * 0.85 + left_ao * 0.34 + right_ao * 0.22)
-                        let f_r: f32 = 0.0
-                        let f_g: f32 = 0.0
-                        let f_b: f32 = 0.0
-                        if dark {
-                            let sh = 1.0 - ao * 0.42
-                            f_r = clamp01(0.082 * sh + gr * 0.5)
-                            f_g = clamp01(0.112 * sh + gr * 0.5)
-                            f_b = clamp01(0.152 * sh + gr * 0.5)
-                        } else {
-                            let sh = 1.0 - ao * 0.16
-                            f_r = clamp01(0.785 * sh + gr * 0.5)
-                            f_g = clamp01(0.788 * sh + gr * 0.5)
-                            f_b = clamp01(0.796 * sh + gr * 0.5)
-                        }
-                        dr_c = w_r * (1.0 - floor_cov) + f_r * floor_cov
-                        dg_c = w_g * (1.0 - floor_cov) + f_g * floor_cov
-                        db_c = w_b * (1.0 - floor_cov) + f_b * floor_cov
-                    }
-                }
-
-                // Carved recessed lower capacitive Touch Bar gesture groove (`y = 420..430`).
-                let d_grv = rbox_sdf(lx - 350.0, ly - 425.0, 88.0, 5.0, 5.0)
-                if d_grv < 2.8 {
-                    if d_grv >= 0.0 {
-                        let ot = 1.0 - smoothstep(0.0, 2.2, d_grv)
-                        let rim_bot = if ly > 425.0 { ot * (if dark { 0.19 } else { 0.30 }) } else { 0.0 }
-                        let rim_top = if ly < 425.0 { ot * (if dark { 0.18 } else { 0.11 }) } else { 0.0 }
-                        dr_c = clamp01(dr_c * (1.0 - rim_top) + rim_bot)
-                        dg_c = clamp01(dg_c * (1.0 - rim_top) + rim_bot)
-                        db_c = clamp01(db_c * (1.0 - rim_top) + rim_bot)
-                    } else {
-                        let gin = -d_grv
-                        let gr_t = clamp01((ly - 420.0) / 10.0)
-                        let s_r: f32 = 0.0
-                        let s_g: f32 = 0.0
-                        let s_b: f32 = 0.0
-                        if dark {
-                            let base = 0.055 + 0.035 * gr_t
-                            s_r = base * 0.85
-                            s_g = base * 1.02
-                            s_b = base * 1.25
-                            let d_c = rbox_sdf(lx - 350.0, ly - 425.0, 18.0, 1.4, 1.4)
-                            let d_l = rbox_sdf(lx - 314.0, ly - 425.0, 12.0, 1.3, 1.3)
-                            let d_r = rbox_sdf(lx - 386.0, ly - 425.0, 12.0, 1.3, 1.3)
-                            let c_cov = 1.0 - smoothstep(-0.3, 0.4, d_c)
-                            let fl_cov = (1.0 - smoothstep(-0.3, 0.4, d_l)) + (1.0 - smoothstep(-0.3, 0.4, d_r))
-                            s_r = clamp01(s_r + c_cov * 0.65 + fl_cov * 0.22)
-                            s_g = clamp01(s_g + c_cov * 0.71 + fl_cov * 0.26)
-                            s_b = clamp01(s_b + c_cov * 0.77 + fl_cov * 0.31)
-                        } else {
-                            let sh = 0.70 + 0.14 * gr_t * smoothstep(0.0, 2.0, gin)
-                            s_r = sh * 0.99
-                            s_g = sh * 0.99
-                            s_b = sh * 0.98
-                        }
-                        dr_c = s_r
-                        dg_c = s_g
-                        db_c = s_b
-                    }
-                }
-
-                let bl = blend_over(out_r, out_g, out_b, out_a, dr_c, dg_c, db_c, deck_cov)
-                out_r = bl.0
-                out_g = bl.1
-                out_b = bl.2
-                out_a = bl.3
-            }
-
-            push_rgba(mut buf, out_r, out_g, out_b, out_a)
-        }
+priv fn deck_face_tone(mode: ThemeMode, u: f32, y: f32) -> Tone {
+    match mode {
+        .Dark => {
+            let edge = bell(260.0, 118.0)
+            let w = unit((bell(u, 118.0) - edge) / (1.0 - edge))
+            mix(ramp(SLATE_FACE_EDGE, y), ramp(SLATE_FACE_MID, y), w)
+        },
+        .Light => {
+            let c = ramp(SILVER_FACE, u)
+            let c = mix(c, tone(0xe6e6e6u32), 0.35 * (1.0 - ease(38.0, 180.0, y)))
+            mix(c, tone(0xd2d2d1u32), 0.24 * ease(300.0, 403.0, y))
+        },
     }
-    buf
 }
 
-/// Crisp 2x Retina sculpted truncated-pyramid beveled 3D keycap (`256 x 220`).
-/// Distinct angled left/right/top/front chamfer walls and razor-crisp plateau lip matching Scheme A & B.
-pub fn build_keycap_3d_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
-    let count = w.to_u64() * h.to_u64()
-    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
-    let hx = w.to_f32() * 0.5
-    let hy = h.to_f32() * 0.5
-    let inv_hx = 1.0 / hx
-    let inv_hy = 1.0 / hy
-    let aa: f32 = 0.72 * inv_hy
-
-    for yi in 0u32..h {
-        let py = (yi.to_f32() + 0.5 - hy) * inv_hy
-        for xi in 0u32..w {
-            let px = (xi.to_f32() + 0.5 - hx) * inv_hx
-
-            let out_r: f32 = 0.0
-            let out_g: f32 = 0.0
-            let out_b: f32 = 0.0
-            let out_a: f32 = 0.0
-
-            // Layer 1: Tight grounded contact shadow on recessed tray floor.
-            let d_sh = squircle_sdf(px, py - 0.055, 0.945, 0.92, 0.23)
-            if d_sh < 0.11 {
-                let sh_soft = (1.0 - smoothstep(-0.04, 0.095, d_sh)) * (if dark { 0.68 } else { 0.34 })
-                let sh_bot = smoothstep(0.35, 0.95, py)
-                let sa = sh_soft * (0.48 + 0.52 * sh_bot)
-                if sa > 0.001 {
-                    out_r = if dark { 0.015 } else { 0.12 }
-                    out_g = if dark { 0.025 } else { 0.11 }
-                    out_b = if dark { 0.045 } else { 0.10 }
-                    out_a = clamp01(sa)
-                }
+priv fn groove(under: Paint, rig: DeckRig, mode: ThemeMode, u: f32, y: f32) -> Paint {
+    let g = Slab { hw: rig.groove_half_w, y0: rig.groove_y - rig.groove_half_h, y1: rig.groove_y + rig.groove_half_h, r: rig.groove_half_h }
+    let sd = slab_sd(g, u, y)
+    if sd > 3.0 { return under }
+    let v = (y - g.y0) / (g.y1 - g.y0)
+    match mode {
+        .Dark => {
+            // The lower lip of the cut catches the light.
+            let p = over(under, tone(0x93a3b1u32), cover(slab_sd(g, u, y - 0.9), RIG_PX) * 0.55 * ease(0.4, 1.0, v))
+            let c = mix(tone(0x0f151bu32), tone(0x232c35u32), ease(0.0, 0.9, v))
+            let p = over(p, c, cover(sd, RIG_PX))
+            let marks: [(f32, f32, u32); 4] = [
+                (-110.0, -44.0, 0xb3bcc4u32), (-36.0, 11.0, 0xc4ccd2u32), (17.0, 36.0, 0x2f3a44u32), (43.0, 109.0, 0x2f3a44u32),
+            ]
+            for m in marks {
+                let bar = Slab { hw: (m.1 - m.0) * 0.5, y0: rig.groove_y - 1.6, y1: rig.groove_y + 1.6, r: 1.6 }
+                let bar_sd = slab_sd(bar, u - (m.0 + m.1) * 0.5, y)
+                p = over(p, tone(m.2), cover(bar_sd, RIG_PX))
+                if m.0 < 0.0 { p = over(p, tone(0xdfe8efu32), 0.16 * (1.0 - ease(0.0, 4.0, bar_sd)) * cover(sd, RIG_PX)) }
             }
-
-            // Layer 2: Distinct angled 3D sloped bevel walls (truncated pyramid keycap body).
-            let d_base = squircle_sdf(px, py - 0.005, 0.935, 0.91, 0.22)
-            let base_cov = 1.0 - smoothstep(-aa, aa, d_base)
-            if base_cov > 0.001 {
-                let gx = squircle_sdf(px + 0.015, py - 0.005, 0.935, 0.91, 0.22) - squircle_sdf(px - 0.015, py - 0.005, 0.935, 0.91, 0.22)
-                let gy = squircle_sdf(px, py + 0.010, 0.935, 0.91, 0.22) - squircle_sdf(px, py - 0.020, 0.935, 0.91, 0.22)
-                let glen = dist2(gx, gy)
-                let nx = if glen > 0.0001 { gx / glen } else { 0.0 }
-                let ny = if glen > 0.0001 { gy / glen } else { 0.0 }
-                let y_t = clamp01((py + 0.90) / 1.80)
-                let base_in = if d_base < 0.0 { -d_base } else { 0.0 }
-                // Corner catchlight where sloped front bevel wraps around the rounded bottom corners.
-                let abs_nx = if nx < 0.0 { -nx } else { nx }
-                let corner_wrap = clamp01(abs_nx * clamp01(ny) * 1.9) * smoothstep(0.01, 0.06, base_in)
-                let rim_dark = 1.0 - (1.0 - smoothstep(0.0, 0.028, base_in)) * clamp01(ny) * 0.28
-
-                let sr: f32 = 0.0
-                let sg: f32 = 0.0
-                let sb: f32 = 0.0
-                if dark {
-                    // Distinct lit top bevel, medium side planes, dark sculpted front wall.
-                    let l_dir = 0.56 - 0.34 * ny - 0.14 * nx
-                    let front_wall = clamp01(ny) * 0.36
-                    let v = (0.205 * (l_dir + 0.44) - front_wall * 0.14 + corner_wrap * 0.055) * rim_dark * (1.0 - 0.16 * y_t)
-                    sr = clamp01(v * 0.85)
-                    sg = clamp01(v * 1.03)
-                    sb = clamp01(v * 1.28)
-                } else {
-                    // Tactile ceramic ivory bevel planes with strong readable front wall.
-                    let l_dir = 0.62 - 0.30 * ny - 0.12 * nx
-                    let front_wall = clamp01(ny) * 0.26
-                    let v = (0.91 * (0.48 + 0.52 * l_dir) - front_wall + corner_wrap * 0.06) * rim_dark
-                    sr = clamp01(v * 1.00)
-                    sg = clamp01(v * 0.985)
-                    sb = clamp01(v * 0.955)
-                }
-                let bl = blend_over(out_r, out_g, out_b, out_a, sr, sg, sb, base_cov)
-                out_r = bl.0
-                out_g = bl.1
-                out_b = bl.2
-                out_a = bl.3
-            }
-
-            // Layer 3: Razor-crisp chamfered top keycap plateau (`hx = 0.84`, `hy = 0.785`, `cy = -0.055`).
-            let d_top = squircle_sdf(px, py + 0.055, 0.84, 0.785, 0.18)
-            let top_cov = 1.0 - smoothstep(-aa * 0.9, aa * 0.9, d_top)
-            if top_cov > 0.001 {
-                let y_t = clamp01((py + 0.84) / 1.57)
-                let inset = if d_top < 0.0 { -d_top } else { 0.0 }
-                // Crisp outer specular chamfer ridge framing the plateau transition into the bevel walls.
-                let ridge = (1.0 - smoothstep(0.0, 0.048, inset))
-                let top_hi = ridge * clamp01(-py * 0.85 + 0.32) * (if dark { 0.18 } else { 0.11 })
-                let front_glint = (1.0 - smoothstep(0.0, 0.025, inset)) * clamp01(py - 0.25) * (if dark { 0.12 } else { 0.09 })
-                let edge_ao = (1.0 - smoothstep(0.0, 0.06, inset)) * clamp01(-py) * (if dark { 0.0 } else { 0.0 })
-
-                let tr: f32 = 0.0
-                let tg: f32 = 0.0
-                let tb: f32 = 0.0
-                if dark {
-                    let r0 = 0.200 - 0.040 * y_t
-                    let g0 = 0.254 - 0.046 * y_t
-                    let b0 = 0.324 - 0.054 * y_t
-                    tr = clamp01(r0 + (top_hi + front_glint) * 0.84 - edge_ao)
-                    tg = clamp01(g0 + (top_hi + front_glint) * 0.95 - edge_ao)
-                    tb = clamp01(b0 + (top_hi + front_glint) * 1.06 - edge_ao)
-                } else {
-                    let r0 = 0.972 - 0.036 * y_t
-                    let g0 = 0.962 - 0.038 * y_t
-                    let b0 = 0.942 - 0.042 * y_t
-                    tr = clamp01(r0 + top_hi + front_glint)
-                    tg = clamp01(g0 + top_hi + front_glint)
-                    tb = clamp01(b0 + top_hi + front_glint)
-                }
-                let bl = blend_over(out_r, out_g, out_b, out_a, tr, tg, tb, top_cov)
-                out_r = bl.0
-                out_g = bl.1
-                out_b = bl.2
-                out_a = bl.3
-            }
-
-            push_rgba(mut buf, out_r, out_g, out_b, out_a)
-        }
+            p
+        },
+        .Light => {
+            let p = over(under, tone(0xfafaf8u32), cover(slab_sd(g, u, y - 0.8), RIG_PX) * 0.7)
+            let p = over(p, tone(0x8b8a86u32), cover(sd, RIG_PX))
+            let c = mix(tone(0xb4b4b0u32), tone(0xc9c9c5u32), ease(0.0, 0.7, v))
+            over(p, c, cover(sd + 0.8, RIG_PX))
+        },
     }
-    buf
 }
 
-/// Razor-crisp luminous selection glow hugging the beveled top keycap plateau (`256 x 220`).
-pub fn build_keyglow_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
-    let count = w.to_u64() * h.to_u64()
-    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
-    let hx = w.to_f32() * 0.5
-    let hy = h.to_f32() * 0.5
-    let inv_hx = 1.0 / hx
-    let inv_hy = 1.0 / hy
-    let e_base: f64 = 2.718281828459045
-
-    let gr: f32 = if dark { 0.24 } else { 0.88 }
-    let gg: f32 = if dark { 0.88 } else { 0.27 }
-    let gb: f32 = if dark { 0.78 } else { 0.17 }
-
-    for yi in 0u32..h {
-        let py = (yi.to_f32() + 0.5 - hy) * inv_hy
-        for xi in 0u32..w {
-            let px = (xi.to_f32() + 0.5 - hx) * inv_hx
-            let d = squircle_sdf(px, py + 0.055, 0.845, 0.79, 0.185)
-            let abs_d = if d < 0.0 { -d } else { d }
-            let rim_core = std.f64.pow(e_base, (-(abs_d * abs_d) / 0.00045).to_f64()).to_f32()
-            let outer_bloom = if d > 0.0 {
-                std.f64.pow(e_base, (-(d * d) / 0.0075).to_f64()).to_f32() * (if dark { 0.52 } else { 0.40 })
-            } else {
-                std.f64.pow(e_base, (-(d * d) / 0.0085).to_f64()).to_f32() * (if dark { 0.22 } else { 0.16 })
-            }
-            let alpha = clamp01(rim_core * (if dark { 0.98 } else { 0.92 }) + outer_bloom)
-            let core_lift = rim_core * 0.28
-            let r = clamp01(gr + core_lift)
-            let g = clamp01(gg + core_lift * (if dark { 1.0 } else { 0.72 }))
-            let b = clamp01(gb + core_lift * (if dark { 1.0 } else { 0.55 }))
-            push_rgba(mut buf, r, g, b, alpha)
+priv fn knob_cast(under: Paint, rig: DeckRig, mode: ThemeMode, u: f32, y: f32) -> Paint {
+    if y < rig.knob_y - 40.0 || y > rig.knob_y + 80.0 { return under }
+    let p = under
+    for i in 0u64..RIG_KNOBS {
+        let dx = u - row_center(i, RIG_KNOBS, rig.knob_pitch)
+        if std.f32.abs(dx) > rig.knob_pitch * 0.6 { continue }
+        let foot = rig.knob_y + rig.knob_drop
+        match mode {
+            .Dark => {
+                let wide = std.f32.hypot(dx / (rig.knob_rx * 1.28), (y - foot - 13.0) / (rig.knob_ry * 1.36))
+                let near = std.f32.hypot(dx / rig.knob_rx, (y - foot - 2.5) / rig.knob_ry)
+                p = over(p, tone(0x0a0f14u32), 0.78 * (1.0 - ease(0.35, 1.25, wide)))
+                p = over(p, tone(0x04070au32), 0.70 * (1.0 - ease(0.92, 1.10, near)))
+            },
+            .Light => {
+                let wide = std.f32.hypot((dx - 9.0) / (rig.knob_rx * 1.30), (y - foot - 7.0) / (rig.knob_ry * 1.22))
+                let near = std.f32.hypot((dx - 1.0) / rig.knob_rx, (y - foot - 2.0) / rig.knob_ry)
+                p = over(p, tone(0x55524cu32), 0.55 * (1.0 - ease(0.35, 1.25, wide)))
+                p = over(p, tone(0x33312du32), 0.62 * (1.0 - ease(0.93, 1.10, near)))
+            },
         }
     }
-    buf
+    p
 }
 
-/// Bold razor-crisp 2x Retina (`256 x 256`) tilted 3D spun-aluminum cylinder encoder (~22 deg pitch).
-pub fn build_knob_pbr_rgba(size: u32, dark_deck: bool) -> Vec<u8> {
-    let count = size.to_u64() * size.to_u64()
-    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
-    let half = size.to_f32() * 0.5
-    let inv_half = 1.0 / half
-    let aa: f32 = 0.65 * inv_half
-    let e_base: f64 = 2.718281828459045
-
-    let rx: f32 = 0.68
-    let ry: f32 = 0.55
-    let cy_cap: f32 = -0.16
-    let cy_base: f32 = 0.19
-    let cos2p: f32 = std.f32.cos(1.48)
-    let sin2p: f32 = std.f32.sin(1.48)
-
-    for yi in 0u32..size {
-        let py = (yi.to_f32() + 0.5 - half) * inv_half
-        for xi in 0u32..size {
-            let px = (xi.to_f32() + 0.5 - half) * inv_half
-            let u_x = px / rx
-            let u_cap = (py - cy_cap) / ry
-            let u_base = (py - cy_base) / ry
-            let r_cap = dist2(u_x, u_cap)
-            let r_base = dist2(u_x, u_base)
-
-            // Directional elongated shadow extending down-and-right on the deck.
-            let sdx = (px - 0.11) / 0.80
-            let sdy = (py - 0.31) / 0.62
-            let r_sh = dist2(sdx, sdy)
-
-            if r_sh > 1.12 && r_base > 1.08 && r_cap > 1.08 {
-                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
-                continue
-            }
-
-            let out_r: f32 = 0.0
-            let out_g: f32 = 0.0
-            let out_b: f32 = 0.0
-            let out_a: f32 = 0.0
-
-            // Layer 1: Directional studio cast shadow + tight base ambient-occlusion contact ring.
-            if r_sh <= 1.12 {
-                let soft = (1.0 - smoothstep(0.54, 1.06, r_sh)) * (if dark_deck { 0.62 } else { 0.34 })
-                let contact = (1.0 - smoothstep(0.88, 1.09, r_base)) * (if dark_deck { 0.54 } else { 0.30 })
-                let sa = if contact > soft { contact } else { soft }
-                if sa > 0.001 {
-                    out_r = if dark_deck { 0.015 } else { 0.11 }
-                    out_g = if dark_deck { 0.025 } else { 0.10 }
-                    out_b = if dark_deck { 0.045 } else { 0.09 }
-                    out_a = clamp01(sa)
-                }
-            }
-
-            // Layer 2: Tall gleaming brushed-aluminum 3D cylindrical barrel.
-            let abs_ux = if u_x < 0.0 { -u_x } else { u_x }
-            let cyl_x_cov = 1.0 - smoothstep(1.0 - aa * 1.4, 1.0 + aa * 1.4, abs_ux)
-            let cyl_bot_cov = 1.0 - smoothstep(1.0 - aa * 1.5, 1.0 + aa * 1.5, r_base)
-            let cyl_cov = if py >= cy_cap - 0.01 && py <= cy_base + ry + 0.02 {
-                if py >= cy_base {
-                    if cyl_x_cov < cyl_bot_cov { cyl_x_cov } else { cyl_bot_cov }
-                } else {
-                    cyl_x_cov
-                }
-            } else {
-                0.0
-            }
-            if cyl_cov > 0.001 {
-                let uc = if u_x < -1.0 { -1.0 } else if u_x > 1.0 { 1.0 } else { u_x }
-                let d_l = (uc + 0.44) * 2.2
-                let spec_l = std.f64.pow(e_base, (-(d_l * d_l) * 3.2).to_f64()).to_f32()
-                let d_dark = (uc - 0.18) * 1.9
-                let band_dk = std.f64.pow(e_base, (-(d_dark * d_dark) * 3.0).to_f64()).to_f32()
-                let d_r = (uc - 0.74) * 3.0
-                let rim_r = std.f64.pow(e_base, (-(d_r * d_r) * 3.8).to_f64()).to_f32()
-                let brush = std.f32.sin(uc * 64.0) * 0.016 + std.f32.sin(uc * 128.0) * 0.008
-                let h_t = clamp01((py - cy_cap) / (cy_base + ry - cy_cap))
-                let vert_ao = 1.0 - smoothstep(0.68, 1.0, h_t) * (if dark_deck { 0.36 } else { 0.24 })
-                let wall_raw = 0.40 + 0.58 * spec_l - 0.30 * band_dk + 0.40 * rim_r + brush
-                let wall_v = clamp01(wall_raw * vert_ao)
-                let wr = clamp01(wall_v * (if dark_deck { 0.94 } else { 0.985 }))
-                let wg = clamp01(wall_v * (if dark_deck { 0.985 } else { 0.985 }))
-                let wb = clamp01(wall_v * (if dark_deck { 1.06 } else { 0.98 }))
-                let bl = blend_over(out_r, out_g, out_b, out_a, wr, wg, wb, cyl_cov)
-                out_r = bl.0
-                out_g = bl.1
-                out_b = bl.2
-                out_a = bl.3
-            }
-
-            // Layer 3: Razor-crisp foreshortened elliptical spun-aluminum top cap with butterfly sheen.
-            let cap_cov = 1.0 - smoothstep(1.0 - aa * 1.5, 1.0 + aa * 1.5, r_cap)
-            if cap_cov > 0.001 {
-                let inv_rc = if r_cap > 0.0001 { 1.0 / r_cap } else { 0.0 }
-                let vx = u_x * inv_rc
-                let vy = u_cap * inv_rc
-
-                let c2t = vx * vx - vy * vy
-                let s2t = 2.0 * vx * vy
-                let c2 = c2t * cos2p - s2t * sin2p
-                let pos_c = clamp01(c2)
-                let neg_c = clamp01(-c2)
-                let lobe_hi = pos_c * pos_c * 0.52 + pos_c * pos_c * pos_c * pos_c * 0.26
-                let lobe_mid = neg_c * neg_c * 0.16
-                let grooves = std.f32.sin(r_cap * 125.0) * 0.022 + std.f32.sin(r_cap * 250.0) * 0.009
-                let tilt_grad = 1.05 - 0.14 * u_cap - 0.06 * u_x
-                let face_v = clamp01((0.46 + lobe_hi - lobe_mid + grooves) * tilt_grad)
-
-                // Razor-bright chamfered elliptical bezel (0.90..1.00).
-                let bevel_mix = smoothstep(0.89, 0.925, r_cap)
-                let rim_light = clamp01(-vy * 0.65 - vx * 0.35 + 0.44)
-                let bevel_v = clamp01(0.62 + 0.42 * rim_light * rim_light + 0.18 * pos_c - 0.12 * clamp01(vy))
-                let seam_dk = smoothstep(0.962, 1.0, r_cap) * clamp01(vy) * 0.26
-                let v = clamp01((face_v * (1.0 - bevel_mix) + bevel_v * bevel_mix) * (1.0 - seam_dk))
-
-                let cr = clamp01(v * (if dark_deck { 0.95 } else { 0.99 }))
-                let cg = clamp01(v * (if dark_deck { 0.99 } else { 0.99 }))
-                let cb = clamp01(v * (if dark_deck { 1.06 } else { 0.985 }))
-                let bl = blend_over(out_r, out_g, out_b, out_a, cr, cg, cb, cap_cov)
-                out_r = bl.0
-                out_g = bl.1
-                out_b = bl.2
-                out_a = bl.3
-            }
-
-            push_rgba(mut buf, out_r, out_g, out_b, out_a)
-        }
+priv fn ground_shadow(rig: DeckRig, mode: ThemeMode, u: f32, y: f32) -> Paint {
+    let none = Paint { c: if mode == .Dark { tone(0x05090du32) } else { tone(0x4d463cu32) }, a: 0.0 }
+    match mode {
+        .Dark => {
+            let near = Slab { hw: rig.half_w - 6.0, y0: rig.front - 40.0, y1: rig.base + 17.0, r: 26.0 }
+            let wide = Slab { hw: rig.half_w - 2.0, y0: rig.top + 90.0, y1: rig.base + 10.0, r: 60.0 }
+            let p = over(none, none.c, 0.40 * (1.0 - ease(-22.0, 38.0, slab_sd(wide, u, y))))
+            over(p, none.c, 0.84 * (1.0 - ease(-12.0, 15.0, slab_sd(near, u, y))))
+        },
+        .Light => {
+            // The key light stands at the upper left, so the shadow leaves to the lower right.
+            let wide = Slab { hw: rig.half_w - 8.0, y0: rig.top + 60.0, y1: rig.base + 4.0, r: 50.0 }
+            let near = Slab { hw: rig.half_w - 6.0, y0: rig.front - 60.0, y1: rig.base + 2.0, r: 30.0 }
+            let p = over(none, none.c, 0.34 * (1.0 - ease(-26.0, 40.0, slab_sd(wide, u - 17.0, y - 8.0))))
+            over(p, none.c, 0.46 * (1.0 - ease(-5.0, 11.0, slab_sd(near, u - 3.0, y - 2.0))))
+        },
     }
-    buf
 }
 
-/// Crisp 2x Retina (`256 x 220`) chamfered specular plateau overlay on inset key artwork (zero inner lines).
-pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
-    let count = w.to_u64() * h.to_u64()
-    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
-    let hx = w.to_f32() * 0.5
-    let hy = h.to_f32() * 0.5
-    let min_dim = if w < h { w.to_f32() } else { h.to_f32() }
-    let rad = if corner_r < min_dim * 0.45 { corner_r } else { min_dim * 0.45 }
-    let eps: f32 = 1.0
+priv fn deck_paint(rig: DeckRig, mode: ThemeMode, dx: f32, y: f32) -> Paint {
+    let u = dx / rig.scale_at(y)
+    let face = Slab { hw: rig.half_w, y0: rig.top, y1: rig.front, r: rig.corner }
+    let body = Slab { hw: rig.half_w + 0.8, y0: rig.top - 0.4, y1: rig.base, r: rig.corner + 2.0 }
+    let p = ground_shadow(rig, mode, u, y)
+    let body_sd = slab_sd(body, u, y)
+    if body_sd > 1.5 { return p }
 
-    for yi in 0u32..h {
-        let py = yi.to_f32() + 0.5 - hy
-        let y_norm = py / hy
-        for xi in 0u32..w {
-            let px = xi.to_f32() + 0.5 - hx
-            let d = squircle_sdf(px, py, hx, hy, rad)
-            if d > 0.5 {
-                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
-                continue
-            }
-
-            let inset = if d < 0.0 { -d } else { 0.0 }
-            let gx = squircle_sdf(px + eps, py, hx, hy, rad) - squircle_sdf(px - eps, py, hx, hy, rad)
-            let gy = squircle_sdf(px, py + eps, hx, hy, rad) - squircle_sdf(px, py - eps, hx, hy, rad)
-            let glen = dist2(gx, gy)
-            let ny = if glen > 0.0001 { gy / glen } else { 0.0 }
-
-            let cr: f32 = 0.0
-            let cg: f32 = 0.0
-            let cb: f32 = 0.0
-            let ca: f32 = 0.0
-
-            // Razor-crisp top chamfer specular catchlight (outer 3.5px only).
-            if ny < 0.10 {
-                let t_top = 1.0 - smoothstep(0.0, 3.8, inset)
-                let hi_a = clamp01(t_top * t_top * 0.22 * clamp01(-ny * 0.9 + 0.15))
-                if hi_a > 0.001 {
-                    let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, hi_a)
-                    cr = bl.0
-                    cg = bl.1
-                    cb = bl.2
-                    ca = bl.3
-                }
-            }
-
-            // Soft continuous lower curved lip shading.
-            if ny > 0.0 {
-                let t_bot = 1.0 - smoothstep(0.0, 10.0, inset)
-                let dk_a = clamp01(t_bot * t_bot * 0.14 * clamp01(ny))
-                if dk_a > 0.001 {
-                    let bl = blend_over(cr, cg, cb, ca, 0.0, 0.0, 0.0, dk_a)
-                    cr = bl.0
-                    cg = bl.1
-                    cb = bl.2
-                    ca = bl.3
-                }
-            }
-
-            // Delicate upper satin sheen.
-            if y_norm < -0.15 {
-                let s = clamp01((-y_norm - 0.15) / 0.85)
-                let sh_a = s * s * 0.045
-                if sh_a > 0.001 {
-                    let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, sh_a)
-                    cr = bl.0
-                    cg = bl.1
-                    cb = bl.2
-                    ca = bl.3
-                }
-            }
-
-            push_rgba(mut buf, cr, cg, cb, ca)
-        }
+    // Front wall of the slab.
+    let t = y - slab_bottom(face, std.f32.clamp(u, -face.hw, face.hw))
+    let wall = match mode {
+        .Dark => mix(ramp(SLATE_FRONT, t), tone(0x3a4a58u32), 0.30 * bell(u, 120.0) * (1.0 - ease(3.0, 12.0, t))),
+        .Light => {
+            let c = ramp(SILVER_FRONT, t)
+            let c = mix(c, tone(0xc9c6beu32), 0.62 * ease(0.0, 1.0, -u / rig.half_w) * ease(2.0, 5.0, t))
+            mix(c, tone(0x66645au32), 0.40 * ease(0.2, 1.0, u / rig.half_w))
+        },
     }
-    buf
+    let outline = if mode == .Dark { tone(0x1d2833u32) } else { tone(0x9c9a94u32) }
+    let p = over(p, mix(outline, wall, ease(-1.5, 1.0, t)), cover(body_sd, RIG_PX))
+
+    let face_sd = slab_sd(face, u, y)
+    let (nx, ny) = slab_normal(face, u, y)
+    let depth = -face_sd
+    let c = deck_face_tone(mode, u, y)
+    // Machined chamfer around the face.
+    let band = 1.0 - ease(1.0, 2.4, depth)
+    let c = match mode {
+        .Dark => {
+            let lit = unit(-ny * 0.85 + std.f32.abs(nx) * 0.18)
+            let front = unit(ny) * (1.0 - ease(1.2, 4.4, depth))
+            let c = mix(c, tone(0xc3d1ddu32), band * lit)
+            mix(c, mix(tone(0x6e8091u32), tone(0x92a4b4u32), bell(u, 130.0)), front * 0.62)
+        },
+        .Light => {
+            let c = mix(c, tone(0xfdfdfbu32), band * unit(-ny * 0.9 - nx * 0.8))
+            let c = mix(c, tone(0xa9a9a4u32), band * unit(nx) * 0.75)
+            mix(c, tone(0xf3f3f0u32), unit(ny) * (ease(0.0, 0.5, depth) - ease(1.0, 2.2, depth)) * 0.6)
+        },
+    }
+    // Soft shade around the pocket gives the deck its shallow crown.
+    let pocket = Slab { hw: rig.pocket_half_w, y0: rig.pocket_top, y1: rig.pocket_bottom, r: rig.pocket_corner }
+    let pocket_sd = slab_sd(pocket, u, y)
+    let c = match mode {
+        .Dark => {
+            let low = unit(slab_normal(pocket, u, y).1)
+            let line = cover(std.f32.abs(pocket_sd - 0.9) - 0.6, RIG_PX)
+            mix(c, tone(0x8b9aa8u32), line * (0.15 + 0.55 * low))
+        },
+        .Light => {
+            let n = slab_normal(pocket, u, y)
+            let line = cover(std.f32.abs(pocket_sd - 0.9) - 0.6, RIG_PX)
+            mix(c, tone(0xffffffu32), line * unit(n.1 * 0.8 + n.0 * 0.5))
+        },
+    }
+    let p = over(p, c, cover(face_sd, RIG_PX))
+    if face_sd > 1.0 { return p }
+
+    if pocket_sd < 1.0 {
+        p = over(p, pocket_tone(mode, pocket, u, y, -pocket_sd), cover(pocket_sd, RIG_PX))
+        for r in 0u64..2u64 {
+            let row = rig.row(r, false)
+            if y < row.y - 12.0 || y > row.y + row.h + 14.0 { continue }
+            for k in 0u64..RIG_COLUMNS {
+                p = keycap(p, row, mode, u - row_center(k, RIG_COLUMNS, row.pitch), y - row.y, .None)
+            }
+        }
+        return glass_bar(p, rig, mode, u, y)
+    }
+    let p = knob_cast(p, rig, mode, u, y)
+    groove(p, rig, mode, u, y)
 }
 
-/// Crisp 2x Retina (`1024 x 112`) continuous shiny glass Touch Bar overlay.
-/// Smoked sapphire crystal in Dark mode; luminous frosted pearl-crystal glass in Light mode.
-pub fn build_touchbar_glass_rgba(w: u32, h: u32, corner_r: f32, dark: bool) -> Vec<u8> {
-    let count = w.to_u64() * h.to_u64()
-    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
-    let hx = w.to_f32() * 0.5
-    let hy = h.to_f32() * 0.5
-    let min_dim = if w < h { w.to_f32() } else { h.to_f32() }
-    let rad = if corner_r < min_dim * 0.48 { corner_r } else { min_dim * 0.48 }
-    let sheen_peak: f32 = if dark { 0.14 } else { 0.34 }
-    let e_base: f64 = 2.718281828459045
-
-    for yi in 0u32..h {
-        let py = yi.to_f32() + 0.5 - hy
-        let y_norm = py / hy
-        for xi in 0u32..w {
-            let px = xi.to_f32() + 0.5 - hx
-            let x_norm = px / hx
-            let d = squircle_sdf(px, py, hx, hy, rad)
-            if d > 0.5 {
-                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
-                continue
-            }
-
-            let inset = if d < 0.0 { -d } else { 0.0 }
-            let cr: f32 = 0.0
-            let cg: f32 = 0.0
-            let cb: f32 = 0.0
-            let ca: f32 = 0.0
-
-            // Sweeping glossy glass reflection across upper strip.
-            let plane = y_norm + 0.10 * x_norm
-            if plane < 0.18 {
-                let top_soft = 1.0 - smoothstep(-0.85, 0.18, plane)
-                let lip_fade = smoothstep(0.0, 3.0, inset)
-                let glare_x = 0.72 + 0.28 * (1.0 - clamp01(x_norm * x_norm))
-                let ga = clamp01(top_soft * top_soft * sheen_peak * lip_fade * glare_x)
-                if ga > 0.001 {
-                    let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, ga)
-                    cr = bl.0
-                    cg = bl.1
-                    cb = bl.2
-                    ca = bl.3
-                }
-            }
-
-            // Subtle diagonal specular glare streak across the continuous glass pane.
-            let diag = (x_norm * 0.48 + y_norm * 0.87) + 0.14
-            let streak = std.f64.pow(e_base, (-(diag * diag) * 16.0).to_f64()).to_f32()
-            let sa_glare = streak * (if dark { 0.065 } else { 0.12 }) * smoothstep(0.0, 4.0, inset)
-            if sa_glare > 0.001 {
-                let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, sa_glare)
-                cr = bl.0
-                cg = bl.1
-                cb = bl.2
-                ca = bl.3
-            }
-
-            // Crisp glossy top glass specular catchlight line.
-            if y_norm < -0.70 {
-                let catch_band = smoothstep(0.0, 1.2, inset) * (1.0 - smoothstep(1.2, 4.5, inset))
-                let ka = clamp01(catch_band * (if dark { 0.30 } else { 0.56 }) * clamp01(-y_norm))
-                if ka > 0.001 {
-                    let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, ka)
-                    cr = bl.0
-                    cg = bl.1
-                    cb = bl.2
-                    ca = bl.3
-                }
-            }
-
-            // Subtle recessed top edge shadow (deeper in Dark mode, delicate in Light mode).
-            if y_norm < -0.82 {
-                let pocket_a = (1.0 - smoothstep(0.0, 3.0, inset)) * (if dark { 0.34 } else { 0.10 })
-                if pocket_a > 0.001 {
-                    let bl = blend_over(cr, cg, cb, ca, 0.0, 0.0, 0.0, pocket_a)
-                    cr = bl.0
-                    cg = bl.1
-                    cb = bl.2
-                    ca = bl.3
-                }
-            }
-
-            // Soft bottom glass depth vignette / cool refraction lip.
-            if y_norm > 0.45 {
-                let bt = smoothstep(0.45, 1.0, y_norm)
-                let va = bt * bt * (if dark { 0.22 } else { 0.09 })
-                if va > 0.001 {
-                    let bl = blend_over(cr, cg, cb, ca, 0.0, 0.0, 0.0, va)
-                    cr = bl.0
-                    cg = bl.1
-                    cb = bl.2
-                    ca = bl.3
-                }
-            }
-
-            push_rgba(mut buf, cr, cg, cb, ca)
-        }
-    }
-    buf
+pub fn paint_deck(mode: ThemeMode) -> image.Image needs { std.tasks.Tasks } {
+    paint(.Deck, mode, (RIG_W * RIG_PX).to_u32(), (RIG_H * RIG_PX).to_u32(), 2.4)
 }
 
-/// Smooth elliptical radial Gaussian studio halo fading cleanly to `alpha = 0` at the perimeter.
-pub fn build_backdrop_glow_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
-    let count = w.to_u64() * h.to_u64()
-    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
-    let cx = w.to_f32() * 0.50
-    let cy = h.to_f32() * 0.44
-    let inv_rx = 1.0 / (w.to_f32() * 0.49)
-    let inv_ry = 1.0 / (h.to_f32() * 0.49)
-    let e_base: f64 = 2.718281828459045
+// --- Knob ----------------------------------------------------------------------------------
 
-    for yi in 0u32..h {
-        let ny = (yi.to_f32() + 0.5 - cy) * inv_ry
-        for xi in 0u32..w {
-            let nx = (xi.to_f32() + 0.5 - cx) * inv_rx
-            let d2 = nx * nx + ny * ny
-            if d2 >= 1.0 {
-                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
-                continue
-            }
-            let one_m = 1.0 - d2
-            let gauss = std.f64.pow(e_base, (-3.1 * d2).to_f64()).to_f32()
-            let fall = gauss * one_m * one_m
-            if dark {
-                let core = clamp01(1.0 - d2 * 1.35)
-                let r = (36.0 + 18.0 * core) / 255.0
-                let g = (52.0 + 22.0 * core) / 255.0
-                let b = (72.0 + 28.0 * core) / 255.0
-                push_rgba(mut buf, r, g, b, clamp01(fall * 0.86))
-            } else {
-                let core = clamp01(1.0 - d2 * 1.2)
-                let r = (250.0 + 5.0 * core) / 255.0
-                let g = (247.0 + 6.0 * core) / 255.0
-                let b = (240.0 + 10.0 * core) / 255.0
-                push_rgba(mut buf, r, g, b, clamp01(fall * 0.88))
-            }
-        }
-    }
-    buf
+priv fn ellipse_sd(x: f32, y: f32, rx: f32, ry: f32) -> f32 {
+    let k0 = std.f32.hypot(x / rx, y / ry)
+    let k1 = std.f32.hypot(x / (rx * rx), y / (ry * ry))
+    if k1 < 0.00001 { -ry } else { k0 * (k0 - 1.0) / k1 }
 }
 
-/// Generate and upload crisp 2x Retina PBR textures lazily for the active theme only.
-/// Temporary CPU RGBA8 buffers are dropped immediately after Metal GPU upload.
-pub fn upload_hardware_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
-    if s.tex_key_bevel == 0u32 {
-        let px = build_keycap_bevel_rgba(256u32, 220u32, 26.0)
-        let tid = sh.upload_image(px.view_of(), 256u64, 220u64)
-        s.tex_key_bevel = tid.raw
+priv fn knob_paint(rig: DeckRig, mode: ThemeMode, lit: bool, x: f32, y: f32) -> Paint {
+    let rx = rig.knob_rx
+    let ry = rig.knob_ry
+    let drop = rig.knob_drop
+    let none = Paint { c: tone(0x20262cu32), a: 0.0 }
+    let sweep = std.f32.clamp(y, 0.0, drop)
+    // The barrel is the cap swept straight down.
+    let body_sd = if y > 0.0 && y < drop { std.f32.abs(x) - rx } else { ellipse_sd(x, y - sweep, rx, ry) }
+    if body_sd > 1.0 { return none }
+    let k = std.f32.clamp(x / rx, -1.0, 1.0)
+    let rim_y = ry * std.f32.sqrt(1.0 - k * k)
+    let t = unit((y - rim_y) / drop)
+    let barrel = if mode == .Dark { ramp(SLATE_BARREL, k) } else { ramp(SILVER_BARREL, k) }
+    // Fine knurling, closer together towards the sides like real flutes on a cylinder.
+    let flute = std.f32.sin(std.f32.asin(k) * 58.0)
+    let barrel = scaled(barrel, 1.0 + 0.018 * flute * ease(0.08, 0.2, t) * (1.0 - ease(0.8, 0.95, t)))
+    let shade = match mode {
+        .Dark => mix(scaled(barrel, 1.22), scaled(barrel, 0.52), ease(0.15, 1.0, t)),
+        .Light => mix(scaled(barrel, 1.12), scaled(barrel, 0.70), ease(0.25, 1.0, t)),
     }
-    if s.theme_mode == .Dark {
-        if s.tex_chassis_dark == 0u32 {
-            let px = build_chassis_3d_rgba(1400u32, 1032u32, true)
-            let tid = sh.upload_image(px.view_of(), 1400u64, 1032u64)
-            s.tex_chassis_dark = tid.raw
-        }
-        if s.tex_keycap_dark == 0u32 {
-            let px = build_keycap_3d_rgba(256u32, 220u32, true)
-            let tid = sh.upload_image(px.view_of(), 256u64, 220u64)
-            s.tex_keycap_dark = tid.raw
-        }
-        if s.tex_keyglow_dark == 0u32 {
-            let px = build_keyglow_rgba(256u32, 220u32, true)
-            let tid = sh.upload_image(px.view_of(), 256u64, 220u64)
-            s.tex_keyglow_dark = tid.raw
-        }
-        if s.tex_knob_dark == 0u32 {
-            let px = build_knob_pbr_rgba(256u32, true)
-            let tid = sh.upload_image(px.view_of(), 256u64, 256u64)
-            s.tex_knob_dark = tid.raw
-        }
-        if s.tex_touchbar_dark == 0u32 {
-            let px = build_touchbar_glass_rgba(1024u32, 112u32, 18.0, true)
-            let tid = sh.upload_image(px.view_of(), 1024u64, 112u64)
-            s.tex_touchbar_dark = tid.raw
-        }
-        if s.tex_backdrop_dark == 0u32 {
-            let px = build_backdrop_glow_rgba(320u32, 200u32, true)
-            let tid = sh.upload_image(px.view_of(), 320u64, 200u64)
-            s.tex_backdrop_dark = tid.raw
-        }
+    let shade = if lit {
+        let wash = bell(k + 0.62, 0.30) * 0.42 + bell(k - 0.85, 0.12) * 0.16
+        mix(shade, glow_tone(mode), wash * (0.35 + 0.65 * t))
     } else {
-        if s.tex_chassis_light == 0u32 {
-            let px = build_chassis_3d_rgba(1400u32, 1032u32, false)
-            let tid = sh.upload_image(px.view_of(), 1400u64, 1032u64)
-            s.tex_chassis_light = tid.raw
-        }
-        if s.tex_keycap_light == 0u32 {
-            let px = build_keycap_3d_rgba(256u32, 220u32, false)
-            let tid = sh.upload_image(px.view_of(), 256u64, 220u64)
-            s.tex_keycap_light = tid.raw
-        }
-        if s.tex_keyglow_light == 0u32 {
-            let px = build_keyglow_rgba(256u32, 220u32, false)
-            let tid = sh.upload_image(px.view_of(), 256u64, 220u64)
-            s.tex_keyglow_light = tid.raw
-        }
-        if s.tex_knob_light == 0u32 {
-            let px = build_knob_pbr_rgba(256u32, false)
-            let tid = sh.upload_image(px.view_of(), 256u64, 256u64)
-            s.tex_knob_light = tid.raw
-        }
-        if s.tex_touchbar_light == 0u32 {
-            let px = build_touchbar_glass_rgba(1024u32, 112u32, 18.0, false)
-            let tid = sh.upload_image(px.view_of(), 1024u64, 112u64)
-            s.tex_touchbar_light = tid.raw
-        }
-        if s.tex_backdrop_light == 0u32 {
-            let px = build_backdrop_glow_rgba(320u32, 200u32, false)
-            let tid = sh.upload_image(px.view_of(), 320u64, 200u64)
-            s.tex_backdrop_light = tid.raw
+        shade
+    }
+    let p = over(none, shade, cover(body_sd, KNOB_PX))
+
+    let cap_sd = ellipse_sd(x, y, rx, ry)
+    let ux = x / rx
+    let uy = y / ry
+    let rad = std.f32.hypot(ux, uy)
+    let turn = std.f32.atan2(uy, ux) * 57.29578
+    let deg = if turn < 0.0 { turn + 360.0 } else { turn }
+    // Chamfer ring between the barrel and the turned face.
+    let ring = match mode {
+        .Dark => {
+            let c = mix(tone(0x4f565eu32), tone(0xe6ebefu32), unit(-uy * 0.75 + 0.18))
+            mix(c, tone(0xc6cacfu32), 0.85 * (bell(deg - 35.0, 13.0) + bell(deg - 150.0, 10.0)))
+        },
+        .Light => mix(tone(0x6b6a67u32), tone(0xffffffu32), ease(0.05, 0.95, -uy * 0.55 - ux * 0.38 + 0.45)),
+    }
+    let p = over(p, ring, cover(cap_sd, KNOB_PX))
+    let face = if mode == .Dark { ramp(SLATE_CAP, deg) } else { ramp(SILVER_CAP, deg) }
+    // Lathe marks: very fine rings that only modulate the reflection.
+    let lathe = grain((rad * 150.0).to_u32(), 7u32) * 0.022 + grain((rad * 46.0).to_u32(), 11u32) * 0.012
+    let c = scaled(face, 1.0 + lathe)
+    let mean = if mode == .Dark { tone(0xb4bcc2u32) } else { tone(0xdcdcdau32) }
+    let c = mix(mean, c, ease(0.0, 0.16, rad))
+    let c = scaled(c, 1.0 - 0.10 * ease(0.70, 1.0, rad))
+    over(p, c, cover(cap_sd + 2.2, KNOB_PX))
+}
+
+pub fn paint_knob(mode: ThemeMode, lit: bool) -> image.Image needs { std.tasks.Tasks } {
+    paint(.Knob { lit }, mode, (KNOB_BOX_W * KNOB_PX).to_u32(), (KNOB_BOX_H * KNOB_PX).to_u32(), 1.0)
+}
+
+// --- Surface of one key or panel -----------------------------------------------------------
+
+/// Marks that the window draws on a key or panel.
+@derive(Copy, Eq)
+pub struct SurfaceLook {
+    pub selected: bool,
+    pub pressed: bool,
+    pub drop_target: bool,
+}
+
+pub fn SurfaceLook.plain() -> SurfaceLook {
+    SurfaceLook { selected: false, pressed: false, drop_target: false }
+}
+
+/// Place of one key or panel on the deck.
+@derive(Copy)
+pub struct SurfaceSlot {
+    pub row: KeyRow,
+    /// Deck position of the centre.
+    pub u: f32,
+    pub is_bar: bool,
+}
+
+/// Position of the slot texture in design units, relative to the top centre of the deck.
+pub fn SurfaceSlot.frame(s: SurfaceSlot, rig: DeckRig) -> (f32, f32, f32, f32) {
+    let k = rig.scale_at(s.row.y + s.row.h * 0.5)
+    let w = std.f32.round((s.row.w * k + 2.0 * KEY_MARGIN) * RIG_PX) / RIG_PX
+    let h = std.f32.round((s.row.h + 2.0 * KEY_MARGIN) * RIG_PX) / RIG_PX
+    let x = std.f32.round((s.u * k - w * 0.5) * RIG_PX) / RIG_PX
+    let y = std.f32.round((s.row.y - KEY_MARGIN) * RIG_PX) / RIG_PX
+    (x, y, w, h)
+}
+
+priv fn whole_px(units: f32) -> u32 { std.f32.round(units * RIG_PX).to_u32() }
+
+/// Pixel box of the artwork, which covers the face of the key.
+pub fn SurfaceSlot.art_box(s: SurfaceSlot, rig: DeckRig) -> oc.engine.PreviewBox {
+    let k = rig.scale_at(s.row.y + s.row.h * 0.5)
+    oc.engine.PreviewBox {
+        width: whole_px((s.row.w - s.row.side_l - s.row.side_r) * k),
+        height: whole_px(s.row.h - s.row.wall),
+        icon_side: whole_px(s.row.icon_box),
+        icon_cy: whole_px(s.row.icon_cy),
+        label_cy: whole_px(s.row.label_cy),
+        label_scale: s.row.label_pt * RIG_PX / LABEL_REFERENCE,
+        label_min: s.row.label_pt * RIG_PX * 0.94,
+    }
+}
+
+/// Label size of a profile that gets the label size of the drawn row.
+const LABEL_REFERENCE: f32 = 18.0
+
+priv fn sample(img: image.Image, x: i64, y: i64) -> Paint {
+    if x < 0 || y < 0 || x >= img.w.to_i64() || y >= img.h.to_i64() { return Paint { c: tone(0u32), a: 0.0 } }
+    let at = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+    Paint {
+        c: Tone {
+            r: img.pixels[at].to_f32() / 255.0,
+            g: img.pixels[at + 1u64].to_f32() / 255.0,
+            b: img.pixels[at + 2u64].to_f32() / 255.0,
+        },
+        a: img.pixels[at + 3u64].to_f32() / 255.0,
+    }
+}
+
+/// Light of a selected, pressed or targeted key, over the cap and its surround.
+priv fn key_light(under: Paint, row: KeyRow, mode: ThemeMode, glow: Tone, lx: f32, ly: f32) -> Paint {
+    let body = Slab { hw: row.w * 0.5, y0: 0.0, y1: row.h, r: row.face_r + 0.8 }
+    let sd = slab_sd(body, lx, ly)
+    match mode {
+        .Dark => {
+            let ring = Slab { hw: body.hw + 0.9, y0: -0.9, y1: row.h - 1.6, r: row.face_r + 1.4 }
+            let d = slab_sd(ring, lx, ly)
+            let halo = if d > 0.0 { 0.46 * std.f32.exp(-d / 2.9) } else { 0.20 * std.f32.exp(d / 4.0) }
+            // Fade the halo before the edge of the texture.
+            let p = over(under, glow, halo * (1.0 - ease(7.0, 11.0, d)))
+            over(p, mix(glow, tone(0xffffffu32), 0.22), cover(std.f32.abs(d) - 0.85, RIG_PX))
+        },
+        .Light => {
+            let halo = if sd > 0.0 { 0.55 * std.f32.exp(-sd / 3.0) } else { 0.42 * std.f32.exp(sd / 2.4) }
+            let p = over(under, glow, halo * (1.0 - ease(7.0, 11.0, sd)))
+            let p = over(p, glow, 0.30 * ease(row.h - row.wall - 1.0, row.h, ly) * cover(sd, RIG_PX))
+            over(p, glow, 0.55 * cover(std.f32.abs(sd) - 0.55, RIG_PX))
+        },
+    }
+}
+
+/// Light of a selected section of the touch bar: it comes from below the glass.
+priv fn section_light(under: Paint, g: Slab, row: KeyRow, glow: Tone, lx: f32, u: f32, y: f32) -> Paint {
+    let inside = cover(slab_sd(g, u, y) + 0.6, RIG_PX) * cover(std.f32.abs(lx) - row.w * 0.5 + 0.6, RIG_PX)
+    if inside <= 0.0 { return under }
+    let v = (y - g.y0) / (g.y1 - g.y0)
+    let across = 1.0 - ease(0.35, 1.0, std.f32.abs(lx) / (row.w * 0.5)) * 0.6
+    let p = over(under, glow, inside * across * (0.05 + 0.30 * v * v * v))
+    let bar = Slab { hw: row.w * 0.17, y0: g.y1 - 4.2, y1: g.y1 - 2.4, r: 0.9 }
+    let d = slab_sd(bar, lx, y)
+    let p = over(p, glow, inside * 0.45 * std.f32.exp(-std.f32.max(d, 0.0) / 2.4))
+    over(p, mix(glow, tone(0xffffffu32), 0.18), cover(d, RIG_PX))
+}
+
+/// Compose the texture of one key or panel: its own colour, its artwork and its marks.
+/// The blank key is part of the deck texture, so a plain key only adds ink.
+pub fn paint_surface(slot: SurfaceSlot, mode: ThemeMode, face: view oc.engine.FacePreview, look: SurfaceLook) -> image.Image {
+    let rig = deck_rig(mode)
+    let row = slot.row
+    let (fx, fy, fw, fh) = slot.frame(rig)
+    let art = face.layer
+    let mid = rig.scale_at(row.y + row.h * 0.5)
+    // Whole pixels keep the ink of the artwork sharp.
+    let art_x = std.f32.round((slot.u * mid - fx) * RIG_PX - art.w.to_f32() * 0.5).to_i64()
+    let art_y = std.f32.round((row.y - fy) * RIG_PX).to_i64()
+    let tint: Option<Tone> = match face.fill {
+        .Some(c) => .Some(tone((c.r.to_u32() << 16u32) | (c.g.to_u32() << 8u32) | c.b.to_u32())),
+        .None => .None,
+    }
+    let glow = if look.pressed && !look.selected { tone(0xffce73u32) } else { glow_tone(mode) }
+    let is_marked = look.selected || look.pressed || look.drop_target
+    let g = glass_slab(rig)
+    let level: f32 = match face.level { .Some(l) => std.num.min(l, 100u8).to_f32() / 100.0, .None => -1.0 }
+
+    let w = (fw * RIG_PX + 0.5).to_u32()
+    let h = (fh * RIG_PX + 0.5).to_u32()
+    let px: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    for j in 0u32..h {
+        for i in 0u32..w {
+            let dx = fx + (i.to_f32() + 0.5) / RIG_PX
+            let y = fy + (j.to_f32() + 0.5) / RIG_PX
+            let u = dx / rig.scale_at(y)
+            let lx = u - slot.u
+            let ly = y - row.y
+            let clear = Paint { c: if is_marked { glow } else { tone(0x808890u32) }, a: 0.0 }
+            let ink = sample(art, i.to_i64() - art_x, j.to_i64() - art_y)
+            let p = if slot.is_bar {
+                let inside = cover(slab_sd(g, u, y) + 0.8, RIG_PX) * cover(std.f32.abs(lx) - row.w * 0.5 + 0.7, RIG_PX)
+                let v = (y - g.y0) / (g.y1 - g.y0)
+                let p = match tint {
+                    .Some(k) => over(clear, mix(scaled(k, 0.92), scaled(k, 0.62), v), inside * 0.86),
+                    .None => clear,
+                }
+                let p = if is_marked { section_light(p, g, row, glow, lx, u, y) } else { p }
+                let p = over(p, ink.c, ink.a * inside)
+                // The glass lies above everything that lights up below it.
+                Paint { c: mix(p.c, tone(0xffffffu32), glass_light(g, u, y) * 0.55), a: p.a }
+            } else {
+                let p = if tint.is_some() { keycap(clear, row, mode, lx, ly, tint) } else { clear }
+                let p = if is_marked { key_light(p, row, mode, glow, lx, ly) } else { p }
+                let inset = (row.side_r - row.side_l) * 0.5
+                let cap = Slab { hw: row.w * 0.5 - (row.side_l + row.side_r) * 0.5, y0: 0.3, y1: row.h - row.wall, r: row.face_r }
+                over(p, ink.c, ink.a * cover(slab_sd(cap, lx + inset, ly) + 0.6, RIG_PX))
+            }
+            let p = if level >= 0.0 { level_mark(p, row, glow_tone(mode), level, lx, ly) } else { p }
+            let p = if face.is_on {
+                over(p, glow_tone(mode), cover(std.f32.hypot(lx - row.w * 0.5 + 9.0, ly - 8.0) - 1.9, RIG_PX))
+            } else {
+                p
+            }
+            store(mut px, (j.to_u64() * w.to_u64() + i.to_u64()) * 4u64, p, 0.0)
         }
     }
+    image.Image { w, h, pixels: px }
+}
+
+/// Level of an action, such as the volume, as a thin line at the foot of the face.
+priv fn level_mark(under: Paint, row: KeyRow, glow: Tone, level: f32, lx: f32, ly: f32) -> Paint {
+    let half = row.w * 0.32
+    let y = row.h - row.wall - 5.5
+    let track = Slab { hw: half, y0: y - 0.8, y1: y + 0.8, r: 0.8 }
+    let p = over(under, tone(0x8a949du32), 0.45 * cover(slab_sd(track, lx, ly), RIG_PX))
+    let run = std.f32.max(half * level, 0.8)
+    let fill = Slab { hw: run, y0: y - 0.8, y1: y + 0.8, r: 0.8 }
+    over(p, glow, cover(slab_sd(fill, lx + half - run, ly), RIG_PX))
+}
+
+// --- Preview tile of the appearance card -----------------------------------------------------
+
+/// Pixels for each design unit in the preview tile.
+pub const PREVIEW_PX: f32 = 2.5
+/// Raised face of the tile, where the icon lies.
+pub const PREVIEW_CAP: f32 = 43.0
+pub const PREVIEW_CAP_TOP: f32 = 4.5
+
+/// Signed distance to a convex polygon with its corners in clockwise order on the screen.
+priv fn polygon_sd(pts: [(f32, f32)], x: f32, y: f32) -> f32 {
+    let best = 1.0e9
+    let inside = true
+    for i in 0u64..pts.len() {
+        let a = pts[i]
+        let b = pts[(i + 1u64) % pts.len()]
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1)
+        let (wx, wy) = (x - a.0, y - a.1)
+        let k = unit((wx * ex + wy * ey) / (ex * ex + ey * ey))
+        best = std.f32.min(best, std.f32.hypot(wx - ex * k, wy - ey * k))
+        if ex * wy - ey * wx < 0.0 { inside = false }
+    }
+    if inside { -best } else { best }
+}
+
+priv const CAP_HULL: [(f32, f32); 6] = [(27.0, 13.0), (42.5, 22.0), (47.5, 33.0), (27.0, 45.0), (6.5, 33.5), (12.0, 22.0)]
+priv const CAP_TOP: [(f32, f32); 4] = [(27.0, 13.5), (41.5, 22.0), (27.0, 31.0), (13.0, 22.0)]
+
+priv fn preview_paint(mode: ThemeMode, x: f32, y: f32) -> Paint {
+    match mode {
+        .Dark => {
+            let v = y / PREVIEW_TILE
+            let base = mix(tone(0x475665u32), tone(0x26313cu32), ease(0.0, 1.0, v))
+            let cap = Slab { hw: PREVIEW_CAP * 0.5, y0: PREVIEW_CAP_TOP, y1: PREVIEW_CAP_TOP + PREVIEW_CAP, r: 7.0 }
+            let u = x - PREVIEW_TILE * 0.5
+            let sd = slab_sd(cap, u, y)
+            let (nx, ny) = slab_normal(cap, u, y)
+            let c = mix(base, tone(0x151c23u32), 0.55 * (1.0 - ease(0.0, 7.0, slab_sd(cap, u, y - 2.5))) * ease(0.3, 1.0, v))
+            let face = mix(tone(0x31404fu32), tone(0x4d5b6cu32), ease(0.1, 1.0, v))
+            let rim = 1.0 - ease(0.3, 1.8, -sd)
+            let face = mix(face, tone(0x7c8c9cu32), rim * unit(-ny * 0.55 + std.f32.abs(nx) * 0.25))
+            over(Paint { c, a: 1.0 }, face, cover(sd, PREVIEW_PX))
+        },
+        .Light => {
+            let round: f32 = 1.8
+            let base = Paint { c: mix(tone(0xe9e6deu32), tone(0xf1efe9u32), x / PREVIEW_TILE), a: 1.0 }
+            let (px, py) = (x - 1.5, y - 1.0)
+            let cast = polygon_sd(CAP_HULL, px - 2.0, py - 3.0)
+            let p = over(base, tone(0x6f675bu32), 0.42 * (1.0 - ease(-5.0, 6.0, cast)) * ease(24.0, 40.0, y))
+            let left = mix(tone(0xd6cfc4u32), tone(0xb9afa3u32), ease(24.0, 45.0, py))
+            let right = mix(tone(0xbdb7a7u32), tone(0xb3ab9du32), ease(24.0, 42.0, py))
+            let wall = mix(left, right, ease(25.6, 28.4, px))
+            let p = over(p, wall, cover(polygon_sd(CAP_HULL, px, py) - round, PREVIEW_PX))
+            let top_sd = polygon_sd(CAP_TOP, px, py) - round
+            let dish = mix(tone(0xf4f1e8u32), tone(0xe6e1d5u32), ease(18.0, 34.0, py + (27.0 - px) * 0.25))
+            let edge = 1.0 - ease(0.0, 1.8, -top_sd)
+            over(p, mix(dish, tone(0xfaf8f1u32), edge * 0.8), cover(top_sd, PREVIEW_PX))
+        },
+    }
+}
+
+pub fn paint_preview_tile(mode: ThemeMode) -> image.Image needs { std.tasks.Tasks } {
+    let side = (PREVIEW_TILE * PREVIEW_PX).to_u32()
+    paint(.PreviewTile, mode, side, side, 1.6)
+}
+
+// --- Backdrop ------------------------------------------------------------------------------
+
+const HALO_X: [f32; 7] = [0.0, 125.0, 290.0, 375.0, 475.0, 570.0, 672.0]
+const HALO_Y: [f32; 9] = [0.0, 72.0, 142.0, 242.0, 342.0, 442.0, 542.0, 632.0, 688.0]
+const HALO: [[u32; 7]; 9] = [
+    [0x63798eu32, 0x4c6074u32, 0x273543u32, 0x1c2730u32, 0x161f27u32, 0x131924u32, 0x111a21u32],
+    [0x6f8498u32, 0x61778cu32, 0x3a4a5cu32, 0x2b3948u32, 0x202b35u32, 0x18222bu32, 0x161f28u32],
+    [0x6a7f93u32, 0x5c7085u32, 0x43566au32, 0x344455u32, 0x283643u32, 0x202a34u32, 0x1c242eu32],
+    [0x5a7084u32, 0x52677bu32, 0x475a6bu32, 0x38495bu32, 0x2c3c4cu32, 0x25333fu32, 0x222c36u32],
+    [0x44576au32, 0x42556au32, 0x374857u32, 0x374857u32, 0x2d3e4du32, 0x283543u32, 0x232f3au32],
+    [0x3a4b5cu32, 0x3a4b5cu32, 0x364758u32, 0x344553u32, 0x2c3c4cu32, 0x283543u32, 0x232f3bu32],
+    [0x364756u32, 0x364756u32, 0x344453u32, 0x304351u32, 0x2a3a49u32, 0x25333fu32, 0x253039u32],
+    [0x344452u32, 0x344452u32, 0x32424fu32, 0x2f3e4cu32, 0x283644u32, 0x25313du32, 0x26303cu32],
+    [0x33414eu32, 0x33414eu32, 0x33414eu32, 0x2f3c4au32, 0x2b3846u32, 0x27333fu32, 0x28333eu32],
+]
+
+/// Weights of the smooth curve through four neighbouring samples.
+priv fn spline(t: f32) -> (f32, f32, f32, f32) {
+    let t2 = t * t
+    let t3 = t2 * t
+    (
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    )
+}
+
+priv fn blend4(w: (f32, f32, f32, f32), a: Tone, b: Tone, c: Tone, d: Tone) -> Tone {
+    Tone {
+        r: a.r * w.0 + b.r * w.1 + c.r * w.2 + d.r * w.3,
+        g: a.g * w.0 + b.g * w.1 + c.g * w.2 + d.g * w.3,
+        b: a.b * w.0 + b.b * w.1 + c.b * w.2 + d.b * w.3,
+    }
+}
+
+/// Interval of `x` in `marks`, and the position in the interval.
+priv fn interval(marks: [f32], x: f32) -> (u64, f32) {
+    let last = marks.len() - 2u64
+    for i in 0u64..last {
+        if x < marks[i + 1u64] { return (i, unit((x - marks[i]) / (marks[i + 1u64] - marks[i]))) }
+    }
+    (last, unit((x - marks[last]) / (marks[last + 1u64] - marks[last])))
+}
+
+priv fn halo_row(r: u64, i: u64, w: (f32, f32, f32, f32)) -> Tone {
+    // The light is symmetric, so the sample before the centre is the first one after it.
+    let before = if i == 0u64 { 1u64 } else { i - 1u64 }
+    let after = std.num.min(i + 2u64, 6u64)
+    blend4(w, tone(HALO[r][before]), tone(HALO[r][i]), tone(HALO[r][i + 1u64]), tone(HALO[r][after]))
+}
+
+priv fn backdrop_paint(mode: ThemeMode, dx: f32, y: f32) -> Paint {
+    match mode {
+        .Dark => {
+            let (i, tx) = interval(HALO_X, std.f32.abs(dx))
+            let (j, ty) = interval(HALO_Y, y)
+            let wx = spline(tx)
+            let before = if j == 0u64 { 0u64 } else { j - 1u64 }
+            let after = std.num.min(j + 2u64, 8u64)
+            Paint {
+                c: blend4(spline(ty), halo_row(before, i, wx), halo_row(j, i, wx), halo_row(j + 1u64, i, wx), halo_row(after, i, wx)),
+                a: 1.0,
+            }
+        },
+        .Light => {
+            let x = dx / BACKDROP_W + 0.5
+            let v = y / BACKDROP_H
+            let top = mix(tone(0xf4f3eeu32), tone(0xece9dfu32), x)
+            let low = mix(tone(0xefebe4u32), tone(0xe5e1d7u32), x)
+            Paint { c: mix(top, low, v), a: 1.0 }
+        },
+    }
+}
+
+pub fn paint_backdrop(mode: ThemeMode) -> image.Image needs { std.tasks.Tasks } {
+    paint(.Backdrop, mode, BACKDROP_W.to_u32(), BACKDROP_H.to_u32(), 1.6)
 }

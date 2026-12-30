@@ -34,7 +34,7 @@ pub fn draw_library(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
         },
     }
 
-    v.col("library", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_12) }) { mut v =>
+    v.col("library", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10 }) { mut v =>
         oc_field(mut v, p, "lib_search", "Search actions…", s.library_query, |move t| Msg.SetLibraryQuery { text: move t })
         v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12 }) { mut v =>
             let groups: Vec<str> = []

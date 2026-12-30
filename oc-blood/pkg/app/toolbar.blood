@@ -1,175 +1,86 @@
-/// Unified single-island Liquid Glass top bar with zero top-right chrome,
-/// and a serene live-only bottom telemetry pill.
+/// The floating toolbar, and the messages and live input at the lower edge.
 namespace oc.app
 
-priv fn active_profile_dot_color(s: ViewState, p: Palette) -> ui.Color {
-    match s.active_profile {
-        .Some(ap) => {
-            let found = p.accent_line.to_ui()
-            for pe in s.profiles {
-                if pe.id == ap {
-                    if pe.color is .Some(ec) {
-                        found = engine_color(ec)
-                    }
-                    break
+priv const PAGES_SHOWN: u64 = 6u64
+
+/// Profile, pages, search, connection state and settings in one centred bar.
+pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
+    let bar = studio_panel_style(mut v, p, mode, z, BAR_RADIUS)
+    let name = text_style(mut v, p.text_primary.to_ui(), z.font(TYPE_NAME, if mode == .Dark { ui.FACE_MEDIUM } else { ui.FACE_SEMIBOLD }))
+    let quiet = text_style(mut v, p.studio_quiet.to_ui(), z.font(TYPE_BODY, ui.FACE_REGULAR))
+    let hover = v.style(ui.Style {
+        bg: .Some(p.transparent.to_ui()),
+        hover_bg: .Some(p.hover_icon.to_ui()),
+        radius: z.pt(CELL_RADIUS),
+        pad: ui.Insets.xy(z.pt(5.0), 0.0),
+    })
+    let line = v.style(ui.Style { bg: .Some(p.studio_panel_line.to_ui()) })
+    let search = studio_well_style(mut v, p, z, false, 8.0)
+    let pad = ui.Insets { left: z.pt(BAR_PAD - 5.0), top: 0.0, right: z.pt(BAR_PAD - 5.0), bottom: 0.0, specified: true }
+
+    v.row("toolbar", ui.Box { w: .Hug, h: z.fixed(BAR_H), gap: z.pt(BAR_GAP), align: .Center, pad, style: bar }) { mut v =>
+        v.row("profile", ui.Box { w: .Hug, h: z.fixed(CELL_H), gap: z.pt(5.0), align: .Center, style: hover }) { mut v =>
+            v.on_click(.OpenProfileSwitcher)
+            v.text("n", s.active_profile_name(), name)
+            oc_symbol(mut v, "c", "chevron.down", z.pt(GLYPH), GLYPH_SMALL * z.f, 1u8, p.studio_quiet.to_ui())
+        }
+        v.rect("sep", ui.Box { w: .Fixed { pt: HAIRLINE }, h: z.fixed(19.0), style: line })
+        v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: z.pt(8.0), align: .Center }) { mut v =>
+            if s.location.last_folder() is .Some(fid) {
+                let folder = for fe in s.folders { if fe.id == fid { break fe.name.clone() } } else { "Folder" }
+                studio_track(mut v, p, z, "track", .Hug) { mut v =>
+                    studio_segment(mut v, p, mode, z, "back", "‹ ${s.active_page_name()}", false, false, .CloseFolder)
+                    studio_segment(mut v, p, mode, z, "folder", folder, true, false, .SelectPage)
                 }
+            } else {
+                studio_track(mut v, p, z, "track", .Hug) { mut v =>
+                    for i in 0u64..std.num.min(s.pages.len(), PAGES_SHOWN) {
+                        studio_segment(mut v, p, mode, z, "pg_${i}", s.pages[i], s.location.page == i, false, .SelectPageIndex { index: i })
+                    }
+                }
+                studio_glyph(mut v, p, z, "add_page", "plus", GLYPH, .OpenAddPage)
             }
-            found
-        },
-        .None => p.accent_line.to_ui(),
+        }
+        v.row("search", ui.Box { w: z.fixed(SEARCH_W), h: z.fixed(CELL_H), align: .Center, justify: .SpaceBetween, style: search }) { mut v =>
+            v.on_click(.OpenPalette)
+            v.row("l", ui.Box { w: .Hug, h: .Hug, gap: z.pt(5.0), align: .Center }) { mut v =>
+                oc_symbol(mut v, "g", "magnifyingglass", z.pt(GLYPH + 2.0), GLYPH * z.f, 1u8, p.studio_quiet.to_ui())
+                v.text("t", "Search…", quiet)
+            }
+            v.text("k", "⌘K", quiet)
+        }
+        v.row("end", ui.Box { w: .Hug, h: .Hug, gap: z.pt(7.0), align: .Center }) { mut v =>
+            draw_status_chip(mut v, s, p, z)
+            studio_glyph(mut v, p, z, "settings", "gearshape", GLYPH_GEAR, .OpenSettings { pane: s.shell.settings_pane })
+        }
     }
 }
 
-/// Top floating bar: quiet `"OpenCraft"` label beside traffic lights, ONE dead-center
-/// unified Liquid Glass pill island, and a completely empty top-right corner.
-pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let island_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_6, SPACE_4))
-    let item_hover_st = v.style(ui.Style {
-        bg: .Some(p.transparent.to_ui()),
-        hover_bg: .Some(p.hover_icon.to_ui()),
-        pressed_bg: .Some(p.pressed.to_ui()),
-        corners: .Capsule,
-        pad: ui.Insets.xy(SPACE_8, SPACE_4),
-    })
-    let dev_selected = s.scope == .Device
-    let status_pill_st = v.style(ui.Style {
-        bg: .Some(if dev_selected {
-            p.accent_tint.to_ui()
-        } else {
-            p.neutral_tint.to_ui()
-        }),
-        hover_bg: .Some(p.hover_icon.to_ui()),
-        border: .Some(if dev_selected { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
-        border_w: if dev_selected { WIDTH_BORDER } else { 0.0 },
-        corners: .Capsule,
-        pad: ui.Insets.xy(SPACE_10, SPACE_2),
-    })
-    let status_dot_c = if s.no_device_mode {
-        p.warning.to_ui()
+/// Connection state. It opens the settings of the device.
+priv fn draw_status_chip(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studio) {
+    let is_open = s.scope == .Device
+    let is_on = s.connected && !s.no_device_mode
+    let (label, dot, ink): (str, TokenColor, TokenColor) = if s.no_device_mode {
+        ("Simulated", p.warning, p.studio_quiet)
     } else if s.connected {
-        p.success.to_ui()
+        ("Connected", p.success_fill, p.status_text)
     } else {
-        p.text_tertiary.to_ui()
+        ("Offline", p.text_tertiary, p.studio_quiet)
     }
-    let status_lbl_c = if dev_selected {
-        p.accent_text.to_ui()
-    } else {
-        p.text_secondary.to_ui()
-    }
-    let status_text = if s.no_device_mode {
-        "Simulated"
-    } else if s.connected {
-        "Connected"
-    } else {
-        "Offline"
-    }
-
-    let title_st = text_style(mut v, p.text_primary.to_ui(), font_label())
-    let search_lbl_st = text_style(mut v, p.text_tertiary.to_ui(), font_label())
-    let status_txt_st = text_style(mut v, status_lbl_c, font_help())
-    let left_pad = ui.Insets { left: TRAFFIC_LIGHT_SAFE_LEFT, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
-
-    v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: PILL_BAR_HEIGHT }, gap: SPACE_8, align: .Center }) { mut v =>
-        // Left Fill slot: empty spacer clearing macOS traffic lights (zero window chrome)
-        v.row("tb_left_slot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Start, pad: left_pad }) { _ => }
-
-        // Center Hug slot: ONE unified Liquid Glass island
-        v.row("tb_center_slot", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
-            v.row("tb_island", ui.Box { w: .Hug, h: .Fixed { pt: PILL_CLUSTER_HEIGHT }, gap: SPACE_4, align: .Center, style: island_st }) { mut v =>
-                // Profile switcher trigger
-                v.row("prof_switch", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, style: item_hover_st }) { mut v =>
-                    v.on_click(.OpenProfileSwitcher)
-                    let dot_st = v.style(ui.Style { bg: .Some(active_profile_dot_color(s, p)), corners: .Circle })
-                    v.rect("pdot", ui.Box { w: .Fixed { pt: SPACE_8 }, h: .Fixed { pt: SPACE_8 }, style: dot_st })
-                    v.text("prof", s.active_profile_name(), title_st)
-                    oc_symbol(mut v, "chev", "chevron.down", SYMBOL_BOX_SM, TEXT_BADGE, 2u8, p.text_tertiary.to_ui())
-                }
-
-                oc_pill_sep(mut v, p, "sep_prof")
-
-                // Interactive Page pills or active folder breadcrumb
-                match s.location.last_folder() {
-                    .Some(fid) => {
-                        oc_symbol_label_button(mut v, p, "back_folder", "chevron.left", "Back", .Ghost, true, .CloseFolder)
-                        let fname = for fe in s.folders {
-                            if fe.id == fid { break fe.name.clone() }
-                        } else {
-                            "Folder"
-                        }
-                        v.row("fld_pill", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, pad: ui.Insets.xy(SPACE_8, 0.0) }) { mut v =>
-                            oc_symbol(mut v, "fic", "folder.fill", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.accent_text.to_ui())
-                            v.text("fn", fname, title_st)
-                        }
-                    },
-                    .None => {
-                        if s.pages.is_empty() {
-                            v.row("pg_empty", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, pad: ui.Insets.xy(SPACE_10, 0.0) }) { mut v =>
-                                v.text("n", "Page 1", title_st)
-                            }
-                        } else {
-                            let max_pages = std.num.min(s.pages.len(), 6u64)
-                            for i in 0u64..max_pages {
-                                let is_cur = s.location.page == i
-                                let pg_bg = if is_cur {
-                                    if s.scope == .Page { p.accent.to_ui() } else { p.bg_segment_on.to_ui() }
-                                } else {
-                                    p.transparent.to_ui()
-                                }
-                                let pg_ink = if is_cur {
-                                    if s.scope == .Page { p.text_on_accent.to_ui() } else { p.text_on_segment.to_ui() }
-                                } else {
-                                    p.text_secondary.to_ui()
-                                }
-                                let pg_st = v.style(ui.Style {
-                                    bg: .Some(pg_bg),
-                                    hover_bg: .Some(if is_cur { pg_bg } else { p.hover_row.to_ui() }),
-                                    corners: .Capsule,
-                                    pad: ui.Insets.xy(SPACE_12, SPACE_4),
-                                })
-                                let pg_txt = text_style(mut v, pg_ink, font_label())
-                                v.row("pg_${i}", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: pg_st }) { mut v =>
-                                    v.on_click(.SelectPageIndex { index: i })
-                                    v.text("n", s.pages[i], pg_txt)
-                                }
-                            }
-                        }
-                        oc_symbol_button(mut v, p, "add_page", "plus", 2u8, .OpenAddPage)
-                    },
-                }
-
-                oc_pill_sep(mut v, p, "sep_pg")
-
-                // Compact Spotlight command trigger
-                v.row("tb_search", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_CONTROL }, gap: SPACE_6, align: .Center, style: item_hover_st }) { mut v =>
-                    v.on_click(.OpenPalette)
-                    oc_symbol(mut v, "mag", "magnifyingglass", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_secondary.to_ui())
-                    v.text("slbl", "Search…", search_lbl_st)
-                    oc_badge(mut v, p, "hk", "⌘K")
-                }
-
-                oc_pill_sep(mut v, p, "sep_srch")
-
-                // Clickable hardware status pill
-                v.row("conn", ui.Box { w: .Hug, h: .Fixed { pt: HEIGHT_PILL }, gap: SPACE_6, align: .Center, style: status_pill_st }) { mut v =>
-                    v.on_click(.SelectDevice)
-                    let dot_st = v.style(ui.Style { bg: .Some(status_dot_c), corners: .Circle })
-                    v.rect("dot", ui.Box { w: .Fixed { pt: WIDTH_DOT }, h: .Fixed { pt: WIDTH_DOT }, style: dot_st })
-                    v.text("t", status_text, status_txt_st)
-                }
-
-                // 1-click appearance toggle (Scheme B Dark / Scheme A Light)
-                let theme_sym = if mode == .Dark { "sun.max" } else { "moon.fill" }
-                let next_app: ShellAppearance = if mode == .Dark { .Light } else { .Dark }
-                oc_symbol_button(mut v, p, "theme_toggle", theme_sym, 2u8, .SetShellAppearance { appearance: next_app })
-
-                // Compact Settings gear
-                let set_state: u8 = if s.modal == .Settings { 3u8 } else { 2u8 }
-                oc_symbol_button(mut v, p, "settings", "gearshape", set_state, .OpenSettings { pane: s.shell.settings_pane })
-            }
-        }
-
-        // Right Fill slot: intentionally empty for zero top-right chrome
-        v.row("tb_right_slot", ui.Box { w: .Fill, h: .Hug }) { mut _v => {} }
+    let chip = v.style(ui.Style {
+        bg: .Some(if is_on { p.status_fill.to_ui() } else { p.studio_track.to_ui() }),
+        hover_border: .Some(p.accent_line.to_ui()),
+        border: .Some(if is_open { p.accent_line.to_ui() } else if is_on { p.status_line.to_ui() } else { p.studio_field_line.to_ui() }),
+        border_w: HAIRLINE,
+        radius: z.pt(CELL_RADIUS),
+        pad: ui.Insets.xy(z.pt(7.0), 0.0),
+    })
+    let txt = text_style(mut v, ink.to_ui(), z.font(TYPE_SMALL, ui.FACE_REGULAR))
+    let dot_st = v.style(ui.Style { bg: .Some(dot.to_ui()), corners: .Circle })
+    v.row("status", ui.Box { w: .Hug, h: z.fixed(CHIP_H), gap: z.pt(5.0), align: .Center, style: chip }) { mut v =>
+        v.on_click(.SelectDevice)
+        v.rect("d", ui.Box { w: z.fixed(5.0), h: z.fixed(5.0), style: dot_st })
+        v.text("t", label, txt)
     }
 }
 
