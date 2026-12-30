@@ -241,6 +241,63 @@ pub struct AnimationSupport {
     pub max_bytes: u32,
 }
 
+/// A rectangle on the body of a model, seen from above. The lengths are in tenths of a
+/// millimetre. `x` is the distance from the left edge of the body, and `y` is the distance from
+/// its rear edge. `corner` is the radius of the corners.
+@derive(Copy, Eq, Show)
+pub struct PlanBox {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub corner: u16,
+}
+
+/// The colours of the parts of a body, each as 0xRRGGBB.
+@derive(Copy, Eq, Show)
+pub struct BodyColors {
+    pub shell: u32,
+    /// The plate around the display and the keys.
+    pub plate: u32,
+    /// The cap of a key, and the well of the keys.
+    pub key: u32,
+    pub knob: u32,
+    /// The top of a knob.
+    pub knob_top: u32,
+}
+
+/// The plan of the body of a model, seen from above: the place of each part, and the colours.
+/// A shell draws the model from it. The lengths are in tenths of a millimetre, as in `PlanBox`.
+///
+/// The key in row `r` and column `c` of its `Position` has its cap at `key`, moved by `c - 1`
+/// times `key_pitch_x` and by `r - 1` times `key_pitch_y`. The knobs use `knob_x`, `knob_y` and
+/// the two knob distances in the same way. Row 1 is the rear row, and column 1 is at the left.
+@derive(Copy, Eq, Show)
+pub struct BodyPlan {
+    pub width: u16,
+    pub depth: u16,
+    /// The radius of the corners of the body.
+    pub corner: u16,
+    /// The plate around the display and the keys.
+    pub plate: PlanBox,
+    /// The window of the display that the device draws by itself (`OwnDisplay`).
+    pub display: Option<PlanBox>,
+    /// The well in which the keys stand.
+    pub well: PlanBox,
+    /// The cap of the key in row 1 and column 1.
+    pub key: PlanBox,
+    pub key_pitch_x: u16,
+    pub key_pitch_y: u16,
+    /// The screen of a key. `x` and `y` are from the left rear corner of its cap.
+    pub key_screen: PlanBox,
+    /// The centre of the knob in row 1 and column 1.
+    pub knob_x: u16,
+    pub knob_y: u16,
+    pub knob_pitch_x: u16,
+    pub knob_pitch_y: u16,
+    pub colors: BodyColors,
+}
+
 /// Static data describing one device model.
 /// All model-specific facts live exclusively in the descriptor table below
 /// (architecture rule 4).
@@ -260,6 +317,9 @@ pub struct Descriptor {
     /// `.Some`: the model shows an animation on a surface by itself. `.None`: the model shows
     /// only still images, as the models of the StreamDock protocol do.
     pub animation: Option<AnimationSupport>,
+    /// `.Some`: a shell draws the body of the model from this plan. `.None`: a shell draws the
+    /// keys in rows, the bar panels below them, and the knobs in one row below those.
+    pub body: Option<BodyPlan> = .None,
 }
 
 pub fn Descriptor.surface(d: Descriptor, id: SurfaceId) -> Option<Surface> {
@@ -511,9 +571,8 @@ priv fn macrodeck_key(number: u8, row: u8, column: u8) -> Control {
 }
 
 /// A knob has no surface for feedback: the touch display is not a surface of the engine.
-/// On the pad, the knobs are in one column at the right of the keys, with knob 1 at the front.
-/// The descriptor gives them as one row, with knob 1 at the left, as their sliders are on the
-/// touch display.
+/// The knobs are in one column at the right of the keys. Knob 3 is at the rear, in row 1, and
+/// knob 1 is at the front, in row 3.
 priv fn macrodeck_knob(number: u8) -> Control {
     Control {
         number,
@@ -522,7 +581,7 @@ priv fn macrodeck_knob(number: u8) -> Control {
             turn_right: 0x20u8 + number,
             push: 0x30u8 + number,
         },
-        position: Position { row: 1u8, column: number },
+        position: Position { row: 4u8 - number, column: 1u8 },
         surface: .None,
         feedback_surface: .None,
     }
@@ -540,6 +599,34 @@ priv fn macrodeck_controls() -> Vec<Control> {
         macrodeck_knob(2u8),
         macrodeck_knob(3u8),
     ]
+}
+
+/// The body of the pad, from the drawing of its case. The touch display is at the left of the
+/// rear edge. The keys stand in a well in front of it. The knobs are in one column at the right.
+priv fn macrodeck_body() -> BodyPlan {
+    BodyPlan {
+        width: 1309u16,
+        depth: 1234u16,
+        corner: 65u16,
+        plate: PlanBox { x: 40u16, y: 40u16, width: 792u16, height: 1154u16, corner: 45u16 },
+        display: .Some(PlanBox { x: 139u16, y: 83u16, width: 594u16, height: 452u16, corner: 10u16 }),
+        well: PlanBox { x: 79u16, y: 597u16, width: 713u16, height: 565u16, corner: 10u16 },
+        key: PlanBox { x: 91u16, y: 609u16, width: 219u16, height: 262u16, corner: 15u16 },
+        key_pitch_x: 235u16,
+        key_pitch_y: 278u16,
+        key_screen: PlanBox { x: 29u16, y: 74u16, width: 160u16, height: 160u16, corner: 0u16 },
+        knob_x: 1085u16,
+        knob_y: 339u16,
+        knob_pitch_x: 0u16,
+        knob_pitch_y: 278u16,
+        colors: BodyColors {
+            shell: 0x35649au32,
+            plate: 0x3d3b39u32,
+            key: 0x1c1d1fu32,
+            knob: 0x24262au32,
+            knob_top: 0xc8eb8cu32,
+        },
+    }
 }
 
 priv fn macrodeck() -> Descriptor {
@@ -575,6 +662,7 @@ priv fn macrodeck() -> Descriptor {
         // of a key. It has 5 MiB for all frames. 24 frames on each of the 6 keys are 4.6 MiB.
         // One transfer has at most 1 MiB of data.
         animation: .Some(AnimationSupport { max_frames: 24u8, max_bytes: 1048576u32 }),
+        body: .Some(macrodeck_body()),
     }
 }
 

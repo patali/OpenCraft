@@ -21,8 +21,9 @@ example of such a model is the macrodeck, in
 
 - **Tested with a second layout.** The descriptor holds all data of a model
   (rule 4). The descriptor table has a second layout, the macrodeck: 6 keys
-  in 2 rows, 3 knobs, no bar panel, and no touch bar. The engine tests and
-  the window tests operate it with a fake transport.
+  in 2 rows, 3 knobs in one column, no bar panel, and no touch bar. It has
+  a plan of its body. The engine tests and the window tests operate it
+  with a fake transport.
 - **Not proven.** No second real HID device was ever connected to OpenCraft.
   The macrodeck is not a HID device. The descriptors for `0x5548:0x1008` and
   `0x5548:0x1021` are not tested on hardware. A real device can need a
@@ -221,7 +222,7 @@ N4 Pro entry as the example. Do not write a check for the model in other code.
 | `controls` | One `Control` for each key, knob, bar panel, and touch bar | 10 keys, 4 knobs, 4 bar panels, 1 touch bar |
 | `controls[].number` | The number among the controls of the same kind, from 1 | knob 1 is the left knob |
 | `controls[].codes` | The input codes from step 2. The kind of the control comes from the codes. | knob 1: `0xA0`, `0xA1`, `0x37` |
-| `controls[].position` | The row and the column among the controls of the same kind. Row 1 is the top row. | key 6: row 2, column 1 |
+| `controls[].position` | The row and the column among the controls of the same kind. Row 1 is the top row: on the body, that is the rear row. | key 6: row 2, column 1 |
 | `controls[].surface` | The surface of the control, if it has a display. With no surface, the window still shows the control. See [decision 0029](decisions/0029-window-layout.md), section 8.2. | key 1: key face 1 |
 | `controls[].feedback_surface` | The surface that shows feedback for a control with no display. See [decision 0013](decisions/0013-action-feedback-on-a-surface.md). | knob 1: bar panel 1 |
 | `settings.lowest_brightness` | The lowest brightness value that changes the light | `15` |
@@ -229,6 +230,7 @@ N4 Pro entry as the example. Do not write a check for the model in other code.
 | `settings.haptic` | True if the model has haptic feedback | `true` |
 | `stream` | `.None` for a HID device. A model on a stream of bytes has its facts here. See [decision 0045](decisions/0045-device-model-on-a-stream-of-bytes.md). | `.None` |
 | `animation` | `.None` for a model that shows only still images. A model that keeps the frames of an animation has its limits here. See [decision 0048](decisions/0048-animation-on-a-surface.md). | `.None` |
+| `body` | `.None` for a model with the arrangement of the N4 Pro: the keys in rows, the bar panels below them, and the knobs in one row below those. A model with a different arrangement has a plan of its body here: the place of each part in tenths of a millimetre, and the colours. Measure the body first, and write the lengths in `docs/kb/`. See [decision 0050](decisions/0050-plan-of-the-body-of-a-model.md). | `.None` |
 
 Rules for each descriptor. The tests check them for the N4 Pro:
 
@@ -319,8 +321,9 @@ tests do not find them. Each limit has an issue, or it says when to make one.
 
 | Limit | Where | Issue |
 |---|---|---|
-| The window puts each knob in one row below the display. The descriptor has no place of a knob relative to the display. The knobs of the macrodeck are in a column at the right of its keys, and the window shows them as a row. | `pkg/app/deck_rig.blood`, [decision 0049](decisions/0049-drawn-controller-follows-the-layout.md) | Make an issue if a model has a knob that is not below the display. Measure the place first, and write it in `docs/kb/`. |
-| The window paints the keys in rows, the bar panels in one row, and the knobs in one row. The picture has room for the body of the N4 Pro and for a smaller body. | `pkg/app/deck_rig.blood` | Make an issue if a model has more columns or more rows than the picture has room for |
+| For a model with no plan of its body, the window puts each knob in one row below the display, and it does not show a display that the device draws by itself. | `pkg/app/deck_rig.blood`, [decision 0049](decisions/0049-drawn-controller-follows-the-layout.md) | Give the model a plan of its body (`body` in the descriptor). No issue is necessary. |
+| A plan of a body has one plate, at most one display that the device draws, keys with equal distances in one well, and knobs with equal distances. It has no place for a bar panel and no place for the touch area for swipes. | `BodyPlan` in `pkg/core/device.blood`, [decision 0050](decisions/0050-plan-of-the-body-of-a-model.md) | Make an issue if a model with a plan has a part that the plan does not have |
+| With no plan, the window paints the keys in rows, the bar panels in one row, and the knobs in one row. The picture has room for the body of the N4 Pro and for a smaller body. A body with a plan that is too large gets a smaller scale. | `pkg/app/deck_rig.blood` | Make an issue if a model has more columns or more rows than the picture has room for |
 | Only protocol version 3 (512 bytes in, 1024 bytes out) is known. A device with other report sizes possibly has other commands and another report format. | `pkg/core/protocol.blood`, `events.blood` | Make an issue with the sizes of step 1 |
 | A surface can turn by 0° or 180° only. | `Rotation` in `pkg/core/device.blood` | Make an issue if a device needs a different turn |
 | The JPEG quality (90 for a slot image, 60 for the background) and the largest slot image come from the N4 Pro. A larger surface can give a slot image that the device does not show. | `pkg/core/image.blood`, [decision 0007](decisions/0007-jpeg-for-key-faces-and-bar-panels.md) | Make an issue if the check in step 3, item 5, fails |

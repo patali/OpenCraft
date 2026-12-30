@@ -65,6 +65,7 @@ a phase forces a decision. Do not write a record for a decision that can wait.
 | [0047](0047-live-key-and-its-socket.md) | A different program gives the look of a key through a socket of a handler | Proposed |
 | [0048](0048-animation-on-a-surface.md) | A device that keeps frames shows an animation on a surface | Proposed |
 | [0049](0049-drawn-controller-follows-the-layout.md) | The drawn controller of the window follows the layout | Proposed |
+| [0050](0050-plan-of-the-body-of-a-model.md) | A model can have a plan of its body, and the window draws the model from it | Proposed |
 
 ## Template
 

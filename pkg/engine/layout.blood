@@ -29,6 +29,8 @@ pub struct DeviceLayout {
     pub surfaces: Vec<SurfaceLayout>,
     pub controls: Vec<ControlLayout>,
     pub settings: oc.core.SettingsSupport,
+    /// The plan of the body of the model. `.None`: the model has no plan.
+    pub body: Option<oc.core.BodyPlan> = .None,
 }
 
 pub fn DeviceLayout.from_descriptor(d: oc.core.Descriptor) -> DeviceLayout {
@@ -60,6 +62,7 @@ pub fn DeviceLayout.from_descriptor(d: oc.core.Descriptor) -> DeviceLayout {
         surfaces: move surfaces,
         controls: move controls,
         settings: d.settings,
+        body: d.body,
     }
 }
 

@@ -10,10 +10,10 @@ device: the computer reaches it on a stream of bytes. The decisions are
 [0046](../decisions/0046-display-that-a-device-draws.md), and
 [0048](../decisions/0048-animation-on-a-surface.md).
 
-All facts with the label **Source** are from the firmware and the simulator
-of the pad, as the descriptor and the transport of OpenCraft have them.
-OpenCraft in the language Blood was not connected to the real pad. See
-[Not known](#not-known).
+All facts with the label **Source** are from the firmware, the simulator,
+and the drawing of the case of the pad, as the descriptor and the transport
+of OpenCraft have them. OpenCraft in the language Blood operated the real
+pad one time. See [Not known](#not-known).
 
 ## Identity
 
@@ -24,6 +24,7 @@ OpenCraft in the language Blood was not connected to the real pad. See
 | The version text is `macrodeck 1`. The pad gives it as the answer to the frame type `0x02`. | Measured | Simulator, 2026-12-30 |
 | The simulator of the pad listens on a TCP port. It obeys the same frames. | Measured | Simulator, 2026-12-30 |
 | The model identifier in OpenCraft is `macrodeck`. The model has no USB identity of a HID device. | Measured | `pkg/core/device.blood` |
+| OpenCraft in the language Blood opened the serial port of the real pad with the address `serial`, and the socket of the touch display gave the line `pad on`. OpenCraft gives that line only after the pad gave its version text. OpenCraft printed no note and no error. | Measured | One run, 2026-12-30 |
 
 ## Physical layout
 
@@ -32,9 +33,28 @@ OpenCraft in the language Blood was not connected to the real pad. See
 | 6 keys in 2 rows of 3. Each key has its own display. | Source | Firmware |
 | Keys 1 to 3 are the front row, from left to right. Keys 4 to 6 are the rear row. | Source | Firmware |
 | 3 knobs in one column at the right of the keys, with knob 1 at the front. The user can turn and push each knob. | Source | Firmware |
-| One touch display. The pad draws it by itself. | Source | Firmware |
+| One touch display, at the rear of the keys. The pad draws it by itself. | Source | Firmware |
 | The pad has no knob lights and no haptic feedback. The commands for them do nothing. | Source | Firmware |
 | While no host operates the pad, it shows pages of its own. With no frame for 30 seconds, the pad goes back to them. The keep-alive of the protocol prevents that. | Source | Firmware |
+
+## The body
+
+The plan of the body in the descriptor (`macrodeck_body` in
+`pkg/core/device.blood`) has these lengths, as whole tenths of a millimetre. The
+decision is [0050](../decisions/0050-plan-of-the-body-of-a-model.md). The
+lengths are for the body seen from above, with the keys at the front.
+
+| Fact | Confidence | Source |
+|---|---|---|
+| The body is 130.9 mm wide and 123.4 mm deep. The rear corners have a radius of 8 mm, and the front corners have a radius of 5 mm. The plan has 6.5 mm for all corners. | Source | Drawing of the case |
+| A plate is around the touch display and the keys. It is 79.15 mm wide and 115.4 mm deep, 4 mm from the left, the rear, and the front edge of the body. | Source | Drawing of the case |
+| The window of the touch display is 59.45 mm wide and 45.2 mm deep. It is 13.85 mm from the left edge and 8.3 mm from the rear edge of the body. | Source | Drawing of the case |
+| The keys stand in a well of 71.3 × 56.5 mm, in front of the display. | Source | Drawing of the case |
+| The cap of a key is 21.9 mm wide and 26.25 mm deep. From one key to the next: 23.5 mm in a row, and 27.85 mm from the rear row to the front row. | Source | Drawing of the case |
+| The window of the screen of a key is 16.0 × 16.0 mm. It is in the middle of the width of the cap, 7.4 mm from the rear edge of the cap. | Source | Drawing of the case |
+| The knobs are 27.85 mm apart. Their column is 108.45 mm from the left edge of the body. Knob 3 is 33.85 mm from the rear edge. | Source | Drawing of the case |
+| The face of the pad has an angle of 40° to the desk: the pad has a stand. | Source | Drawing of the case |
+| In the drawing, the shell is blue, the plate is dark grey, the caps of the keys and the knobs are black, and the top of a knob is light green. The plan has these colours. | Source | Drawing of the case |
 
 ## Surfaces
 
@@ -121,8 +141,11 @@ device keeps. The pad has one.
 
 ## Not known
 
-- The behaviour of the real pad with OpenCraft in the language Blood. All
-  measurements are with the simulator.
+- What the real pad shows with OpenCraft in the language Blood. In the one
+  run with the real pad, nobody compared the keys and the touch display of
+  the pad with the window. All other measurements are with the simulator.
+- The colours of the printed pad. The colours of the plan are from the
+  drawing of the case.
 - The time that the pad needs to take an animation of 24 frames on its
   serial port.
 - Whether the write limit of 5 seconds is correct for the real pad when it
@@ -130,7 +153,8 @@ device keeps. The pad has one.
 
 ## Sources
 
-- The firmware and the simulator of the macrodeck, in the repository of its
-  maker. The repository has no public address.
+- The firmware, the simulator, and the drawing of the case of the
+  macrodeck, in the repository of its maker. The repository has no public
+  address.
 - `pkg/core/device.blood`, `pkg/core/stream.blood`, and
   `pkg/core/protocol.blood`.

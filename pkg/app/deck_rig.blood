@@ -15,8 +15,9 @@ pub const KNOB_BOX_W: f32 = 80.0
 pub const KNOB_BOX_H: f32 = 80.0
 pub const KNOB_CAP_Y: f32 = 31.0
 
-/// What the drawn controller has: the numbers of its parts. They come from the layout of the
-/// model (`rig_shape`), so the painter and the canvas have no check for a model.
+/// What the drawn controller has: the numbers of its parts, and the plan of its body. They come
+/// from the layout of the model (`rig_shape`), so the painter and the canvas have no check for a
+/// model.
 @derive(Copy, Eq, Show)
 pub struct RigShape {
     /// Keys in the longest row of keys.
@@ -28,6 +29,12 @@ pub struct RigShape {
     knobs: u64,
     /// The model has the touch area for swipes: the groove below the knobs.
     strip: bool,
+    /// Rows of knobs.
+    knob_rows: u64 = 1u64,
+    /// The plan of the body of the model: the rig has each part at its place on the plan, and
+    /// the painter gives the parts the colours of the plan. `.None`: the parts are in the
+    /// places of the drawn rig, with its materials.
+    plan: Option<oc.core.BodyPlan> = .None,
 }
 
 /// The shape that the two rigs below are drawn for. `deck_rig` fits them to a different shape.
@@ -53,12 +60,16 @@ pub fn rig_shape(layout: oc.engine.DeviceLayout) -> RigShape {
     let columns = 1u64
     for n in row_counts { columns = std.num.max(columns, n) }
     let knobs = 0u64
+    let knob_rows = 1u64
     let strip = false
     for c in layout.controls {
-        if c.id.kind == .Knob { knobs += 1u64 }
+        if c.id.kind == .Knob {
+            knobs += 1u64
+            knob_rows = std.num.max(knob_rows, c.row.to_u64())
+        }
         if c.id.kind == .TouchBar { strip = true }
     }
-    RigShape { columns, rows: std.num.max(row_ys.len(), 1u64), panels, knobs, strip }
+    RigShape { columns, rows: std.num.max(row_ys.len(), 1u64), panels, knobs, strip, knob_rows, plan: layout.body }
 }
 
 /// Placement and body shape of one row of keys.
@@ -79,6 +90,27 @@ pub struct KeyRow {
     label_cy: f32,
     icon_box: f32,
     label_pt: f32,
+    /// The screen of the key: the artwork is on it. `screen_w` 0.0: the key has no screen of
+    /// its own, and the artwork covers the face. `screen_dx` is the distance of the middle of
+    /// the screen from the middle of the face. `screen_top` is from the top of the key.
+    screen_w: f32 = 0.0,
+    screen_h: f32 = 0.0,
+    screen_dx: f32 = 0.0,
+    screen_top: f32 = 0.0,
+}
+
+/// The key has a screen of its own.
+pub fn KeyRow.has_screen(r: KeyRow) -> bool { r.screen_w > 0.0 }
+
+/// The rectangle of the artwork of the key: the middle of its width from the middle of the
+/// key, its top from the top of the key, its width and its height.
+pub fn KeyRow.art(r: KeyRow) -> (f32, f32, f32, f32) {
+    let inset = (r.side_r - r.side_l) * 0.5
+    if r.has_screen() {
+        (r.screen_dx - inset, r.screen_top, r.screen_w, r.screen_h)
+    } else {
+        (-inset, 0.0, r.w - r.side_l - r.side_r, r.h - r.wall)
+    }
 }
 
 @derive(Copy)
@@ -116,6 +148,26 @@ pub struct DeckRig {
     groove_y: f32,
     groove_half_w: f32,
     groove_half_h: f32,
+    /// Deck position of the middle of the pocket, and of the middle of the rows of keys.
+    pocket_u: f32 = 0.0,
+    keys_u: f32 = 0.0,
+    /// With a plan: deck position of the knob in column 1, and the distance from a row of knobs
+    /// to the next row. `knob_y` is the row 1, and `knob_pitch` is the distance of the columns.
+    knob_u: f32 = 0.0,
+    knob_rise: f32 = 0.0,
+    /// The plate around the display and the keys. `plate_half_w` 0.0: the body has no plate.
+    plate_u: f32 = 0.0,
+    plate_half_w: f32 = 0.0,
+    plate_top: f32 = 0.0,
+    plate_bottom: f32 = 0.0,
+    plate_corner: f32 = 0.0,
+    /// The glass of the display that the device draws by itself. `glass_half_w` 0.0: the body
+    /// has no such display.
+    glass_u: f32 = 0.0,
+    glass_half_w: f32 = 0.0,
+    glass_top: f32 = 0.0,
+    glass_bottom: f32 = 0.0,
+    glass_corner: f32 = 0.0,
 }
 
 /// Row of `y` at which the deck has its nominal width.
@@ -128,6 +180,24 @@ pub fn DeckRig.scale_at(r: DeckRig, y: f32) -> f32 {
 /// Deck position of the centre of item `i` in a centred row of `n` items.
 pub fn row_center(i: u64, n: u64, pitch: f32) -> f32 {
     (i.to_f32() - (n.to_f32() - 1.0) * 0.5) * pitch
+}
+
+/// Deck position and row `y` of the top of a knob. `index` is its place in the order of the
+/// knobs. `row` and `column` are its place among the knobs, from 0: a rig with a plan uses
+/// them, and a drawn rig has all knobs in one row.
+pub fn DeckRig.knob_at(r: DeckRig, index: u64, row: u64, column: u64) -> (f32, f32) {
+    if r.shape.plan.is_some() {
+        (r.knob_u + column.to_f32() * r.knob_pitch, r.knob_y + row.to_f32() * r.knob_rise)
+    } else {
+        (row_center(index, r.shape.knobs, r.knob_pitch), r.knob_y)
+    }
+}
+
+/// The place of knob `index` when each row of knobs is full: for the painter, which has no
+/// layout.
+pub fn DeckRig.knob_of_index(r: DeckRig, index: u64) -> (f32, f32) {
+    let in_row = std.num.max(r.shape.knobs / std.num.max(r.shape.knob_rows, 1u64), 1u64)
+    r.knob_at(index, index / in_row, index % in_row)
 }
 
 /// Row `i` of the display from the top; `is_bar` selects the touch bar below the keys.
@@ -150,7 +220,118 @@ pub fn deck_rig(mode: ThemeMode, shape: RigShape) -> DeckRig {
         .Dark => nordic_slate_rig(),
         .Light => ceramic_silver_rig(),
     }
-    fitted(drawn, shape)
+    match shape.plan {
+        .Some(plan) => planned(drawn, shape, plan),
+        .None => fitted(drawn, shape),
+    }
+}
+
+/// Design units for each tenth of a millimetre of a plan. A key of 22 mm gets the width of a
+/// drawn key.
+const PLAN_UNIT: f32 = 0.325
+/// The largest face of a body with a plan. With this size, the body is in the picture between
+/// the highest top and the lowest base of the two drawn rigs: the picture has room for its
+/// front wall and for its shadow.
+const PLAN_ROOM_W: f32 = 520.0
+const PLAN_ROOM_H: f32 = 401.0
+/// Space that the name of a knob needs between its ring and the top of the next knob.
+const PLAN_LABEL_ROOM: f32 = 12.0
+
+/// The drawn rig `drawn`, with each part at its place on `plan`. The body, the plate, the
+/// display, the well of the keys, the keys and the knobs get the places and the sizes of the
+/// plan. The drawn rig gives the look: the height of the walls of a key, the knob, its ring,
+/// and the perspective.
+///
+/// A plan has no place for bar panels and no place for the touch area for swipes: the panels
+/// are one row below the keys, and the groove is at the front edge.
+priv fn planned(drawn: DeckRig, shape: RigShape, plan: oc.core.BodyPlan) -> DeckRig {
+    let r = drawn
+    r.shape = shape
+    let (width, depth) = (std.num.max(plan.width, 1u16).to_f32(), std.num.max(plan.depth, 1u16).to_f32())
+    let k = std.f32.min(PLAN_UNIT, std.f32.min(PLAN_ROOM_W / width, PLAN_ROOM_H / depth))
+
+    // The body stays in the middle of the picture, as the drawn body does.
+    let mid_y = (drawn.top + drawn.front) * 0.5
+    let top = mid_y - depth * k * 0.5
+    r.half_w = width * k * 0.5
+    r.top = top
+    r.front = top + depth * k
+    r.base = r.front + (drawn.base - drawn.front)
+    r.corner = plan.corner.to_f32() * k
+
+    let plate = plan.plate
+    r.plate_u = (plate.x.to_f32() + plate.width.to_f32() * 0.5 - width * 0.5) * k
+    r.plate_half_w = plate.width.to_f32() * k * 0.5
+    r.plate_top = top + plate.y.to_f32() * k
+    r.plate_bottom = top + (plate.y + plate.height).to_f32() * k
+    r.plate_corner = plate.corner.to_f32() * k
+    if plan.display is .Some(glass) {
+        r.glass_u = (glass.x.to_f32() + glass.width.to_f32() * 0.5 - width * 0.5) * k
+        r.glass_half_w = glass.width.to_f32() * k * 0.5
+        r.glass_top = top + glass.y.to_f32() * k
+        r.glass_bottom = top + (glass.y + glass.height).to_f32() * k
+        r.glass_corner = glass.corner.to_f32() * k
+    }
+    let well = plan.well
+    r.pocket_u = (well.x.to_f32() + well.width.to_f32() * 0.5 - width * 0.5) * k
+    r.pocket_half_w = well.width.to_f32() * k * 0.5
+    r.pocket_top = top + well.y.to_f32() * k
+    r.pocket_bottom = top + (well.y + well.height).to_f32() * k
+    r.pocket_corner = well.corner.to_f32() * k
+
+    // The keys. The front wall of a cap is not higher than the space in front of its screen.
+    let cap = plan.key
+    let screen = plan.key_screen
+    let old = drawn.key_top
+    let h = cap.height.to_f32() * k
+    let has_screen = screen.width > 0u16 && screen.height > 0u16
+    let below = h - (screen.y + screen.height).to_f32() * k
+    let wall = if has_screen { std.f32.min(old.wall, std.f32.max(below * 0.55, 1.0)) } else { old.wall }
+    // The icon and the label keep their places in the artwork, which has a different height.
+    let art_h = if has_screen { screen.height.to_f32() * k } else { h - wall }
+    let art = art_h / (old.h - old.wall)
+    let key = KeyRow {
+        y: top + cap.y.to_f32() * k,
+        h,
+        w: cap.width.to_f32() * k,
+        pitch: plan.key_pitch_x.to_f32() * k,
+        wall,
+        side_l: old.side_l,
+        side_r: old.side_r,
+        face_r: std.f32.max(cap.corner.to_f32() * k, 1.0),
+        icon_cy: old.icon_cy * art,
+        label_cy: old.label_cy * art,
+        icon_box: old.icon_box * art,
+        label_pt: old.label_pt * std.f32.max(art, 0.86),
+        screen_w: if has_screen { screen.width.to_f32() * k } else { 0.0 },
+        screen_h: if has_screen { art_h } else { 0.0 },
+        screen_dx: if has_screen { (screen.x.to_f32() + screen.width.to_f32() * 0.5 - cap.width.to_f32() * 0.5) * k } else { 0.0 },
+        screen_top: if has_screen { screen.y.to_f32() * k } else { 0.0 },
+    }
+    let row_step = plan.key_pitch_y.to_f32() * k
+    r.key_top = key
+    r.key_bottom = KeyRow { y: key.y + row_step, ..key }
+    r.keys_u = (cap.x.to_f32() + (cap.width.to_f32() + (shape.columns.to_f32() - 1.0) * plan.key_pitch_x.to_f32()) * 0.5 - width * 0.5) * k
+    r.bar = KeyRow { y: key.y + shape.rows.to_f32() * row_step, ..drawn.bar }
+
+    // The knobs. The plan has the place of the foot of a knob; `knob_y` is the top of its cap.
+    r.knob_u = (plan.knob_x.to_f32() - width * 0.5) * k
+    r.knob_y = top + plan.knob_y.to_f32() * k - drawn.knob_drop
+    r.knob_pitch = plan.knob_pitch_x.to_f32() * k
+    r.knob_rise = plan.knob_pitch_y.to_f32() * k
+    r.ring_y = r.knob_y + (drawn.ring_y - drawn.knob_y)
+    r.label_y = r.knob_y + (drawn.label_y - drawn.knob_y)
+    if shape.knob_rows > 1u64 {
+        // The name of a knob is between its ring and the next knob: a smaller ring makes room.
+        let need = (drawn.label_y - drawn.knob_y) + PLAN_LABEL_ROOM + drawn.knob_ry
+        let less = std.f32.clamp(need - r.knob_rise, 0.0, drawn.ring_ry - drawn.knob_ry)
+        r.ring_ry = drawn.ring_ry - less
+        r.ring_rx = drawn.ring_rx * r.ring_ry / drawn.ring_ry
+        r.label_y = r.label_y - less
+    }
+    r.groove_y = r.front - (drawn.front - drawn.groove_y)
+    r.groove_half_w = std.f32.min(drawn.groove_half_w, r.half_w - 2.0 * r.corner)
+    r
 }
 
 /// Width that the pocket of `r` needs for the keys and the touch bar of `shape`.
@@ -279,5 +460,5 @@ pub fn surface_slot(layout: oc.engine.DeviceLayout, sid: oc.core.SurfaceId, rig:
     }
     let is_bar = own.id.kind == .BarPanel
     let row = rig.row(rows_above.len(), is_bar)
-    .Some(SurfaceSlot { row, u: row_center(column, count, row.pitch), is_bar })
+    .Some(SurfaceSlot { row, u: rig.keys_u + row_center(column, count, row.pitch), is_bar })
 }

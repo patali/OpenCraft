@@ -182,15 +182,21 @@ priv fn upload_painted(mut sh: ui.Window, move img: image.Image) -> u32 needs { 
 }
 
 /// Upload the painted controller of the active appearance and of the model of the layout, and
-/// release the previous one. A different model with the same appearance paints only the deck.
+/// release the previous one. A different model with the same appearance paints the deck and
+/// the knobs.
 priv fn upload_rig_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost, std.tasks.Tasks, oc.sys.Native } {
     let mode = s.theme_mode
     let shape = s.rig_shape()
     let old = s.rig_textures
     if old.mode == .Some(mode) && old.shape == shape { return }
     if old.mode == .Some(mode) {
-        if old.deck != 0u32 { sh.release_image(ui.ImageId { raw: old.deck }) }
+        // The knobs of a model with a plan of its body have the colours of the plan.
+        for id in [old.deck, old.knob, old.knob_lit] {
+            if id != 0u32 { sh.release_image(ui.ImageId { raw: id }) }
+        }
         s.rig_textures.deck = upload_painted(mut sh, paint_deck(mode, shape))
+        s.rig_textures.knob = upload_painted(mut sh, paint_knob(mode, shape, false))
+        s.rig_textures.knob_lit = upload_painted(mut sh, paint_knob(mode, shape, true))
         s.rig_textures.shape = shape
     } else {
         for id in [old.deck, old.knob, old.knob_lit, old.preview, old.backdrop] {
@@ -200,8 +206,8 @@ priv fn upload_rig_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.Wind
             mode: .Some(mode),
             shape,
             deck: upload_painted(mut sh, paint_deck(mode, shape)),
-            knob: upload_painted(mut sh, paint_knob(mode, false)),
-            knob_lit: upload_painted(mut sh, paint_knob(mode, true)),
+            knob: upload_painted(mut sh, paint_knob(mode, shape, false)),
+            knob_lit: upload_painted(mut sh, paint_knob(mode, shape, true)),
             preview: upload_painted(mut sh, paint_preview_tile(mode)),
             backdrop: upload_painted(mut sh, paint_backdrop(mode)),
         }

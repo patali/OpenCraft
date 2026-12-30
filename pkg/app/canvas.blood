@@ -64,17 +64,20 @@ priv fn ring_light(s: ViewState, p: Palette, index: u64, cid: oc.core.ControlId)
     if is_selected || s.control_primary_action_name(cid) is .Some(_) { .Some(p.tick_lit.to_ui()) } else { .None }
 }
 
-priv fn draw_knob(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, t: Stage, index: u64, count: u64, cid: oc.core.ControlId) {
+priv fn draw_knob(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, t: Stage, index: u64, knob: oc.engine.ControlLayout) {
     let rig = t.rig
     let f = t.z.f
-    let u = row_center(index, count, rig.knob_pitch)
+    let cid = knob.id
+    let (u, knob_y) = rig.knob_at(index, std.num.max(knob.row, 1u8).to_u64() - 1u64, std.num.max(knob.column, 1u8).to_u64() - 1u64)
+    let ring_y = knob_y + (rig.ring_y - rig.knob_y)
+    let label_y = knob_y + (rig.label_y - rig.knob_y)
     let is_selected = s.scope == .Control && s.selected_control == .Some(cid)
     let light = ring_light(s, p, index, cid)
     let is_lit = light.is_some()
     let ink = light ?? p.tick_near.to_ui()
     let ring_w = (rig.ring_rx * 2.0 + 8.0) * f
     let ring_h = (rig.ring_ry * 2.0 + 8.0) * f
-    let cx = t.x(u, rig.knob_y)
+    let cx = t.x(u, knob_y)
     // The dark deck lights the first half of a ring; the ceramic deck prints the whole ring.
     let lit_ticks = if !is_lit { 0u64 } else if mode == .Dark && !is_selected { rig.ring_ticks * 14u64 / 19u64 } else { rig.ring_ticks }
     let near = p.tick_near.to_ui()
@@ -83,7 +86,7 @@ priv fn draw_knob(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode
     let rest = p.tick_rest.to_ui()
     let hex = if s.device_settings is .Some(ds) { if ds.knob_lights.mode == .Colors && index < ds.knob_lights.colors.len() { 1u64 } else { 0u64 } } else { 0u64 }
     let tag = "ring_${mode == .Dark}_${lit_ticks}_${hex}_${s.is_highlighted(cid)}_${ring_w}"
-    placed(mut v, "ring_${cid.number}", cx - ring_w * 0.5, t.y(rig.ring_y) - ring_h * 0.5) { mut v =>
+    placed(mut v, "ring_${cid.number}", cx - ring_w * 0.5, t.y(ring_y) - ring_h * 0.5) { mut v =>
         v.canvas_static(tag, ui.Size { w: ring_w, h: ring_h }, |mut c| {
             let last = (rig.ring_ticks - 1u64).to_f32()
             for i in 0u64..rig.ring_ticks {
@@ -106,15 +109,15 @@ priv fn draw_knob(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode
     let sprite = if is_lit { s.rig_textures.knob_lit } else { s.rig_textures.knob }
     let size = ui.Size { w: KNOB_BOX_W * f, h: KNOB_BOX_H * f }
     let hit = v.style(ui.Style { bg: .Some(p.transparent.to_ui()) })
-    placed(mut v, "knob_${cid.number}", cx - size.w * 0.5, t.y(rig.knob_y - KNOB_CAP_Y)) { mut v =>
+    placed(mut v, "knob_${cid.number}", cx - size.w * 0.5, t.y(knob_y - KNOB_CAP_Y)) { mut v =>
         v.stack("k", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: hit }) { mut v =>
             v.on_click(.SelectControl { id: cid })
             if sprite != 0u32 { v.image("i", size, ui.ImageId { raw: sprite }) }
         }
     }
     let label = text_style(mut v, if is_selected { p.key_ink_accent.to_ui() } else { p.deck_label.to_ui() }, t.z.font(rig.label_pt, ui.FACE_MONO))
-    let label_w = rig.knob_pitch * f
-    placed(mut v, "label_${cid.number}", t.x(u, rig.label_y) - label_w * 0.5, t.y(rig.label_y - 9.0)) { mut v =>
+    let label_w = std.f32.max(rig.knob_pitch * f, ring_w)
+    placed(mut v, "label_${cid.number}", t.x(u, label_y) - label_w * 0.5, t.y(label_y - 9.0)) { mut v =>
         v.row("l", ui.Box { w: .Fixed { pt: label_w }, h: .Fixed { pt: 18.0 * f }, align: .Center, justify: .Center }) { mut v =>
             v.text("t", "CH ${pad_two(cid.number)}", label)
         }
@@ -170,12 +173,10 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
         for sl in layout.surfaces {
             if surface_slot(layout, sl.id, rig) is .Some(slot) { draw_surface(mut v, s, p, t, sl.id, slot) }
         }
-        let count = 0u64
-        for c in layout.controls { if c.id.kind == .Knob { count += 1u64 } }
         let index = 0u64
         for c in layout.controls {
             if c.id.kind != .Knob { continue }
-            draw_knob(mut v, s, p, mode, t, index, count, c.id)
+            draw_knob(mut v, s, p, mode, t, index, c)
             index += 1u64
         }
         if s.touch_bar_control() is .Some(_) {

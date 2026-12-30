@@ -108,8 +108,9 @@ model can have a display that it draws by itself. See decisions
 [0045](decisions/0045-device-model-on-a-stream-of-bytes.md) and
 [0046](decisions/0046-display-that-a-device-draws.md). The layout of the
 window is in [decision 0029](decisions/0029-window-layout.md), its drawn
-controller is in
-[decision 0049](decisions/0049-drawn-controller-follows-the-layout.md), and
+controller is in decisions
+[0049](decisions/0049-drawn-controller-follows-the-layout.md) and
+[0050](decisions/0050-plan-of-the-body-of-a-model.md), and
 its design language is in [DESIGN.md](DESIGN.md). The built-in action handlers are not a layer:
 they use only the handler interface of the engine (rule 8).
 

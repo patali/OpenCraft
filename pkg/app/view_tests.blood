@@ -364,43 +364,191 @@ test "the shape of the drawn controller comes from the layout" {
 }
 
 test "the parts of each model stay inside the body and the picture of the deck" {
+    // The picture has room for a body between the highest top and the lowest base of the
+    // two drawn rigs.
+    let dark = deck_rig(.Dark, RIG_REFERENCE)
+    let light = deck_rig(.Light, RIG_REFERENCE)
+    let room_top = std.f32.min(dark.top, light.top)
+    let room_base = std.f32.max(dark.base, light.base)
     for layout in model_layouts() {
         let shape = rig_shape(layout)
         for mode in [ThemeMode.Dark, ThemeMode.Light] {
             let rig = deck_rig(mode, shape)
             let drawn = deck_rig(mode, RIG_REFERENCE)
-            // The body is in its picture, with the space for its shadow that the drawn rig has.
-            assert rig.top >= drawn.top
-            assert rig.base <= drawn.base
+            // The body is in its picture, with the space for its shadow.
+            assert rig.top >= room_top - 0.01
+            assert rig.base <= room_base + 0.01
             assert rig.half_w <= drawn.half_w || rig.half_w * rig.scale_at(rig.base) < RIG_W * 0.5
             // The body stays in the middle of the picture.
             assert std.f32.abs((rig.top + rig.base) - (drawn.top + drawn.base)) < 0.01
-            // The pocket is in the face, with the edge that the drawn rig has.
-            assert std.f32.abs((rig.half_w - rig.pocket_half_w) - (drawn.half_w - drawn.pocket_half_w)) < 0.01 || rig.half_w - rig.pocket_half_w > drawn.half_w - drawn.pocket_half_w
+            // The pocket is in the face.
+            assert std.f32.abs(rig.pocket_u) + rig.pocket_half_w < rig.half_w
             assert rig.pocket_top > rig.top && rig.pocket_bottom < rig.front
             // Each key and each panel is in the pocket.
             let faces = 0u64
             for sl in layout.surfaces {
                 let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
                 faces += 1u64
-                assert std.f32.abs(slot.u) + slot.row.w * 0.5 < rig.pocket_half_w
+                assert std.f32.abs(slot.u - rig.pocket_u) + slot.row.w * 0.5 < rig.pocket_half_w
                 assert slot.row.y > rig.pocket_top
                 assert slot.row.y + slot.row.h < rig.pocket_bottom
             }
             assert faces == shape.rows * shape.columns + shape.panels
-            // The knobs are below the pocket and on the face, and their rings do not touch.
-            if shape.knobs > 0u64 {
-                assert rig.knob_y > rig.pocket_bottom
-                assert rig.label_y < rig.front
-                assert rig.knob_pitch >= rig.ring_rx * 2.0
-                let last = row_center(shape.knobs - 1u64, shape.knobs, rig.knob_pitch)
-                assert last + rig.ring_rx < rig.half_w
+            // Each knob, its ring and its name are on the face and not on the pocket. The
+            // rings of two knobs do not touch.
+            let spots: Vec<(f32, f32)> = []
+            for c in layout.controls {
+                if c.id.kind != .Knob { continue }
+                let (u, y) = rig.knob_at(spots.len(), c.row.to_u64() - 1u64, c.column.to_u64() - 1u64)
+                let ring_y = y + (rig.ring_y - rig.knob_y)
+                assert std.f32.abs(u) + rig.ring_rx < rig.half_w
+                assert ring_y - rig.ring_ry > rig.top && y + (rig.label_y - rig.knob_y) < rig.front
+                let beside = std.f32.abs(u - rig.pocket_u) - rig.ring_rx > rig.pocket_half_w
+                assert beside || ring_y - rig.ring_ry > rig.pocket_bottom
+                for other in spots {
+                    assert std.f32.abs(u - other.0) >= rig.ring_rx * 2.0 || std.f32.abs(y - other.1) >= rig.ring_ry * 2.0
+                }
+                spots.push((u, y))
+            }
+            assert spots.len() == shape.knobs
+            if shape.plan.is_none() {
+                // The pocket has the edge that the drawn rig has, and the knobs are below it.
+                assert std.f32.abs((rig.half_w - rig.pocket_half_w) - (drawn.half_w - drawn.pocket_half_w)) < 0.01 || rig.half_w - rig.pocket_half_w > drawn.half_w - drawn.pocket_half_w
+                if shape.knobs > 0u64 { assert rig.knob_y > rig.pocket_bottom }
             }
             if shape.strip {
                 assert rig.groove_y + rig.groove_half_h < rig.front
                 assert rig.groove_half_w < rig.half_w
             }
         }
+    }
+}
+
+test "the rig of a model with a plan of its body has each part at its place on the plan" {
+    let found = 0u64
+    for layout in model_layouts() {
+        let .Some(plan) = layout.body else { continue }
+        found += 1u64
+        let shape = rig_shape(layout)
+        assert shape.plan == .Some(plan)
+        for mode in [ThemeMode.Dark, ThemeMode.Light] {
+            let rig = deck_rig(mode, shape)
+            // One length of the plan is the same length in each direction of the picture.
+            let unit = (rig.front - rig.top) / plan.depth.to_f32()
+            assert std.f32.abs(rig.half_w * 2.0 - plan.width.to_f32() * unit) < 0.01
+            // The plate is in the face. The pocket of the keys and the glass are in the plate.
+            assert rig.plate_half_w > 0.0
+            assert std.f32.abs(rig.plate_u) + rig.plate_half_w < rig.half_w
+            assert rig.plate_top > rig.top && rig.plate_bottom < rig.front
+            assert std.f32.abs(rig.pocket_u - rig.plate_u) + rig.pocket_half_w < rig.plate_half_w
+            assert rig.pocket_top > rig.plate_top && rig.pocket_bottom < rig.plate_bottom
+            if plan.display is .Some(glass) {
+                assert std.f32.abs(rig.glass_u - rig.plate_u) + rig.glass_half_w < rig.plate_half_w
+                assert rig.glass_top > rig.plate_top && rig.glass_bottom < rig.pocket_top
+                // The glass has the shape of the display of the plan.
+                let shape_of_glass = rig.glass_half_w * 2.0 / (rig.glass_bottom - rig.glass_top)
+                assert std.f32.abs(shape_of_glass - glass.width.to_f32() / glass.height.to_f32()) < 0.01
+            }
+            // The screen of a key is on the face of its cap, above the front wall.
+            let key = rig.key_top
+            assert key.has_screen() == (plan.key_screen.width > 0u16)
+            if key.has_screen() {
+                let (cx, top, w, h) = key.art()
+                assert std.f32.abs(cx) + w * 0.5 < key.w * 0.5
+                assert top > 0.0 && top + h < key.h - key.wall
+            }
+            // The rows of keys and of knobs have the distances of the plan.
+            assert std.f32.abs((rig.key_bottom.y - rig.key_top.y) - plan.key_pitch_y.to_f32() * unit) < 0.01
+            assert std.f32.abs(rig.knob_rise - plan.knob_pitch_y.to_f32() * unit) < 0.01
+            // Each knob is not on the plate.
+            let index = 0u64
+            for c in layout.controls {
+                if c.id.kind != .Knob { continue }
+                let (u, y) = rig.knob_at(index, c.row.to_u64() - 1u64, c.column.to_u64() - 1u64)
+                let foot = y + rig.knob_drop
+                let on_plate = std.f32.abs(u - rig.plate_u) < rig.plate_half_w && foot > rig.plate_top && foot < rig.plate_bottom
+                assert !on_plate
+                index += 1u64
+            }
+        }
+    }
+    // The macrodeck: the knobs are one column at the right of the plate, with knob 3 at the
+    // rear. The display is at the rear of the keys.
+    assert found >= 1u64
+    for layout in model_layouts() {
+        if layout.name != "Macrodeck" { continue }
+        let shape = rig_shape(layout)
+        assert shape.knob_rows == 3u64 && shape.knobs == 3u64
+        let rig = deck_rig(.Dark, shape)
+        assert rig.glass_bottom < rig.key_top.y
+        let (u1, y1) = rig.knob_at(0u64, 2u64, 0u64)
+        let (u3, y3) = rig.knob_at(2u64, 0u64, 0u64)
+        assert u1 == u3 && y3 < y1
+        assert u1 - rig.ring_rx > rig.plate_u + rig.plate_half_w
+    }
+}
+
+test "the artwork of a key with a screen is on its screen" {
+    for layout in model_layouts() {
+        let shape = rig_shape(layout)
+        for mode in [ThemeMode.Dark, ThemeMode.Light] {
+            let rig = deck_rig(mode, shape)
+            for sl in layout.surfaces {
+                if sl.id.kind != .KeyFace { continue }
+                let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
+                let row = slot.row
+                let box = slot.art_box(rig)
+                let face_h = std.f32.round((row.h - row.wall) * RIG_PX).to_u32()
+                if row.has_screen() {
+                    assert box.height == std.f32.round(row.screen_h * RIG_PX).to_u32()
+                    assert box.height < face_h
+                    // The icon and the label are in the screen.
+                    assert box.icon_cy < box.height && box.label_cy < box.height
+                } else {
+                    assert box.height == face_h
+                }
+            }
+        }
+    }
+}
+
+/// One pixel of a painted picture, at a place in design units.
+priv fn pixel_at(img: image.Image, x: f32, y: f32) -> (u8, u8, u8) {
+    let at = ((y * RIG_PX).to_u64() * img.w.to_u64() + (x * RIG_PX).to_u64()) * 4u64
+    (img.pixels[at], img.pixels[at + 1u64], img.pixels[at + 2u64])
+}
+
+test "the painted deck of a model with a plan has the colours of the plan" {
+    provide { std.tasks.PoolTasks } {
+        for layout in model_layouts() {
+            let .Some(plan) = layout.body else { continue }
+            let shape = rig_shape(layout)
+            for mode in [ThemeMode.Dark, ThemeMode.Light] {
+                let rig = deck_rig(mode, shape)
+                let deck = paint_deck(mode, shape)
+                // The shell between the plate and the right edge has the hue of the shell
+                // colour: its largest part of red, green and blue is the same one.
+                let y = (rig.plate_top + rig.plate_bottom) * 0.5
+                let u = (rig.plate_u + rig.plate_half_w + rig.half_w) * 0.5
+                let shell = pixel_at(deck, RIG_W * 0.5 + u * rig.scale_at(y), y)
+                let want = plan.colors.shell
+                let (wr, wg, wb) = ((want >> 16u32) & 0xffu32, (want >> 8u32) & 0xffu32, want & 0xffu32)
+                if wb > wr && wb > wg { assert shell.2 > shell.0 && shell.2 > shell.1 }
+                if wr > wg && wr > wb { assert shell.0 > shell.1 && shell.0 > shell.2 }
+                if wg > wr && wg > wb { assert shell.1 > shell.0 && shell.1 > shell.2 }
+                // The glass of the display is dark in the two appearances.
+                if plan.display is .Some(_) {
+                    let gy = rig.glass_top + (rig.glass_bottom - rig.glass_top) * 0.8
+                    let glass = pixel_at(deck, RIG_W * 0.5 + rig.glass_u * rig.scale_at(gy), gy)
+                    assert glass.0 < 40u8 && glass.1 < 40u8 && glass.2 < 48u8
+                }
+            }
+        }
+        // A model with no plan has the materials of the drawn rig: its face is not blue.
+        let n4 = paint_deck(.Light, RIG_REFERENCE)
+        let rig = deck_rig(.Light, RIG_REFERENCE)
+        let face = pixel_at(n4, RIG_W * 0.5, (rig.pocket_bottom + rig.knob_y) * 0.5 - 8.0)
+        assert face.0 > 180u8 && face.1 > 180u8 && face.2 > 180u8
     }
 }
 
@@ -433,8 +581,8 @@ test "a click on the drawn deck of each model selects the control painted there"
             let index = 0u64
             for c in layout.controls {
                 if c.id.kind != .Knob { continue }
-                let u = row_center(index, shape.knobs, rig.knob_pitch)
-                click(mut scene, mut s, mut sh, z.mid_x + u * rig.scale_at(rig.knob_y) * z.f, z.deck_y + rig.knob_y * z.f)
+                let (u, y) = rig.knob_at(index, c.row.to_u64() - 1u64, c.column.to_u64() - 1u64)
+                click(mut scene, mut s, mut sh, z.mid_x + u * rig.scale_at(y) * z.f, z.deck_y + y * z.f)
                 assert s.selected_control == .Some(c.id)
                 index += 1u64
             }

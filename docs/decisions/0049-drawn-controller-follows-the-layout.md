@@ -63,8 +63,8 @@ parts placed for the shape.
   gone.
 - The texture of the deck is painted again when the shape of the layout
   changes, for example when a device of a different model connects. The
-  textures of a knob, of the preview tile, and of the backdrop do not
-  depend on the shape.
+  textures of the preview tile and of the backdrop do not depend on the
+  shape.
 - The click targets and the painted parts use the same rig. A window test
   clicks each control of each model of the descriptor table at the place
   where the painter put it.
@@ -85,10 +85,11 @@ starter profile.
 - **A scale of the whole picture.** The parts of a model with few keys
   would become very large, and a key would have a different size in the
   window for each model.
-- **The place of each part in the descriptor.** The descriptor has the
-  place of a surface on the display, not the place of a knob on the body.
-  A model whose knobs are not below the display needs that data first. See
-  the limits.
+- **The place of each part in the descriptor, for each model.** The
+  descriptor has the place of a surface on the display, not the place of a
+  knob on the body. A model whose knobs are not below the display needs
+  that data. [Decision 0050](0050-plan-of-the-body-of-a-model.md) adds it
+  for such a model. The N4 Pro keeps the arrangement of its drawn rigs.
 
 ## Results
 
@@ -97,12 +98,11 @@ starter profile.
 - The window tests run on each model of the descriptor table.
 - A shape that needs a larger body than the picture does not fit. No model
   of the table has such a shape.
-- The knobs are always one row below the display. The knobs of the
-  macrodeck are in a column at the right of its keys: the window shows them
-  as a row. The limit is in
+- The knobs of a model with no plan of its body are always one row below
+  the display, and a display that a device draws by itself
+  ([decision 0046](0046-display-that-a-device-draws.md)) is not in its
+  picture. The limit is in
   [ADDING-A-DEVICE-MODEL.md](../ADDING-A-DEVICE-MODEL.md#limits).
-- A display that a device draws by itself
-  ([decision 0046](0046-display-that-a-device-draws.md)) is not in the
-  picture.
-- Look at this decision again when a model has a part that the rig does not
-  have, or a part at a different side of the body.
+- A model with a different arrangement gets a plan of its body. See
+  [decision 0050](0050-plan-of-the-body-of-a-model.md). The macrodeck has
+  one.

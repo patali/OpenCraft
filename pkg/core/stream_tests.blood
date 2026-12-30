@@ -374,6 +374,56 @@ priv fn n4_found() -> Found {
     }
 }
 
+test "the plan of the body of a model has each part on the body" {
+    let plans = 0u64
+    for d in descriptors() {
+        let .Some(plan) = d.body else { continue }
+        plans += 1u64
+        let plate = plan.plate
+        let well = plan.well
+        assert plate.x + plate.width <= plan.width && plate.y + plate.height <= plan.depth
+        // The well and the display are in the plate, and the display is behind the well.
+        assert well.x >= plate.x && well.x + well.width <= plate.x + plate.width
+        assert well.y >= plate.y && well.y + well.height <= plate.y + plate.height
+        if plan.display is .Some(glass) {
+            assert glass.x >= plate.x && glass.x + glass.width <= plate.x + plate.width
+            assert glass.y >= plate.y && glass.y + glass.height <= well.y
+        }
+        // Each key is in the well. The caps do not touch, and the screen is in the cap.
+        assert plan.key_pitch_x > plan.key.width && plan.key_pitch_y > plan.key.height
+        assert plan.key_screen.x + plan.key_screen.width <= plan.key.width
+        assert plan.key_screen.y + plan.key_screen.height <= plan.key.height
+        let keys = d.controls_of(.Key)
+        assert !keys.is_empty()
+        for c in keys {
+            let x = plan.key.x + (c.position.column - 1u8).to_u16() * plan.key_pitch_x
+            let y = plan.key.y + (c.position.row - 1u8).to_u16() * plan.key_pitch_y
+            assert x >= well.x && x + plan.key.width <= well.x + well.width
+            assert y >= well.y && y + plan.key.height <= well.y + well.height
+        }
+        // Each knob is on the shell, not on the plate, and no two knobs are in one place.
+        let places: Vec<(u16, u16)> = []
+        for c in d.controls_of(.Knob) {
+            let x = plan.knob_x + (c.position.column - 1u8).to_u16() * plan.knob_pitch_x
+            let y = plan.knob_y + (c.position.row - 1u8).to_u16() * plan.knob_pitch_y
+            assert x < plan.width && y < plan.depth
+            assert x > plate.x + plate.width || x < plate.x || y > plate.y + plate.height || y < plate.y
+            assert !places.contains((x, y))
+            places.push((x, y))
+        }
+    }
+    // The macrodeck has a plan. Its knob 3 is at the rear, and its knob 1 is at the front.
+    assert plans >= 1u64
+    let .Some(desc) = find_stream_descriptor("macrodeck") else { assert false; return }
+    assert desc.body is .Some(_)
+    let .Some(front) = desc.control(ControlId.new(.Knob, 1u8)) else { assert false; return }
+    let .Some(rear) = desc.control(ControlId.new(.Knob, 3u8)) else { assert false; return }
+    assert front.position == Position { row: 3u8, column: 1u8 }
+    assert rear.position == Position { row: 1u8, column: 1u8 }
+    // The first model has no plan: a shell draws it with the drawn rig.
+    assert descriptors()[0u64].body is .None
+}
+
 test "macrodeck descriptor layout and input codes" {
     let .Some(desc) = find_stream_descriptor("macrodeck") else { assert false; return }
     assert desc.name == "Macrodeck"
