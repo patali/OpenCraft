@@ -163,26 +163,108 @@ pub fn SettingCommands.changes(prev: SettingCommands, next: SettingCommands) -> 
     out
 }
 
-/// Write `device-settings.toml` content for all models.
-pub fn format_device_settings_file(entries: [(str, DeviceSettings)]) -> str {
-    let out = "schema_version = ${SETTINGS_SCHEMA_VERSION}\n"
-    for pair in entries {
-        let model = pair.0
-        let s = pair.1
-        out.push("\n[${model}]\n")
-        out.push("brightness = ${s.brightness}\n")
-        if s.screen_off_minutes > 0u16 {
-            out.push("screen_off_minutes = ${s.screen_off_minutes}\n")
-        }
-        out.push("haptic = ${if s.haptic { "true" } else { "false" }}\n")
-        out.push("\n[${model}.knob_lights]\n")
-        out.push("mode = \"${s.knob_lights.mode.name()}\"\n")
-        out.push("brightness = ${s.knob_lights.brightness}\n")
-        let color_strs: Vec<str> = []
-        for c in s.knob_lights.colors {
-            color_strs.push("\"${c.to_hex()}\"")
-        }
-        out.push("colors = [${std.text.join(color_strs, ", ")}]\n")
+// --- device-settings.toml ----------------------------------------------------------
+
+priv fn not_valid(reason: str) -> Error {
+    .Invalid { message: "it is not valid: ${reason}" }
+}
+
+/// The content of the settings file. `.None` if the file is missing.
+priv fn read_settings_file(dir: str) -> Option<Vec<toml.Entry>> needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(dir, SETTINGS_FILE)
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { kind, .. } => fail .Io { message: "it cannot be read: ${io_reason(kind)}" },
+        std.Malformed { .. } => fail not_valid("the text is not UTF-8"),
     }
-    out
+    let parsed = try { toml.parse(text)? } catch { toml.Error { msg, .. } => fail not_valid(msg) }
+    let toml.Value.Table { entries: root } = parsed else { fail not_valid("it is not a table") }
+    match tbl_get(root, "schema_version") {
+        .None => fail not_valid("it has no schema version"),
+        .Some(.Int { v }) => {
+            if v > SETTINGS_SCHEMA_VERSION {
+                fail .Invalid { message: "it has the schema version ${v}, from a newer OpenCraft" }
+            }
+            if v != SETTINGS_SCHEMA_VERSION { fail not_valid("schema version ${v} does not exist") }
+        },
+        .Some(_) => fail not_valid("the schema version is not a number"),
+    }
+    .Some(root.clone())
+}
+
+priv fn setting_number(table: [toml.Entry], path: str, key: str, max: u16) -> Option<u16> fails { Error } {
+    match tbl_get(table, key) {
+        .None => .None,
+        .Some(.Int { v }) => .Some(std.num.clamp(v, 0, max.to_i64()).to_u16()),
+        .Some(_) => fail not_valid("'${path}.${key}' is not a whole number"),
+    }
+}
+
+/// Read the settings of `model` from the settings file in the profiles directory `dir`. A missing
+/// value gives the default. After an error the caller must not write the file until the user
+/// changes a setting.
+pub fn load_device_settings(dir: str, model: str, support: oc.core.SettingsSupport) -> DeviceSettings needs { std.sys.Fs } fails { Error } {
+    let settings = DeviceSettings.defaults(support)
+    let file = read_settings_file(dir)? ?? []
+    let table: Vec<toml.Entry> = match tbl_get(file, model) {
+        .None => return settings,
+        .Some(.Table { entries }) => entries.clone(),
+        .Some(_) => fail not_valid("'${model}' is not a table"),
+    }
+    let percent = MAX_BRIGHTNESS.to_u16()
+    if setting_number(table, model, "brightness", percent)? is .Some(v) { settings.brightness = v.to_u8() }
+    if setting_number(table, model, "screen_off_minutes", MAX_SCREEN_OFF_MINUTES)? is .Some(v) { settings.screen_off_minutes = v }
+    match tbl_get(table, "haptic") {
+        .None => {},
+        .Some(.Bool { v }) => settings.haptic = v,
+        .Some(_) => fail not_valid("'${model}.haptic' is not true or false"),
+    }
+    let path = "${model}.knob_lights"
+    let lights: Vec<toml.Entry> = match tbl_get(table, "knob_lights") {
+        .None => return settings.fit(support),
+        .Some(.Table { entries }) => entries.clone(),
+        .Some(_) => fail not_valid("'${path}' is not a table"),
+    }
+    if tbl_get(lights, "mode") is .Some(_) {
+        let .Some(mode) = KnobLightMode.from_name(tbl_str(lights, "mode") ?? "") else {
+            fail not_valid("'${path}.mode' is not \"effect\", \"colors\", or \"off\"")
+        }
+        settings.knob_lights.mode = mode
+    }
+    if setting_number(lights, path, "brightness", percent)? is .Some(v) { settings.knob_lights.brightness = v.to_u8() }
+    match tbl_get(lights, "colors") {
+        .None => {},
+        .Some(.Array { items }) => {
+            settings.knob_lights.colors = []
+            for item in items {
+                let colour: Option<Color> = if item is .Str { v } { Color.parse(v) } else { .None }
+                let .Some(c) = colour else { fail not_valid("'${path}.colors' has a value that is not a colour #RRGGBB") }
+                settings.knob_lights.colors.push(c)
+            }
+        },
+        .Some(_) => fail not_valid("'${path}.colors' is not a list"),
+    }
+    settings.fit(support)
+}
+
+/// Write the settings of `model`. The tables of other models stay. The function replaces a file
+/// that has an error.
+pub fn save_device_settings(dir: str, model: str, s: DeviceSettings) needs { std.sys.Fs } fails { Error } {
+    let file = try { read_settings_file(dir)? ?? [] } catch { _ => [] }
+    toml_set(mut file, "schema_version", .Int { v: SETTINGS_SCHEMA_VERSION })
+    let colors: Vec<toml.Value> = []
+    for c in s.knob_lights.colors { colors.push(.Str { v: c.to_hex() }) }
+    let lights: Vec<toml.Entry> = []
+    toml_set(mut lights, "mode", .Str { v: s.knob_lights.mode.name() })
+    toml_set(mut lights, "brightness", .Int { v: s.knob_lights.brightness.to_i64() })
+    toml_set(mut lights, "colors", .Array { items: move colors })
+    let table: Vec<toml.Entry> = []
+    toml_set(mut table, "brightness", .Int { v: s.brightness.to_i64() })
+    toml_set(mut table, "screen_off_minutes", .Int { v: s.screen_off_minutes.to_i64() })
+    toml_set(mut table, "haptic", .Bool { v: s.haptic })
+    toml_set(mut table, "knob_lights", .Table { entries: move lights })
+    toml_set(mut file, model, .Table { entries: move table })
+    let out = ""
+    write_toml_table(mut out, file, "")
+    write_atomic(std.path.join(dir, SETTINGS_FILE), std.bytes.of_str(out))?
 }

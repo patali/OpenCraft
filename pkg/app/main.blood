@@ -5,6 +5,8 @@ namespace oc.app
 pub const APP_VERSION: str = "0.8.0"
 /// Name of the executable in the application bundle.
 priv const PROCESS_NAME: str = "opencraft"
+/// Requests to the actions that can wait: a new profile sends one for each of its bindings.
+priv const REQUEST_LIMIT: u64 = 1024u64
 priv const PANEL_REQUEST: str = "panel"
 priv const IMAGE_TYPES: str = "png,jpg,jpeg,webp,gif,bmp"
 priv const APPLICATION_TYPE: str = "app"
@@ -503,15 +505,17 @@ priv fn run_gui_app(
     let icons = load_icon_set(assets_dir)
 
     // Action handler channel connecting engine to in-process ActionDispatcher.
-    let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
+    let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(REQUEST_LIMIT)
     let port = oc.engine.HandlerPort.new(oc.actions.ActionDispatcher.kinds(), req_ch.sink())
 
     let link = oc.core.Link.new()
     if no_device {
         let _stopped = try { link.stop()? }
     }
-    let default_model = oc.core.descriptors()[0u64]
-    let eng = oc.engine.Engine.new(move link, move pdir, default_model, move icons, [move port])
+    let start_model = oc.engine.start_descriptor(pdir)
+    let eng = oc.engine.Engine.new(move link, move pdir, start_model, move icons, [move port])
+    eng.set_home(home.clone())
+    if std.sys.Env.var("OPENCRAFT_SWITCH_TRACE") is .Some(_) { eng.trace_switches() }
 
     let sys_dark = oc.sys.system_is_dark()
     let exe_path = oc.sys.executable_path()
@@ -828,7 +832,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let pdir = oc.engine.ProfilesDir.new(tmp_profiles)
     let had_profiles = pdir.has_profiles()
 
-    let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
+    let req_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(REQUEST_LIMIT)
     defer std.sync.Channel.release(move req_ch)
     let port = oc.engine.HandlerPort.new(oc.actions.ActionDispatcher.kinds(), req_ch.sink())
 
@@ -913,7 +917,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
 
     if !state.show_scene(modal_arg) {
         err_line("OpenCraft has no scene “${modal_arg}” to render.")
-        eng.finish()
+        let _events = eng.finish()
         return 2u8
     }
     if state.modal == .FontPicker { state.font_families = oc.engine.TextRenderer.font_families() }
@@ -921,7 +925,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let sh = ui.Window.open(WINDOW_WIDTH, WINDOW_HEIGHT, "OpenCraft", ui_theme_of(mode), ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x, min_w_pt: 0.0, min_h_pt: 0.0 })
     if !sh.is_open() {
         err_line("OpenCraft headless render cannot initialize Metal surface.")
-        eng.finish()
+        let _events = eng.finish()
         return 2u8
     }
     defer sh.close()
@@ -943,7 +947,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let _p2 = sh.present_offscreen(mut scene, k2, scene.wants_frame())
 
     let ok = sh.screenshot(out_path)
-    eng.finish()
+    let _stopped_events = eng.finish()
     if !ok {
         err_line("OpenCraft headless render failed to write ${out_path}")
         return 1u8

@@ -94,51 +94,50 @@ pub fn ControlContent.is_empty(c: ControlContent) -> bool {
     surf_empty && c.bindings.is_empty() && panel_empty
 }
 
-priv fn apply_binding_list(
-    mut page: Page,
+priv fn add_binding_changes(
+    mut out: Vec<(oc.core.ControlId, GestureKind, Option<Action>)>,
+    page: Page,
     control: oc.core.ControlId,
-    target: [(GestureKind, Action)],
-) -> bool {
-    let changed = false
-    let existing = bindings_of_control(page, control)
-    for ex in existing {
-        let keep = false
-        for t in target {
-            if t.0 == ex.0 { keep = true; break }
+    wanted: [(GestureKind, Action)],
+) {
+    for old in bindings_of_control(page, control) {
+        let stays = for item in wanted {
+            if item.0 == old.0 { break true }
+        } else {
+            false
         }
-        if !keep {
-            if page.set_binding(control, ex.0, .None) {
-                changed = true
-            }
-        }
+        if !stays { out.push((control, old.0, .None)) }
     }
-    for t in target {
-        if page.set_binding(control, t.0, .Some(t.1.clone())) {
-            changed = true
-        }
-    }
-    changed
+    for item in wanted { out.push((control, item.0, .Some(item.1.clone()))) }
 }
 
+/// The changes of the page that put this content on `control`.
+pub fn ControlContent.changes(
+    c: ControlContent,
+    page: Page,
+    control: oc.core.ControlId,
+    parts: ControlParts,
+) -> (Option<(oc.core.SurfaceId, SurfaceContent)>, Vec<(oc.core.ControlId, GestureKind, Option<Action>)>) {
+    let surface: Option<(oc.core.SurfaceId, SurfaceContent)> = .None
+    if parts.surface is .Some(id) && c.surface is .Some(content) { surface = .Some((id, content.clone())) }
+    let bindings: Vec<(oc.core.ControlId, GestureKind, Option<Action>)> = []
+    add_binding_changes(mut bindings, page, control, c.bindings)
+    if parts.panel is .Some(panel) && c.panel is .Some(list) { add_binding_changes(mut bindings, page, panel, list) }
+    (move surface, move bindings)
+}
+
+/// Put this content on a page that the device does not show. Return true if the page changed.
 pub fn ControlContent.write(
     c: ControlContent,
     mut page: Page,
     control: oc.core.ControlId,
     parts: ControlParts,
 ) -> bool {
+    let (surface, bindings) = c.changes(page, control, parts)
     let changed = false
-    if parts.surface is .Some(sid) && c.surface is .Some(sc) {
-        if page.set_content(sid, sc.clone()) {
-            changed = true
-        }
-    }
-    if apply_binding_list(mut page, control, c.bindings) {
-        changed = true
-    }
-    if parts.panel is .Some(pid) && c.panel is .Some(pb) {
-        if apply_binding_list(mut page, pid, pb) {
-            changed = true
-        }
+    if surface is .Some((id, content)) && page.set_content(id, content.clone()) { changed = true }
+    for item in bindings {
+        if page.set_binding(item.0, item.1, item.2.clone()) { changed = true }
     }
     changed
 }

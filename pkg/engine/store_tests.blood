@@ -55,18 +55,18 @@ test "schema v1 through v8 migrations and rejections" {
 
     // v1 with bindings rejected.
     let v1_bad = "schema_version = 1\nname = \"Bad\"\n[[pages]]\nname = \"Main\"\n[pages.bindings.key-1.press]\nkind = \"a\"\n"
-    assert (try { profile_from_text(v1_bad)? }) is .Err(.Schema { .. })
+    assert (try { profile_from_text(v1_bad)? }) is .Err(.Invalid { .. })
 
     // v4 with applications rejected.
     let v4_bad = "schema_version = 4\nname = \"Bad\"\n[[applications]]\nbundle_id = \"a.b\"\nname = \"A\"\n[[pages]]\nname = \"Main\"\n"
-    assert (try { profile_from_text(v4_bad)? }) is .Err(.Schema { .. })
+    assert (try { profile_from_text(v4_bad)? }) is .Err(.Invalid { .. })
 
     // v6 with label_font rejected.
     let v6_bad = "schema_version = 6\nname = \"Bad\"\n[[pages]]\nid = \"0000000000000001\"\nname = \"M\"\n[pages.surfaces.key-face-1]\nlabel_font = \"Menlo\"\n"
-    assert (try { profile_from_text(v6_bad)? }) is .Err(.Schema { .. })
+    assert (try { profile_from_text(v6_bad)? }) is .Err(.Invalid { .. })
 
     // v8 full round trip with crop, on face, default_label_style, and long-press.
-    let v8 = "schema_version = 8\nname = \"Full\"\nmodel = \"n4-pro\"\ncolor = \"#3B82F6\"\nfirst_page = 1\n\n[default_label_style]\nlabel_font = \"Avenir Next\"\nlabel_italic = true\nlabel_underline = true\n\n[[pages]]\nid = \"0f3a9c27d41b8e65\"\nname = \"Main\"\n\n[pages.surfaces.key-face-1]\nlabel = \"Mic\"\nimage = \"images/abc.png\"\nimage_zoom = 150\nimage_offset_x = -200\nimage_offset_y = 100\nlabel_position = \"auto\"\nlabel_color = \"auto\"\n\n[pages.surfaces.key-face-1.on]\nlabel = \"Live\"\ncolor = \"#FF0000\"\n\n[pages.bindings.key-1.long-press]\nkind = \"opencraft.hotkey\"\n[pages.bindings.key-1.long-press.settings]\nhotkey = \"cmd+k\"\n"
+    let v8 = "schema_version = 8\nname = \"Full\"\nmodel = \"n4-pro\"\ncolor = \"#3B82F6\"\nfirst_page = 1\n\n[default_label_style]\nlabel_font = \"Avenir Next\"\nlabel_italic = true\nlabel_underline = true\n\n[[pages]]\nid = \"0f3a9c27d41b8e65\"\nname = \"Main\"\n\n[pages.surfaces.key-face-1]\nlabel = \"Mic\"\nimage = \"images/00000000000000ab.png\"\nimage_zoom = 150\nimage_offset_x = -200\nimage_offset_y = 100\nlabel_position = \"auto\"\nlabel_color = \"auto\"\n\n[pages.surfaces.key-face-1.on]\nlabel = \"Live\"\ncolor = \"#FF0000\"\n\n[pages.bindings.key-1.long-press]\nkind = \"opencraft.hotkey\"\n[pages.bindings.key-1.long-press.settings]\nhotkey = \"cmd+k\"\n"
     let p8 = profile_from_text(v8)?
     assert p8.default_label_style.font == .Some(.Value("Avenir Next"))
     assert p8.default_label_style.italic == .Some(true)
@@ -86,15 +86,16 @@ test "profile store atomic save load backup and profiles dir" {
         let pd = ProfilesDir.new(td.path())
         assert !pd.has_profiles()
 
-        let id = pd.new_id("Work Profile!")
+        let id = pd.new_id("Work Profile!", [])?
         assert id == "work-profile"
         let st = pd.store(id)
         let p = Profile.for_model("n4-pro", "Work Profile!", [])
         st.save(p)?
         assert pd.has_profiles()
-        assert pd.new_id("Work Profile!") == "work-profile-2"
+        assert pd.new_id("Work Profile!", [])? == "work-profile-2"
+        assert pd.new_id("Work Profile!", ["work-profile-2"])? == "work-profile-3"
 
-        let list = pd.list("n4-pro")
+        let list = pd.list("n4-pro")?
         assert list.len() == 1u64
         assert list[0].name == "Work Profile!"
 
@@ -105,23 +106,49 @@ test "profile store atomic save load backup and profiles dir" {
         // Corrupt file gets backed up rather than silently overwritten.
         std.sys.write_text(st.profile_path(), "not valid toml = = =")?
         let recovered = st.load()?
-        assert recovered.backup.is_some()
-        assert fs_exists("${st.profile_path()}.bak")
+        let first = std.path.join(st.dir, "profile.backup-1.toml")
+        assert recovered.backup is .Some(kept) && kept.path == first
+        assert !st.exists()
+
+        // A second error keeps the first backup.
+        std.sys.write_text(st.profile_path(), "schema_version = 99\n")?
+        let again = st.load()?
+        assert again.backup is .Some(kept2) && kept2.path == std.path.join(st.dir, "profile.backup-2.toml")
+        assert std.sys.Fs.read_text(first)? == "not valid toml = = ="
+        st.save(p)?
 
         // Soft-remove moves into removed/.
         pd.remove(id)?
         assert !pd.has_profiles()
         assert fs_exists(std.path.join(std.path.join(td.path(), REMOVED_DIR), id))
 
-        // state.toml round trip.
-        let ds = DirState.empty()
-        ds.last_model = .Some("n4-pro")
-        ds.set_active("n4-pro", "default")
-        ds.set_default("n4-pro", "default")
-        pd.save_state(ds)?
-        let ds2 = pd.load_state()
-        assert ds2.last_model == .Some("n4-pro")
-        assert ds2.get_active("n4-pro") == .Some("default")
+        assert pd.new_id("Work Profile!", [])? == "work-profile"
+    }
+}
+
+test "each key of the state file changes alone" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-state-")?
+        defer drop_tempdir(move td)
+        let pd = ProfilesDir.new(td.path())
+        assert pd.follow_front()
+        assert pd.last_model().is_none()
+        std.sys.write_text(pd.state_path(), "later_key = 7\n[active]\nother-model = \"kept\"\n")?
+
+        pd.set_active("n4-pro", "work")?
+        pd.set_last_model("n4-pro")?
+        pd.set_default("n4-pro", "home")?
+        pd.set_follow_front(false)?
+        assert pd.active("n4-pro") == .Some("work")
+        assert pd.active("other-model") == .Some("kept")
+        assert pd.last_model() == .Some("n4-pro")
+        assert pd.default_of("n4-pro") == .Some("home")
+        assert !pd.follow_front()
+        assert start_descriptor(pd).model == "n4-pro"
+
+        pd.clear_default("n4-pro")?
+        assert pd.default_of("n4-pro").is_none()
+        assert std.sys.Fs.read_text(pd.state_path())?.contains("later_key = 7")
     }
 }
 
@@ -136,10 +163,18 @@ test "device settings file and all-black knob light rule" {
         assert fitted.brightness == 15u8
         assert fitted.knob_lights.colors.len() == 4u64
 
-        save_device_settings_file(td.path(), [("n4-pro", fitted.clone())])?
-        let loaded = load_device_settings_file(td.path())?
-        assert loaded.len() == 1u64
-        assert loaded[0].1.brightness == 15u8
+        assert load_device_settings(td.path(), "n4-pro", sup)? == DeviceSettings.defaults(sup)
+        save_device_settings(td.path(), "n4-pro", fitted)?
+        save_device_settings(td.path(), "other", DeviceSettings.defaults(sup))?
+        assert load_device_settings(td.path(), "n4-pro", sup)? == fitted
+
+        // The reader refuses a file of a newer version, and one with an error.
+        let path = std.path.join(td.path(), SETTINGS_FILE)
+        std.sys.write_text(path, "schema_version = 9\n")?
+        let newer = try { load_device_settings(td.path(), "n4-pro", sup)? }
+        assert newer is .Err(.Invalid { message }) && message.contains("from a newer OpenCraft")
+        std.sys.write_text(path, "schema_version = 1\n[n4-pro]\nhaptic = 3\n")?
+        assert (try { load_device_settings(td.path(), "n4-pro", sup)? }) is .Err(.Invalid { .. })
 
         // All-black Colors mode emits LBLIG 0 (Off).
         let black_mode = fitted.clone()
@@ -171,40 +206,99 @@ test "share package round trip and home path hiding" {
     assert hide_home_path("/Users/demo2/a.txt", "/Users/demo") == "/Users/demo2/a.txt"
     assert expand_home_path("~/Docs/a.txt", "/Users/demo/") == "/Users/demo/Docs/a.txt"
 
-    let p = Profile.empty("Shared")
-    let sample_bytes: Vec<u8> = [0x89u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
-    let pkg = SharePackage {
-        profile: p.clone(),
-        images: [("images/0000000000000001.png", sample_bytes.clone())],
-    }
-    let encoded = encode_share_package(pkg)
-    let decoded = decode_share_package(encoded)?
-    assert decoded.profile.name == "Shared"
-    assert decoded.images.len() == 1u64
-    assert decoded.images[0].1 == sample_bytes
+    assert hide_home_path("/users/Demo/a.txt", "/Users/demo") == "~/a.txt"
 }
 
-test "profile store import_image load_image and newer schema backup" {
+priv fn solid_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> fails { image.Error } {
+    image.png_encode(oc.core.solid_image(w, h, rgb))?
+}
+
+test "a profile file keeps the images and hides the home directory" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-share-")?
+        defer drop_tempdir(move td)
+        let source = ProfileStore.new(std.path.join(td.path(), "source"))
+        let png = std.path.join(td.path(), "red.png")
+        std.sys.Fs.write(png, solid_png(40u32, 40u32, [200u8, 10u8, 10u8])?)?
+        let used = source.import_image(png)?
+
+        let p = Profile.for_model("n4-pro", "Shared", [])
+        let face = oc.core.SurfaceId.new(.KeyFace, 1u8)
+        let content = SurfaceContent.empty()
+        content.base.image = .Some(used.clone())
+        assert p.pages[0].set_content(face, content)
+        let lost = SurfaceContent.empty()
+        lost.base.label = .Some("Lost")
+        lost.base.image = .Some("images/00000000000000ff.png")
+        assert p.pages[0].set_content(oc.core.SurfaceId.new(.KeyFace, 2u8), lost)
+        let open = Action.new("t.open")
+        settings_set(mut open.settings, "path", .Text("/Users/demo/Docs/a.txt"))
+        assert p.pages[0].set_binding(oc.core.ControlId.new(.Key, 1u8), .Press, .Some(open))
+        let kind = KindDescription.empty("t.open", "Open", "Test")
+        kind.fields = [Field { key: "path", label: "Path", input: .Path { kind: .File }, default: .None }]
+        let kinds = [kind]
+
+        let file = std.path.join(td.path(), "shared.opencraft")
+        std.sys.write_text(file, SharePackage.of(p, source, kinds, "/Users/demo").to_text()?)?
+        assert !std.sys.Fs.read_text(file)?.contains("/Users/demo")
+
+        let read = read_share_file(file)?
+        let target = ProfileStore.new(std.path.join(td.path(), "target"))
+        let imported = read.write_images(target, Size { width: 800u32, height: 480u32 })?
+        let .Some(path) = imported.pages[0].content(face).base.image else { fail Error.Invalid { message: "the image is gone" } }
+        assert target.load_image(path)?.w == 40u32
+        // An image that was missing is not in the file, but its label is.
+        let second = imported.pages[0].content(oc.core.SurfaceId.new(.KeyFace, 2u8))
+        assert second.base.label == .Some("Lost")
+        assert second.base.image.is_none()
+
+        assert (try { share_package_of_text("format = \"other\"")? }) is .Err(.Invalid { .. })
+        std.sys.write_text(file, "format = \"OpenCraft profile\"\nversion = 2\n")?
+        assert (try { read_share_file(file)? }) is .Err(.Invalid { message }) && message.contains("newer version")
+    }
+}
+
+test "both forms of the title style keys give the same profile" {
+    let head = "schema_version = 8\nname = \"T\"\nmodel = \"n4-pro\"\n[default_label_style]\n"
+    let tail = "[[pages]]\nid = \"0000000000000001\"\nname = \"M\"\n"
+    let short = profile_from_text("${head}font = \"Menlo\"\nbold = true\n${tail}")?
+    let long = profile_from_text("${head}label_font = \"Menlo\"\nlabel_bold = true\n${tail}")?
+    assert short.default_label_style.font == .Some(.Value("Menlo"))
+    assert short.default_label_style == long.default_label_style
+    assert profile_from_text(profile_to_toml(long))? == short
+}
+
+test "profile store image copies and newer schema backup" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("oc-img-")?
         defer drop_tempdir(move td)
-        let st = ProfileStore.new(td.path())
+        let st = ProfileStore.new(std.path.join(td.path(), "p"))
 
-        // Create a 200x100 solid PNG and import with max 100x100 -> resampled to 100x50.
-        let src_img = oc.core.solid_image(200u32, 100u32, [0x33u8, 0x66u8, 0x99u8])
-        let src_png = image.png_encode(src_img)?
-        let rel = st.import_image(src_png, 100u32, 100u32)?
+        // A copy is not larger than the limit, and it keeps the proportions.
+        let source = std.path.join(td.path(), "wide.png")
+        std.sys.Fs.write(source, solid_png(1024u32, 256u32, [0x33u8, 0x66u8, 0x99u8])?)?
+        let rel = st.import_image(source)?
         assert rel.starts_with("images/")
         assert rel.ends_with(".png")
+        let loaded_img = st.load_image(rel)?
+        assert loaded_img.w == IMAGE_LIMIT
+        assert loaded_img.h == 128u32
 
-        let .Some(loaded_img) = st.load_image(rel) else { fail Error.Invalid { message: "expected image to load" } }
-        assert loaded_img.w == 100u32
-        assert loaded_img.h == 50u32
+        // A background covers the display.
+        assert background_copy_size(4000u32, 3000u32, Size { width: 800u32, height: 480u32 }) == Size { width: 800u32, height: 600u32 }
+        assert background_copy_size(400u32, 300u32, Size { width: 800u32, height: 480u32 }) == Size { width: 400u32, height: 300u32 }
 
         // Reject path traversal.
-        assert st.load_image("../secret.png").is_none()
-        assert st.load_image("images/../secret.png").is_none()
-        assert st.load_image("other/0000000000000001.png").is_none()
+        for path in ["../secret.png", "images/../secret.png", "other/0000000000000001.png"] {
+            assert (try { st.load_image(path)? }) is .Err(.Invalid { .. })
+        }
+
+        // An image that nothing uses goes away, one that the undo list uses stays.
+        let empty = Profile.for_model("n4-pro", "E", [])
+        st.remove_unused_images(empty, [rel.clone()])?
+        assert fs_exists(std.path.join(st.dir, rel))
+        st.remove_unused_images(empty, [])?
+        assert !fs_exists(std.path.join(st.dir, rel))
 
         // Newer schema triggers BackupReason.NewerSchema.
         std.sys.write_text(st.profile_path(), "schema_version = 99\nname = \"Future\"\n")?

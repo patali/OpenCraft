@@ -1,0 +1,579 @@
+namespace oc.engine
+
+// The commands of a shell that change the list of profiles, and the profile that is active.
+
+/// One change of a profile that is not a change of its pages.
+priv enum ProfileChange {
+    Name(str),
+    Color(Option<Color>),
+    DefaultLabelStyle(LabelStyle),
+    FirstPage(u64),
+    Applications(Vec<ApplicationLink>),
+}
+
+/// Return true if the profile is different after the change.
+priv fn apply_profile_change(mut p: Profile, change: ProfileChange) -> bool {
+    match change {
+        .Name(name) => {
+            let changed = p.name != name
+            p.name = name.clone()
+            changed
+        },
+        .Color(color) => {
+            let changed = p.color != color
+            p.color = color
+            changed
+        },
+        .DefaultLabelStyle(style) => {
+            let changed = p.default_label_style != style
+            p.default_label_style = style.clone()
+            changed
+        },
+        .FirstPage(page) => p.set_first_page(page),
+        .Applications(links) => {
+            let changed = p.applications != links
+            p.applications = links.clone()
+            changed
+        },
+    }
+}
+
+priv fn is_profile(mut e: Engine, id: str) -> bool {
+    let found = e.list.find_index(id).is_some()
+    if !found { problem(mut e, "The device model has no profile '${id}'.") }
+    found
+}
+
+priv fn update_entry(mut e: Engine) {
+    e.list.upsert(ProfileEntry.of(e.profile_id, e.profile.value))
+}
+
+/// Change a profile of the list, also one that is not active: the engine changes its file then.
+/// `what` completes the message of an error. Return true if the profile changed.
+priv fn change_profile(mut e: Engine, id: str, change: ProfileChange, what: str) -> bool needs { std.sys.Fs } {
+    if !is_profile(mut e, id) { return false }
+    if id == e.profile_id {
+        if !apply_profile_change(mut e.profile.value, change) { return false }
+        e.profile.mark()
+        update_entry(mut e)
+        return true
+    }
+    let store = e.profiles.store(id)
+    let changed: Result<Option<Profile>, Error> = try {
+        let p = store.read()?
+        if apply_profile_change(mut p, change) {
+            store.save(p)?
+            .Some(p)
+        } else {
+            .None
+        }
+    }
+    match move changed {
+        .Ok(.Some(p)) => {
+            e.list.upsert(ProfileEntry.of(id, p))
+            true
+        },
+        .Ok(.None) => false,
+        .Err(err) => {
+            problem(mut e, "OpenCraft could not ${what}: ${err.describe()}")
+            false
+        },
+    }
+}
+
+priv fn free_profile_name(name: str, entries: [ProfileEntry]) -> str {
+    let names: Vec<str> = []
+    for entry in entries { names.push(entry.name.clone()) }
+    if !names.contains(name) { return name.clone() }
+    let n: u64 = 2u64
+    while names.contains("${name} ${n}") { n += 1u64 }
+    "${name} ${n}"
+}
+
+// --- The active profile ---------------------------------------------------------------------
+
+/// Write the active profile if a change is not in the file, or if it has no file.
+priv fn write_profile_now(mut e: Engine) needs { std.sys.Fs } fails { Error } {
+    if !e.profile.writable || (!e.profile.is_changed() && e.store.exists()) { return }
+    e.store.save(e.profile.value)?
+    e.profile.record_saved()
+}
+
+/// Save the active profile before a different one becomes active. If that is not possible, the
+/// engine stays on the profile: its changes are only in the memory.
+priv fn save_before_leaving(mut e: Engine) -> bool needs { std.sys.Fs } {
+    match try { write_profile_now(mut e)? } {
+        .Ok(()) => true,
+        .Err(err) => {
+            problem(mut e, "OpenCraft did not change the profile, because it could not save the active profile: ${err.describe()}")
+            false
+        },
+    }
+}
+
+/// Read the profile `id` and use it.
+priv fn load_profile(mut e: Engine, id: str) needs { std.sys.Fs } {
+    let store = e.profiles.store(id)
+    let empty = Profile.for_model(e.descriptor.model.clone(), DEFAULT_PROFILE_NAME.clone(), [])
+    match try { store.load()? } {
+        .Ok(LoadedProfile { profile, backup: .None }) => {
+            // An undo step can use an image that the profile does not use now.
+            let kept = e.history.kept_images(id)
+            if (try { store.remove_unused_images(profile, kept)? }) is .Err(err) {
+                notice(mut e, "OpenCraft could not remove unused images: ${err.describe()}")
+            }
+            use_profile(mut e, id, profile, true)
+        },
+        .Ok(LoadedProfile { backup: .Some(backup), .. }) => {
+            problem(mut e, "OpenCraft could not use the profile file, because ${backup.reason.describe()}. The file is now ${backup.path}. OpenCraft started with an empty profile.")
+            // The kept steps are for the pages of the old file.
+            e.history.forget(id)
+            use_profile(mut e, id, move empty, true)
+        },
+        .Err(err) => {
+            e.history.forget(id)
+            problem(mut e, "OpenCraft could not read the profile: ${err.describe()}. It started with an empty profile, and it does not save changes.")
+            use_profile(mut e, id, move empty, false)
+        },
+    }
+}
+
+priv fn use_profile(mut e: Engine, id: str, move profile: Profile, writable: bool) {
+    e.store = e.profiles.store(id)
+    e.decoded_images = []
+    e.failed_images = []
+    e.background_is_current = false
+    e.location = Location { page: profile.first_page(), open: [] }
+    e.profile.load(move profile, writable)
+    // The steps of the old profile wait until it is active again (decision 0030).
+    e.history.switch_profile(e.profile_id.clone(), id)
+    e.profile_id = id.clone()
+    update_entry(mut e)
+}
+
+/// Find the profiles of the model, and use the one that was active the last time.
+priv fn open_profiles(mut e: Engine) needs { std.sys.Fs } {
+    let model = e.descriptor.model.clone()
+    e.front_switch = FrontSwitch.new(e.profiles.follow_front())
+    e.cause = .Selected
+    let entries = match try { e.profiles.list(model)? } {
+        .Ok(found) => found,
+        .Err(err) => {
+            problem(mut e, "OpenCraft could not read the profiles: ${err.describe()}")
+            []
+        },
+    }
+    e.list = ProfileList.new(move entries, e.profiles.default_of(model))
+    if e.profiles.active(model) is .Some(id) && e.list.find_index(id).is_some() {
+        load_profile(mut e, id)
+        return
+    }
+    if !e.list.entries.is_empty() {
+        load_profile(mut e, e.list.entries[0].id.clone())
+        return
+    }
+    let id = match try { e.profiles.new_id(DEFAULT_PROFILE_NAME, [])? } {
+        .Ok(free) => free,
+        .Err(err) => {
+            problem(mut e, "OpenCraft could not read the profiles: ${err.describe()}")
+            DEFAULT_PROFILE_NAME.lower()
+        },
+    }
+    use_profile(mut e, id, Profile.for_model(model, DEFAULT_PROFILE_NAME.clone(), []), true)
+}
+
+/// Make the profile `id` the active profile. `made` is a new profile that the engine has in the
+/// memory. Without it, the engine reads the file.
+priv fn change_active_profile(
+    mut e: Engine,
+    id: str,
+    move made: Option<Profile>,
+    page: Option<u64>,
+    open: [u64],
+) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    let before = start_transition(e)
+    if move made is .Some(profile) {
+        e.history.forget(id)
+        use_profile(mut e, id, profile, true)
+    } else {
+        load_profile(mut e, id)
+    }
+    if page is .Some(number) && number < e.profile.value.pages.len() { e.location.page = number }
+    e.location.open = restored_open(e.profile.value, open)
+    end_transition(mut e, before, true)
+    send_history_event(mut e)
+    if (try { e.profiles.set_active(e.descriptor.model, e.profile_id)? }) is .Err(err) {
+        notice(mut e, "OpenCraft could not record the active profile: ${err.describe()}")
+    }
+}
+
+priv fn note_manual_selection(mut e: Engine) {
+    e.cause = .Selected
+    e.front_switch.manual_selection()
+}
+
+priv fn select_profile(mut e: Engine, id: str) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if id == e.profile_id || !is_profile(mut e, id) || !save_before_leaving(mut e) { return }
+    note_manual_selection(mut e)
+    change_active_profile(mut e, id, .None, .None, [])
+}
+
+/// The request of an action to select a profile, and possibly a page of it.
+priv fn select_profile_request(mut e: Engine, target: ProfileTarget, page: Option<u64>) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    let count = e.list.entries.len()
+    let active = e.list.find_index(e.profile_id) ?? 0u64
+    let index: u64 = match target {
+        .Profile(id) => match e.list.find_index(id) {
+            .Some(i) => i,
+            .None => {
+                problem(mut e, "OpenCraft did not change the profile, because no profile has the identity “${id}”.")
+                return
+            },
+        },
+        .Next => (active + 1u64) % count,
+        .Previous => (active + count - 1u64) % count,
+    }
+    let entry = e.list.entries[index].clone()
+    let wanted = page
+    if page is .Some(number) && number >= entry.pages.len() {
+        problem(mut e, "The profile “${entry.name}” has no page ${number + 1u64}.")
+        wanted = .Some(entry.first_page)
+    }
+    if entry.id == e.profile_id {
+        if wanted is .Some(number) { select_page(mut e, number) }
+        return
+    }
+    if !save_before_leaving(mut e) { return }
+    note_manual_selection(mut e)
+    change_active_profile(mut e, entry.id, .None, wanted, [])
+}
+
+// --- The list of profiles ------------------------------------------------------------------------
+
+priv fn clean_profile_name(mut e: Engine, name: str) -> Option<str> {
+    let clean = name.trim()
+    if clean.is_empty() {
+        problem(mut e, "A profile must have a name.")
+        return .None
+    }
+    .Some(clean)
+}
+
+/// Remove the directory of a profile that the engine could not write. It is new, and it holds no
+/// profile of the user.
+priv fn drop_new_profile(store: ProfileStore) needs { std.sys.Fs } {
+    let _removed = try { std.sys.Fs.remove_tree(store.dir)? }
+}
+
+priv fn add_profile(mut e: Engine, name: str, copy_of: Option<str>) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    let .Some(clean) = clean_profile_name(mut e, name) else { return }
+    let profile = Profile.for_model(e.descriptor.model.clone(), "", [])
+    if copy_of is .Some(source_id) {
+        if !is_profile(mut e, source_id) { return }
+        if source_id == e.profile_id {
+            profile = e.profile.value.clone()
+        } else {
+            match try { e.profiles.store(source_id).read()? } {
+                .Ok(p) => profile = p,
+                .Err(err) => {
+                    problem(mut e, "OpenCraft could not copy the profile: ${err.describe()}")
+                    return
+                },
+            }
+        }
+    }
+    profile.name = clean.clone()
+    // A duplicate copies the pages, not the links (decision 0035).
+    profile.applications = []
+    if !save_before_leaving(mut e) { return }
+    let written: Result<str, Error> = try {
+        let id = e.profiles.new_id(clean, [e.profile_id.clone()])?
+        let store = e.profiles.store(id)
+        try {
+            if copy_of is .Some(source_id) { store.copy_images_from(e.profiles.store(source_id), profile)? }
+            store.save(profile)?
+        } catch {
+            err => {
+                drop_new_profile(store)
+                fail err
+            },
+        }
+        id
+    }
+    match move written {
+        .Ok(id) => {
+            pin_default_profile(mut e)
+            note_manual_selection(mut e)
+            change_active_profile(mut e, id, .Some(move profile), .None, [])
+        },
+        .Err(err) => problem(mut e, "OpenCraft could not add the profile: ${err.describe()}"),
+    }
+}
+
+priv fn rename_profile(mut e: Engine, id: str, name: str) needs { std.sys.Fs } {
+    if !is_profile(mut e, id) { return }
+    let .Some(clean) = clean_profile_name(mut e, name) else { return }
+    if change_profile(mut e, id, .Name(clean), "rename the profile") { send_profiles_event(mut e) }
+}
+
+priv fn set_default_label_style(mut e: Engine, id: str, style: LabelStyle) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    let before = e.profile.value.default_label_style.clone()
+    let next = style.normalized()
+    if !change_profile(mut e, id, .DefaultLabelStyle(next.clone()), "change the default title style") { return }
+    send_profiles_event(mut e)
+    if id != e.profile_id { return }
+    let changed: Vec<oc.core.SurfaceId> = []
+    for surface in e.descriptor.slot_surfaces() {
+        let content = e.location.content(e.profile.value, surface.id)
+        let looks_different = content.base.label_style.resolve(before) != content.base.label_style.resolve(next)
+        if content.on_face is .Some(face) && face.label_style.resolve(before) != face.label_style.resolve(next) {
+            looks_different = true
+        }
+        if looks_different { changed.push(surface.id) }
+    }
+    redraw_surfaces(mut e, changed, true)
+}
+
+priv fn set_first_page(mut e: Engine, id: str, page: u64) needs { std.sys.Fs } {
+    if id == e.profile_id {
+        if !is_page(mut e, page) { return }
+        if e.profile.value.set_first_page(page) {
+            e.profile.mark()
+            send_pages_and_bindings(mut e)
+        }
+        return
+    }
+    if change_profile(mut e, id, .FirstPage(page), "change the first page") { send_profiles_event(mut e) }
+}
+
+priv fn remove_profile(mut e: Engine, id: str) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if !is_profile(mut e, id) { return }
+    if e.list.entries.len() == 1u64 {
+        problem(mut e, "One profile for the device model stays at the minimum.")
+        return
+    }
+    let is_active = id == e.profile_id
+    // The removed directory keeps the last state of the profile.
+    if is_active && !save_before_leaving(mut e) { return }
+    if (try { e.profiles.remove(id)? }) is .Err(err) {
+        problem(mut e, "OpenCraft could not remove the profile: ${err.describe()}")
+        return
+    }
+    let .Some((at, was_default)) = e.list.remove(id) else { return }
+    if was_default && (try { e.profiles.clear_default(e.descriptor.model)? }) is .Err(err) {
+        notice(mut e, "OpenCraft could not record the default profile: ${err.describe()}")
+    }
+    if is_active {
+        let next = e.list.entries[std.num.min(at, e.list.entries.len() - 1u64)].id.clone()
+        note_manual_selection(mut e)
+        change_active_profile(mut e, next, .None, .None, [])
+        // The history of a removed profile goes away: a new profile can get the same identity.
+        e.history.forget(id)
+    } else {
+        e.history.forget(id)
+        send_profiles_event(mut e)
+    }
+}
+
+priv fn export_profile(mut e: Engine, id: str, path: str) needs { std.sys.Fs } {
+    if !is_profile(mut e, id) { return }
+    let store = e.profiles.store(id)
+    let written: Result<(), Error> = try {
+        let profile = if id == e.profile_id { e.profile.value.clone() } else { store.read()? }
+        let package = SharePackage.of(profile, store, all_kind_descriptions(e.ports), e.home)
+        write_atomic(path, std.bytes.of_str(package.to_text()?))?
+    }
+    match move written {
+        .Ok(()) => emit_event(mut e, .ProfileExported { profile: id.clone(), path: path.clone() }),
+        .Err(err) => problem(mut e, "OpenCraft could not export the profile: ${err.describe()}"),
+    }
+}
+
+/// A link of a new profile must not take an application from a profile that has it.
+priv fn drop_clashing_links(mut e: Engine, mut profile: Profile) {
+    let kept: Vec<ApplicationLink> = []
+    for link in profile.applications {
+        if e.list.owner_of(link.bundle_id) is .Some(owner) {
+            let name = match e.list.find_index(owner.profile) {
+                .Some(i) => e.list.entries[i].name.clone(),
+                .None => owner.profile.clone(),
+            }
+            problem(mut e, "“${link.name}” stays linked to “${name}”.")
+        } else {
+            kept.push(link.clone())
+        }
+    }
+    profile.applications = move kept
+}
+
+priv fn import_profile(mut e: Engine, path: str) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if (try { import_profile_file(mut e, path)? }) is .Err(err) {
+        problem(mut e, "OpenCraft could not import the profile, because ${err.describe()}.")
+    }
+}
+
+priv fn import_profile_file(mut e: Engine, path: str) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} fails { Error } {
+    let package = read_share_file(path)?
+    if package.profile.model != e.descriptor.model {
+        fail .Refused { message: "the profile in the file is for a different device model (${package.profile.model})" }
+    }
+    let name = free_profile_name(name_or_default(package.profile.name), e.list.entries)
+    if !save_before_leaving(mut e) { return }
+    let id = e.profiles.new_id(name, [e.profile_id.clone()])?
+    let store = e.profiles.store(id)
+    let profile = try {
+        let p = package.write_images(store, background_size(e))?
+        p.name = move name
+        drop_clashing_links(mut e, mut p)
+        store.save(p)?
+        p
+    } catch {
+        err => {
+            drop_new_profile(store)
+            fail err
+        },
+    }
+    pin_default_profile(mut e)
+    note_manual_selection(mut e)
+    change_active_profile(mut e, id, .Some(move profile), .None, [])
+    emit_event(mut e, .ProfileImported { profile: move id })
+}
+
+priv fn name_or_default(name: str) -> str {
+    let clean = name.trim()
+    if clean.is_empty() { DEFAULT_PROFILE_NAME.clone() } else { clean }
+}
+
+priv fn add_starter_profile(mut e: Engine, move starter: Profile) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if (try { add_ready_profile(mut e, move starter)? }) is .Err(err) {
+        problem(mut e, "OpenCraft could not add the profile, because ${err.describe()}.")
+    }
+}
+
+priv fn add_ready_profile(mut e: Engine, move profile: Profile) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} fails { Error } {
+    if profile.model != e.descriptor.model {
+        fail .Refused { message: "the profile is for a different device model (${profile.model})" }
+    }
+    if !image_uses_of(profile).is_empty() { fail .Refused { message: "the profile refers to image files" } }
+    // The profile that the engine made at the start has no file, and the user did not change it.
+    let replaces = e.profile.writable && !e.profile.is_changed() && !e.store.exists()
+    let others: Vec<ProfileEntry> = []
+    for entry in e.list.entries {
+        if !replaces || entry.id != e.profile_id { others.push(entry.clone()) }
+    }
+    profile.name = free_profile_name(name_or_default(profile.name), others)
+    if !replaces && !save_before_leaving(mut e) { return }
+    let taken: Vec<str> = if replaces { [] } else { [e.profile_id.clone()] }
+    let id = e.profiles.new_id(profile.name, taken)?
+    let store = e.profiles.store(id)
+    drop_clashing_links(mut e, mut profile)
+    try { store.save(profile)? } catch {
+        err => {
+            drop_new_profile(store)
+            fail err
+        },
+    }
+    if replaces { let _gone = e.list.remove(e.profile_id) }
+    pin_default_profile(mut e)
+    note_manual_selection(mut e)
+    change_active_profile(mut e, id, .Some(move profile), .None, [])
+}
+
+// --- Links to applications (decision 0035) ------------------------------------------------------
+
+priv fn front_application(mut e: Engine, front: FrontApplication) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    match e.front_switch.notice(front, e.list, e.profile_id, e.cause, e.power.locked, e.power.sleeping) {
+        .Nothing => {},
+        .SetCause(cause) => {
+            e.cause = cause
+            send_profiles_event(mut e)
+        },
+        .Select { profile, cause } => {
+            if !is_profile(mut e, profile) || !save_before_leaving(mut e) {
+                e.front_switch.select_failed()
+                return
+            }
+            e.cause = cause
+            e.last_written = 0u64
+            let started_ns = oc.core.SleepClock.now_ns()
+            change_active_profile(mut e, profile, .None, .None, [])
+            if e.traces_switches && e.link.is_connected() && e.power.state == .Awake {
+                let took_ms = (oc.core.SleepClock.now_ns() - started_ns) / 1_000_000u64
+                emit_event(mut e, .Log("switch-trace front application: the profile is on the device after ${took_ms} ms, ${e.last_written} images"))
+            }
+        },
+    }
+}
+
+priv fn link_application(mut e: Engine, id: str, link: ApplicationLink) needs { std.sys.Fs } {
+    if !is_profile(mut e, id) { return }
+    let clean = ApplicationLink { bundle_id: link.bundle_id.clone(), name: link.name.trim() }
+    if !valid_bundle_id(clean.bundle_id) || clean.name.is_empty() {
+        problem(mut e, "OpenCraft did not add the link, because the bundle identifier or the name is not correct.")
+        return
+    }
+    let change = match try { e.list.plan_link(id, clean)? } {
+        .Ok(c) => c,
+        .Err(err) => {
+            problem(mut e, err.describe())
+            return
+        },
+    }
+    if change.add.is_none() && change.release.is_empty() { return }
+    // The profile gets the link before a different profile loses it. Thus an error does not
+    // leave the application with no profile.
+    if change.add is .Some(add) && !write_links(mut e, add) { return }
+    for release in change.release { let _written = write_links(mut e, release) }
+    send_profiles_event(mut e)
+}
+
+priv fn write_links(mut e: Engine, write: LinkWrite) -> bool needs { std.sys.Fs } {
+    change_profile(mut e, write.profile, .Applications(write.links.clone()), "change the links")
+}
+
+priv fn unlink_application(mut e: Engine, id: str, bundle_id: str) needs { std.sys.Fs } {
+    if !is_profile(mut e, id) { return }
+    if e.list.plan_unlink(id, bundle_id) is .Some(write) && write_links(mut e, write) { send_profiles_event(mut e) }
+}
+
+priv fn set_default_profile(mut e: Engine, id: str) needs { std.sys.Fs } {
+    if e.list.find_index(id).is_none() {
+        problem(mut e, "OpenCraft did not change the default profile, because no profile has the identity “${id}”.")
+        return
+    }
+    if !e.list.set_default_mark(id) { return }
+    if (try { e.profiles.set_default(e.descriptor.model, id)? }) is .Err(err) {
+        problem(mut e, "OpenCraft could not record the default profile: ${err.describe()}")
+    }
+    send_profiles_event(mut e)
+}
+
+/// Keep the default profile when the user adds a profile. See `ProfileList.pin_default`.
+priv fn pin_default_profile(mut e: Engine) needs { std.sys.Fs } {
+    let .Some(id) = e.list.pin_default() else { return }
+    if (try { e.profiles.set_default(e.descriptor.model, id)? }) is .Err(err) {
+        notice(mut e, "OpenCraft could not record the default profile: ${err.describe()}")
+    }
+}
+
+priv fn set_follow_front(mut e: Engine, follow: bool) needs { std.sys.Fs } {
+    if !e.front_switch.set_follow(follow) { return }
+    if (try { e.profiles.set_follow_front(follow)? }) is .Err(err) {
+        problem(mut e, "OpenCraft could not record the setting: ${err.describe()}")
+    }
+    send_follow_event(mut e)
+}

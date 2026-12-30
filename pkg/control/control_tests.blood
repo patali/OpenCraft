@@ -92,7 +92,7 @@ test "control protocol v1 handshake, errors, reads, mutations, undo/redo, and re
             assert redact_home_text("/Users/demo/Docs/x.png", "/Users/demo") == "~/Docs/x.png"
             assert redact_home_text("/Users/demo2/x.png", "/Users/demo") == "/Users/demo2/x.png"
 
-            eng.finish()
+            let _ = eng.finish()
         }
     }
 }

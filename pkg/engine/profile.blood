@@ -834,8 +834,12 @@ pub fn Profile.new_folder_name(p: Profile) -> str {
 
 /// Collect every relative image path referenced by a profile, tagged by use.
 pub fn image_uses_of(p: Profile) -> Vec<(str, ImageUse)> {
+    image_uses_in(p.pages, p.folders)
+}
+
+pub fn image_uses_in(pages: [Page], folders: [Folder]) -> Vec<(str, ImageUse)> {
     let out: Vec<(str, ImageUse)> = []
-    for pg in p.pages {
+    for pg in pages {
         if pg.background is .Some(.Image { image, .. }) {
             out.push((image.clone(), .Background))
         }
@@ -848,7 +852,7 @@ pub fn image_uses_of(p: Profile) -> Vec<(str, ImageUse)> {
             }
         }
     }
-    for f in p.folders {
+    for f in folders {
         for pair in f.page.surfaces {
             if pair.1.base.image is .Some(img) {
                 out.push((img.clone(), .Surface))

@@ -1,0 +1,107 @@
+namespace oc.engine
+
+/// The key as it stands in a TOML text.
+pub fn toml_key(key: str) -> str {
+    if toml.is_valid_bare_key(key) { key.clone() } else { toml.format_toml_string(key) }
+}
+
+priv fn is_table_array(v: toml.Value) -> bool {
+    match v {
+        .Array { items } => {
+            if items.is_empty() { return false }
+            for item in items {
+                if !(item is .Table { .. }) { return false }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn toml_inline(v: toml.Value) -> str {
+    match v {
+        .Str { v: s } => toml.format_toml_string(s),
+        .Int { v: n } => "$n",
+        .Bool { v: b } => if b { "true" } else { "false" },
+        .Float { v: f } => {
+            let text = "$f"
+            if text.contains(".") || text.contains("e") || text.contains("n") { text } else { "${text}.0" }
+        },
+        .DateTime { raw, .. } => raw.clone(),
+        .Array { items } => {
+            let parts: Vec<str> = []
+            for it in items { parts.push(toml_inline(it)) }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Table { entries } => {
+            let parts: Vec<str> = []
+            for e in entries { parts.push("${toml_key(e.key)} = ${toml_inline(e.value)}") }
+            "{ ${std.text.join(parts, ", ")} }"
+        },
+    }
+}
+
+/// Write the members of a table. `prefix` is the path of the table, empty for the root.
+pub fn write_toml_table(mut out: str, entries: [toml.Entry], prefix: str) {
+    // A plain value belongs to the header above it, so it must come before each table.
+    for e in entries {
+        if !(e.value is .Table { .. }) && !is_table_array(e.value) {
+            out.push("${toml_key(e.key)} = ${toml_inline(e.value)}\n")
+        }
+    }
+    for e in entries {
+        let full = if prefix.is_empty() { toml_key(e.key) } else { "${prefix}.${toml_key(e.key)}" }
+        match e.value {
+            .Table { entries: sub } => {
+                out.push("\n[${full}]\n")
+                write_toml_table(mut out, sub, full)
+            },
+            .Array { items } if is_table_array(e.value) => {
+                for it in items {
+                    if it is .Table { entries: sub } {
+                        out.push("\n[[${full}]]\n")
+                        write_toml_table(mut out, sub, full)
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Put `value` at `key`. It replaces the value that is there.
+pub fn toml_set(mut entries: Vec<toml.Entry>, key: str, move value: toml.Value) {
+    for i in 0u64..entries.len() {
+        if entries[i].key == key {
+            entries[i].value = move value
+            return
+        }
+    }
+    entries.push(toml.Entry { key: key.clone(), value: move value })
+}
+
+/// Put `value` at `key` in the table `table`. The function makes the table if there is none.
+pub fn toml_set_in(mut entries: Vec<toml.Entry>, table: str, key: str, move value: toml.Value) {
+    let members = tbl_table(entries, table) ?? []
+    toml_set(mut members, key, move value)
+    toml_set(mut entries, table, .Table { entries: move members })
+}
+
+/// Remove `key` from the table `table`, and the table when it is empty then.
+pub fn toml_remove_in(mut entries: Vec<toml.Entry>, table: str, key: str) {
+    let .Some(members) = tbl_table(entries, table) else { return }
+    let kept: Vec<toml.Entry> = []
+    for e in members {
+        if e.key != key { kept.push(e.clone()) }
+    }
+    if !kept.is_empty() {
+        toml_set(mut entries, table, .Table { entries: move kept })
+        return
+    }
+    for i in 0u64..entries.len() {
+        if entries[i].key == table {
+            let _dropped = vec_drop(mut entries, i)
+            return
+        }
+    }
+}

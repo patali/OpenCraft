@@ -29,7 +29,7 @@ test "lucide.tsv parses all icons and fuzzy search ranks accurately" {
         assert !mail.is_empty()
         assert set.icons[mail[0]].name == "mail"
 
-        let .Some(sq) = set.get("square") else { fail Error.NotFound { message: "square" } }
+        let .Some(sq) = set.get("square") else { fail Error.Invalid { message: "square" } }
         let .Some(rendered) = draw_icon_rgba(sq, 72u32, Color.rgb(220u8, 20u8, 20u8)) else {
             fail Error.Image { message: "svg render failed" }
         }

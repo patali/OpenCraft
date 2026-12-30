@@ -20,6 +20,10 @@ pub struct ProfileEntry {
     pub is_default: bool,
     /// Names of the pages.
     pub pages: Vec<str>,
+    pub page_ids: Vec<u64>,
+    /// The number of the first page, from 0.
+    pub first_page: u64,
+    pub default_label_style: LabelStyle,
 }
 
 pub fn ProfileEntry.empty(move id: str, move name: str) -> ProfileEntry {
@@ -32,7 +36,24 @@ pub fn ProfileEntry.empty(move id: str, move name: str) -> ProfileEntry {
         link_owners: [],
         is_default: false,
         pages: [],
+        page_ids: [],
+        first_page: 0u64,
+        default_label_style: LabelStyle.empty(),
     }
+}
+
+/// The entry of `profile` with the identity `id`.
+pub fn ProfileEntry.of(id: str, profile: Profile) -> ProfileEntry {
+    let entry = ProfileEntry.empty(id.clone(), profile.name.clone())
+    entry.color = profile.color
+    entry.applications = profile.applications.clone()
+    for page in profile.pages {
+        entry.pages.push(page.name.clone())
+        entry.page_ids.push(page.id)
+    }
+    entry.first_page = profile.first_page()
+    entry.default_label_style = profile.default_label_style.clone()
+    entry
 }
 
 /// Updated links for one profile file after a link change.
@@ -175,52 +196,66 @@ pub fn ProfileList.set_default_mark(mut l: ProfileList, id: str) -> bool {
     true
 }
 
+/// Make the default profile of now the default mark, if the list has no mark. Return the
+/// identity if the mark is new. A profile that the user adds must not take the place of a
+/// default profile that the list only derives.
 pub fn ProfileList.pin_default(mut l: ProfileList) -> Option<str> {
-    if l.default_mark is .Some(m) && l.find_index(m).is_some() {
-        return .None
+    if l.default_mark is .Some(m) && l.find_index(m).is_some() { return .None }
+    // When a link applies on each profile, the default profile is not a choice of the list. The
+    // profile that the user adds has no link, and it becomes the default profile then.
+    let has_choice = for e in l.entries {
+        if e.applied.is_empty() { break true }
+    } else {
+        false
     }
-    let .Some(def_id) = l.default_id() else { return .None }
-    l.default_mark = .Some(def_id.clone())
+    if !has_choice { return .None }
+    let .Some(id) = l.default_id() else { return .None }
+    l.default_mark = .Some(id.clone())
     l.refresh()
-    .Some(move def_id)
+    .Some(move id)
 }
 
+priv fn links_without(links: [ApplicationLink], bundle_id: str) -> Vec<ApplicationLink> {
+    let kept: Vec<ApplicationLink> = []
+    for link in links {
+        if !same_bundle(link.bundle_id, bundle_id) { kept.push(link.clone()) }
+    }
+    kept
+}
+
+/// The change of the files for the new link `link` of the profile `profile_id`: the profile gets
+/// the link, and each other profile that has the application loses it.
 pub fn ProfileList.plan_link(l: ProfileList, profile_id: str, link: ApplicationLink) -> LinkChange fails { Error } {
-    let .Some(idx) = l.find_index(profile_id) else {
-        fail .NotFound { message: "Profile ${profile_id} does not exist." }
-    }
-    let cur = l.entries[idx].applications.clone()
-    let already = false
-    for existing in cur {
-        if same_bundle(existing.bundle_id, link.bundle_id) {
-            already = true
-            break
-        }
-    }
-    if !already && cur.len() >= MAX_LINKS {
-        fail .Refused { message: "A profile can link at most ${MAX_LINKS} applications." }
-    }
-    let add: Option<LinkWrite> = if already {
-        .None
+    let change = LinkChange { add: .None, release: [] }
+    let .Some(idx) = l.find_index(profile_id) else { return change }
+    let links = l.entries[idx].applications.clone()
+    let has_link = links_without(links, link.bundle_id).len() != links.len()
+    let applies = for id in l.entries[idx].applied {
+        if same_bundle(id, link.bundle_id) { break true }
     } else {
-        cur.push(link.clone())
-        .Some(LinkWrite { profile: profile_id.clone(), links: move cur })
+        false
     }
-    let release: Vec<LinkWrite> = []
+    if has_link && applies { return change }
+    if !has_link {
+        if links.len() >= MAX_LINKS { fail .Refused { message: "OpenCraft did not add the link, because a profile can have ${MAX_LINKS} links." } }
+        links.push(link.clone())
+        change.add = .Some(LinkWrite { profile: profile_id.clone(), links: move links })
+    }
     for e in l.entries {
         if e.id == profile_id { continue }
-        let kept: Vec<ApplicationLink> = []
-        let dropped = false
-        for other in e.applications {
-            if same_bundle(other.bundle_id, link.bundle_id) {
-                dropped = true
-            } else {
-                kept.push(other.clone())
-            }
-        }
-        if dropped {
-            release.push(LinkWrite { profile: e.id.clone(), links: move kept })
+        let kept = links_without(e.applications, link.bundle_id)
+        if kept.len() != e.applications.len() {
+            change.release.push(LinkWrite { profile: e.id.clone(), links: move kept })
         }
     }
-    LinkChange { add: move add, release: move release }
+    change
+}
+
+/// The change of the file when the profile loses its link to `bundle_id`. `.None` if it does not
+/// have the link.
+pub fn ProfileList.plan_unlink(l: ProfileList, profile_id: str, bundle_id: str) -> Option<LinkWrite> {
+    let .Some(idx) = l.find_index(profile_id) else { return .None }
+    let kept = links_without(l.entries[idx].applications, bundle_id)
+    if kept.len() == l.entries[idx].applications.len() { return .None }
+    .Some(LinkWrite { profile: profile_id.clone(), links: move kept })
 }

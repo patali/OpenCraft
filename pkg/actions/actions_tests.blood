@@ -364,7 +364,7 @@ test "end-to-end Engine and ActionDispatcher integration" {
                 }
             }
             let _ = eng.command(.SetDeviceSettings(oc.engine.DeviceSettings.defaults(desc.settings)))
-            eng.finish()
+            let _ = eng.finish()
         }
     }
 }

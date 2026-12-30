@@ -1,0 +1,851 @@
+namespace oc.engine
+
+// The commands of a shell that change the pages of the active profile, and the undo steps.
+
+/// The surface, the edit, and whether it edits the On face. `.None` for each other command.
+priv fn face_edit_of(cmd: Command) -> Option<(oc.core.SurfaceId, FaceEdit, bool)> {
+    match cmd {
+        .OnFace { surface, edit } => .Some((surface, edit.clone(), true)),
+        .SetLabel { surface, label } => .Some((surface, .SetLabel { label: label.clone() }, false)),
+        .SetLabelStyle { surface, change } => .Some((surface, .SetLabelStyle { change: change.clone() }, false)),
+        .SetColor { surface, color } => .Some((surface, .SetColor { color }, false)),
+        .SetImage { surface, path } => .Some((surface, .SetImage { path: path.clone() }, false)),
+        .SetIcon { surface, icon } => .Some((surface, .SetIcon { icon: icon.clone() }, false)),
+        .SetImageCrop { surface, crop } => .Some((surface, .SetImageCrop { crop }, false)),
+        _ => .None,
+    }
+}
+
+priv fn step_of_face_edit(edit: FaceEdit, location: Location, surface: oc.core.SurfaceId, on: bool) -> (str, Option<EditTarget>) {
+    let name = match edit {
+        .SetLabel { .. } => {
+            let target: Option<EditTarget> = .Some(.Label {
+                page: location.page,
+                folder: location.folder_of_surface(surface),
+                surface,
+                on,
+            })
+            return ("Set Title", target)
+        },
+        .SetLabelStyle { change } => match change {
+            .Font(_) => "Set Title Font",
+            .Position(_) => "Set Title Position",
+            .Size(_) => "Set Title Size",
+            .Color(_) => "Set Title Colour",
+            .Bold(_) => "Set Title Weight",
+            .Italic(_) => "Set Title Italic",
+            .Underline(_) => "Set Title Underline",
+        },
+        .SetColor { .. } => "Set Fill",
+        .SetImage { path: .Some(_) } => "Set Image",
+        .SetImage { path: .None } => "Remove the Image",
+        .SetIcon { icon: .Some(_) } => "Set Icon",
+        .SetIcon { icon: .None } => "Remove the Icon",
+        .SetImageCrop { crop: .Some(_) } => "Set Image Crop",
+        .SetImageCrop { crop: .None } => "Reset the Image Crop",
+    }
+    (name, .None)
+}
+
+/// The name of the undo step of the command, and what it edits. `.None` for a command that does
+/// not change the pages.
+priv fn step_of(cmd: Command, location: Location) -> Option<(str, Option<EditTarget>)> {
+    if face_edit_of(cmd) is .Some((surface, edit, on)) {
+        return .Some(step_of_face_edit(edit, location, surface, on))
+    }
+    match cmd {
+        .SetBackground { background: .Some(_), .. } => .Some(("Set Background", .None)),
+        .SetBackground { background: .None, .. } => .Some(("Remove the Background", .None)),
+        .SetBackgroundFit { .. } => .Some(("Set Background Fit", .None)),
+        .SetBinding { binding, action: .Some(_) } => .Some(("Set Action", .Some(.Binding(binding)))),
+        .SetBinding { action: .None, .. } => .Some(("Remove the Action", .None)),
+        .AddPage { copy_of: .None } => .Some(("Add Page", .None)),
+        .AddPage { copy_of: .Some(_) } => .Some(("Duplicate Page", .None)),
+        .RenamePage { page, .. } => .Some(("Rename Page", .Some(.PageName { page }))),
+        .MovePage { .. } => .Some(("Move Page", .None)),
+        .RemovePage { .. } => .Some(("Remove Page", .None)),
+        .AddFolder { copy_of: .None, .. } => .Some(("Add Folder", .None)),
+        .AddFolder { copy_of: .Some(_), .. } => .Some(("Duplicate Folder", .None)),
+        .RenameFolder { folder, .. } => .Some(("Rename Folder", .Some(.FolderName { folder }))),
+        .MoveFolder { .. } => .Some(("Move Folder", .None)),
+        .RemoveFolder { .. } => .Some(("Remove Folder", .None)),
+        .SetFirstPage { .. } => .Some(("Set First Page", .None)),
+        .Group { name, commands } => .Some((name.clone(), group_target(commands, location))),
+        .PasteControl { .. } => .Some(("Paste", .None)),
+        .ClearControl { .. } => .Some(("Clear", .None)),
+        .CopyToAllPages { .. } => .Some(("Copy to All Pages", .None)),
+        .MoveControl { from, .. } => {
+            let name = if from.kind == .Key { "Move Key" } else { "Move Control" }
+            .Some((name, .None))
+        },
+        _ => .None,
+    }
+}
+
+/// The text that a group edits. A group of which one command is not a text edit has none: the
+/// next edit must not join its step.
+priv fn group_target(commands: [Command], location: Location) -> Option<EditTarget> {
+    if commands.is_empty() { return .None }
+    let first: Option<EditTarget> = match step_of(commands[0], location) {
+        .Some(step) => step.1,
+        .None => .None,
+    }
+    // A title of the On face can also remove the state text of an old action.
+    let is_on_title = commands.len() == 2u64
+        && (commands[0] is .OnFace { edit: .SetLabel { .. }, .. })
+        && (commands[1] is .SetBinding { action: .Some(_), .. })
+    if is_on_title { return first }
+    for cmd in commands {
+        let has_target = match step_of(cmd, location) {
+            .Some(step) => step.1.is_some(),
+            .None => false,
+        }
+        if !has_target { return .None }
+    }
+    first
+}
+
+/// Do the command as one undo step. A text edit joins the step of the edit before it.
+priv fn step(mut e: Engine, move name: str, target: Option<EditTarget>, move cmd: Command) -> bool needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if e.history.joins(target) {
+        let names = e.history.names()
+        let goes_on = obey(mut e, move cmd)
+        e.history.joined(e.profile.value.pages, e.profile.value.folders, e.location)
+        if e.history.names() != names { send_history_event(mut e) }
+        return goes_on
+    }
+    let before = SavedProfile { pages: e.profile.value.pages.clone(), folders: e.profile.value.folders.clone() }
+    let place = e.location.clone()
+    let goes_on = obey(mut e, move cmd)
+    if e.profile.value.pages != before.pages || e.profile.value.folders != before.folders {
+        e.history.push(move name, target, move before, move place, e.location.clone())
+        send_history_event(mut e)
+    }
+    goes_on
+}
+
+priv fn undo(mut e: Engine) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    let .Some((name, saved, undo_place, redo_place)) = e.history.pop_undo() else {
+        refuse(mut e, NO_UNDO_STEP)
+        return
+    }
+    let after = swap_pages(mut e, move saved, undo_place)
+    e.history.push_redo(move name, move after, move undo_place, move redo_place)
+    send_history_event(mut e)
+}
+
+priv fn redo(mut e: Engine) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    let .Some((name, saved, undo_place, redo_place)) = e.history.pop_redo() else {
+        refuse(mut e, NO_REDO_STEP)
+        return
+    }
+    let before = swap_pages(mut e, move saved, redo_place)
+    e.history.push_undo_from_redo(move name, move before, move undo_place, move redo_place)
+    send_history_event(mut e)
+}
+
+/// Put the pages of an undo step into the profile, and return the pages of now.
+priv fn swap_pages(mut e: Engine, move saved: SavedProfile, place: Location) -> SavedProfile needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    let before = start_transition(e)
+    let SavedProfile { pages, folders } = move saved
+    let old = SavedProfile {
+        pages: std.mem.replace(mut e.profile.value.pages, move pages),
+        folders: std.mem.replace(mut e.profile.value.folders, move folders),
+    }
+    e.profile.mark()
+    e.location.page = std.num.min(place.page, e.profile.value.pages.len() - 1u64)
+    e.location.open = restored_open(e.profile.value, place.open)
+    end_transition(mut e, before, false)
+    old
+}
+
+/// Do the command with no undo step of its own.
+priv fn obey(mut e: Engine, move cmd: Command) -> bool needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if face_edit_of(cmd) is .Some((surface, edit, on)) {
+        edit_face(mut e, surface, edit, on)
+        return true
+    }
+    match move cmd {
+        .SetBinding { binding, action } => set_binding(mut e, binding, action),
+        .SetBackground { page, background } => set_background(mut e, page, background),
+        .SetBackgroundFit { page, fit } => {
+            if !is_page(mut e, page) { return true }
+            if e.profile.value.pages[page].background is .Some(.Image { image: path, .. }) {
+                change_background(mut e, page, .Some(.Image { image: path.clone(), fit }))
+            } else {
+                refuse(mut e, "The page has no background image to fit.")
+            }
+        },
+        .SelectPage { page } => select_page(mut e, page),
+        .AddPage { copy_of } => add_page(mut e, copy_of),
+        .RenamePage { page, name } => rename_page(mut e, page, move name),
+        .MovePage { page, to } => move_page(mut e, page, to),
+        .RemovePage { page } => remove_page(mut e, page),
+        .AddFolder { id, name, copy_of } => add_folder(mut e, id, move name, copy_of),
+        .RenameFolder { folder, name } => rename_folder(mut e, folder, move name),
+        .MoveFolder { folder, to } => move_folder(mut e, folder, to),
+        .RemoveFolder { folder } => remove_folder(mut e, folder),
+        .OpenFolder { folder } => open_folder(mut e, folder),
+        .CloseFolder => close_folder(mut e),
+        .SelectProfile { profile } => select_profile(mut e, profile),
+        .AddProfile { name, copy_of } => add_profile(mut e, name, copy_of),
+        .RenameProfile { profile, name } => rename_profile(mut e, profile, name),
+        .RemoveProfile { profile } => remove_profile(mut e, profile),
+        .SetProfileColor { profile, color } => {
+            if change_profile(mut e, profile, .Color(color), "change the colour of the profile") { send_profiles_event(mut e) }
+        },
+        .SetProfileDefaultLabelStyle { profile, style } => set_default_label_style(mut e, profile, style),
+        .SetFirstPage { profile, page } => set_first_page(mut e, profile, page),
+        .ExportProfile { profile, path } => export_profile(mut e, profile, path),
+        .ImportProfile { path } => import_profile(mut e, path),
+        .AddStarterProfile { profile } => add_starter_profile(mut e, move profile),
+        .Undo => undo(mut e),
+        .Redo => redo(mut e),
+        .StartTextEdit => e.history.start_text_edit(),
+        .EndTextEdit => e.history.end_text_edit(),
+        .Group { commands, .. } => {
+            for sub in move commands {
+                // A command for the history has no meaning in a step.
+                if sub is .Undo | .Redo | .StartTextEdit | .EndTextEdit { continue }
+                if !obey(mut e, move sub) { return false }
+            }
+        },
+        .InProfile { profile, commands } => {
+            if !is_active_profile(mut e, profile) { return true }
+            for sub in move commands {
+                if !obey(mut e, move sub) { return false }
+            }
+        },
+        .AtPlace { place, commands } => {
+            if go_to_place(mut e, place) is .None { return true }
+            for sub in move commands {
+                if !obey(mut e, move sub) { return false }
+            }
+        },
+        .CopyControl { control } => copy_control(mut e, control),
+        .PasteControl { control } => paste_control(mut e, control),
+        .ClearControl { control } => {
+            if parts_of(mut e, control).is_some() { put_control(mut e, control, ControlContent.empty(control.kind)) }
+        },
+        .CopyToAllPages { control } => copy_to_all_pages(mut e, control),
+        .MoveControl { from, to } => move_control(mut e, from, to),
+        .SetDeviceSettings(settings) => set_device_settings(mut e, settings),
+        .PowerNotice(notice) => power_notice(mut e, notice),
+        .FrontApplication(front) => front_application(mut e, front),
+        .LinkApplication { profile, link } => link_application(mut e, profile, link),
+        .UnlinkApplication { profile, bundle_id } => unlink_application(mut e, profile, bundle_id),
+        .SetDefaultProfile { profile } => set_default_profile(mut e, profile),
+        .SetFollowFrontApplication(follow) => set_follow_front(mut e, follow),
+        .WakeDevice => wake(mut e, false),
+        .Resolve { kind } => {
+            let _sent = send_to_port(e.ports, kind, .Resolve { kind: kind.clone() })
+        },
+        .Choices { id, action, field } => {
+            let kind = action.kind.clone()
+            if !send_to_port(e.ports, kind, .Choices { id, action: move action, field: move field }) {
+                emit_event(mut e, .Choices { id, options: [] })
+            }
+        },
+        .TestAction { binding } => test_action(mut e, binding),
+        .ReadCounters => emit_event(mut e, .Counters(e.counters)),
+        .ReadProfile { id, profile } => {
+            // A profile that is not there is the error of the read, and not a problem for the window.
+            let result: Result<Profile, str> = if e.list.find_index(profile).is_none() {
+                .Err("The device model has no profile '${profile}'.")
+            } else if profile == e.profile_id {
+                .Ok(e.profile.value.clone())
+            } else {
+                match try { e.profiles.store(profile).read()? } {
+                    .Ok(p) => .Ok(p),
+                    .Err(err) => .Err(err.describe()),
+                }
+            }
+            emit_event(mut e, .ProfileRead { id, profile: move result })
+        },
+        .Stop => return false,
+        // `face_edit_of` gives each of these.
+        .OnFace { .. } | .SetLabel { .. } | .SetLabelStyle { .. } | .SetColor { .. }
+        | .SetImage { .. } | .SetIcon { .. } | .SetImageCrop { .. } => {},
+    }
+    true
+}
+
+// --- Places --------------------------------------------------------------------------
+
+priv fn is_active_profile(mut e: Engine, profile: str) -> bool {
+    if profile == e.profile_id { return true }
+    problem(mut e, "OpenCraft did not do the change, because the active profile is “${e.profile_id}” now. Look at the active profile, and do it again.")
+    false
+}
+
+/// Where the engine was before it went to a place.
+priv struct Way {
+    profile: str,
+    location: Location,
+    cause: ActiveCause,
+    front_switch: FrontSwitch,
+}
+
+/// The reason why the profile does not have the place. Empty if it has it.
+priv fn place_problem(profile: Profile, place: Place) -> str {
+    if place.page is .Some(page) {
+        let number: Option<u64> = .Some(page.number)
+        if profile.page_number(page.id) != number {
+            return "The page is not there, or it has a different place now. Read the pages again."
+        }
+    }
+    if place.open is .Some(open) && restored_open(profile, open) != open {
+        return "The profile does not have the requested folders."
+    }
+    ""
+}
+
+/// Do the commands at the place. If one is refused, the engine goes back to where it was.
+priv fn at_place(mut e: Engine, place: Place, move commands: Vec<Command>) -> bool needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    let .Some(way) = go_to_place(mut e, place) else { return true }
+    for sub in move commands {
+        if !e.command(move sub) { return false }
+        if e.command_result is .Some(.Err(_)) {
+            go_back(mut e, way)
+            break
+        }
+    }
+    true
+}
+
+priv fn go_to_place(mut e: Engine, place: Place) -> Option<Way> needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if e.list.find_index(place.profile).is_none() {
+        refuse(mut e, "The device model has no profile '${place.profile}'.")
+        return .None
+    }
+    let is_active = place.profile == e.profile_id
+    let reason = if is_active {
+        place_problem(e.profile.value, place)
+    } else {
+        match try { e.profiles.store(place.profile).read()? } {
+            .Ok(p) => place_problem(p, place),
+            .Err(err) => "OpenCraft could not read the profile '${place.profile}': ${err.describe()}",
+        }
+    }
+    if !reason.is_empty() {
+        refuse(mut e, reason)
+        return .None
+    }
+    let way = Way {
+        profile: e.profile_id.clone(),
+        location: e.location.clone(),
+        cause: e.cause.clone(),
+        front_switch: e.front_switch.clone(),
+    }
+    let page: Option<u64> = match place.page { .Some(p) => .Some(p.number), .None => .None }
+    if !is_active {
+        if !save_before_leaving(mut e) { return .None }
+        note_manual_selection(mut e)
+        change_active_profile(mut e, place.profile, .None, page, place.open ?? [])
+        return .Some(move way)
+    }
+    let target = Location { page: page ?? e.location.page, open: e.location.open.clone() }
+    if place.open is .Some(open) {
+        target.open = open.clone()
+    } else if target.page != e.location.page {
+        target.open = []
+    }
+    go_to_location(mut e, target)
+    .Some(move way)
+}
+
+priv fn go_to_location(mut e: Engine, target: Location) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if target == e.location { return }
+    let before = start_transition(e)
+    e.location = target.clone()
+    end_transition(mut e, before, false)
+}
+
+priv fn go_back(mut e: Engine, way: Way) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    e.cause = way.cause.clone()
+    e.front_switch = way.front_switch.clone()
+    if way.profile == e.profile_id {
+        go_to_location(mut e, way.location)
+    } else if save_before_leaving(mut e) {
+        change_active_profile(mut e, way.profile, .None, .Some(way.location.page), way.location.open)
+    }
+}
+
+// --- Pages -------------------------------------------------------------------------------
+
+priv fn is_page(mut e: Engine, page: u64) -> bool {
+    let found = page < e.profile.value.pages.len()
+    if !found { problem(mut e, "The profile has no page ${page}.") }
+    found
+}
+
+priv fn select_page(mut e: Engine, page: u64) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if is_page(mut e, page) { go_to_location(mut e, Location { page, open: [] }) }
+}
+
+priv fn add_page(mut e: Engine, copy_of: Option<u64>) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if copy_of is .Some(number) && !is_page(mut e, number) { return }
+    let page = match copy_of {
+        .Some(number) => e.profile.value.pages[number].clone(),
+        .None => Page.new(1u64, ""),
+    }
+    page.name = e.profile.value.new_page_name()
+    page.id = next_id_from_seed(oc.core.SleepClock.now_ns())
+    let before = start_transition(e)
+    e.location = Location { page: e.profile.value.add_page(move page), open: [] }
+    e.profile.mark()
+    end_transition(mut e, before, false)
+}
+
+priv fn rename_page(mut e: Engine, page: u64, move name: str) {
+    if !is_page(mut e, page) { return }
+    if name.trim().is_empty() {
+        problem(mut e, "A page must have a name.")
+        return
+    }
+    if e.profile.value.pages[page].name == name { return }
+    e.profile.value.pages[page].name = move name
+    e.profile.mark()
+    send_pages_and_bindings(mut e)
+}
+
+priv fn move_page(mut e: Engine, page: u64, to: u64) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if !is_page(mut e, page) || !is_page(mut e, to) || page == to { return }
+    let active = e.location.page
+    let after = if active == page { to }
+        else if page < active && to >= active { active - 1u64 }
+        else if page > active && to <= active { active + 1u64 }
+        else { active }
+    let before = start_transition(e)
+    let _moved = e.profile.value.move_page(page, to)
+    e.profile.mark()
+    e.location.page = after
+    end_page_list_change(mut e, before, after == active)
+}
+
+/// The device shows the same page after most changes of the list of pages. Its bindings and its
+/// images do not change then.
+priv fn end_page_list_change(mut e: Engine, before: Transition, is_same_place: bool) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if is_same_place { send_pages_and_bindings(mut e) } else { end_transition(mut e, before, false) }
+}
+
+priv fn remove_page(mut e: Engine, page: u64) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if !is_page(mut e, page) { return }
+    let count = e.profile.value.pages.len()
+    if count == 1u64 {
+        problem(mut e, "A profile keeps one page at the minimum.")
+        return
+    }
+    let active = e.location.page
+    let before = start_transition(e)
+    let _removed = e.profile.value.remove_page(page)
+    e.profile.mark()
+    if page == active {
+        // The same number is a different page now.
+        e.location = Location { page: std.num.min(page, count - 2u64), open: [] }
+        end_transition(mut e, before, false)
+        return
+    }
+    if page < active { e.location.page = active - 1u64 }
+    end_page_list_change(mut e, before, page > active)
+}
+
+priv fn set_background(mut e: Engine, page: u64, background: Option<NewBackground>) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if !is_page(mut e, page) { return }
+    let .Some(wanted) = background else {
+        change_background(mut e, page, .None)
+        return
+    }
+    if e.descriptor.background().is_none() {
+        problem(mut e, "This device has no background.")
+        return
+    }
+    match wanted {
+        .Color(c) => change_background(mut e, page, .Some(.Color(c))),
+        .Image { path, fit } => match try { e.store.import_background(path, background_size(e))? } {
+            .Ok(copy) => change_background(mut e, page, .Some(.Image { image: copy, fit })),
+            .Err(err) => problem(mut e, "OpenCraft could not use the image: ${err.describe()}"),
+        },
+    }
+}
+
+priv fn change_background(mut e: Engine, page: u64, move background: Option<Background>) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if e.profile.value.pages[page].background == background { return }
+    e.profile.value.pages[page].background = move background
+    e.profile.mark()
+    if page == e.location.page { redraw_all(mut e) }
+}
+
+// --- Folders ----------------------------------------------------------------------------
+
+priv const NO_FOLDER: str = "The profile has no folder with this identity."
+
+priv fn open_folder(mut e: Engine, id: u64) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if e.profile.value.folder_index(id).is_none() {
+        problem(mut e, "The folder of this key does not exist. Select a folder for the key.")
+        return
+    }
+    let open: Vec<u64> = []
+    for folder in e.location.open {
+        if folder == id { break }
+        open.push(folder)
+    }
+    open.push(id)
+    go_to_location(mut e, Location { page: e.location.page, open: move open })
+}
+
+priv fn close_folder(mut e: Engine) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    let open = e.location.open.clone()
+    let _closed = vec_pop(mut open)
+    go_to_location(mut e, Location { page: e.location.page, open: move open })
+}
+
+priv fn add_folder(mut e: Engine, id: u64, move name: Option<str>, copy_of: Option<u64>) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if e.profile.value.folder_index(id).is_some() {
+        problem(mut e, "The profile already has this folder.")
+        return
+    }
+    let page = Page.new(id, "")
+    if copy_of is .Some(source) {
+        let .Some(index) = e.profile.value.folder_index(source) else {
+            problem(mut e, "OpenCraft cannot duplicate a folder that does not exist.")
+            return
+        }
+        page = e.profile.value.folders[index].page.clone()
+        page.id = id
+    }
+    page.name = move name ?? e.profile.value.new_folder_name()
+    if page.name.trim().is_empty() {
+        problem(mut e, "A folder must have a name.")
+        return
+    }
+    let _added = e.profile.value.add_folder(Folder { id, page: move page })
+    e.profile.mark()
+    open_folder(mut e, id)
+}
+
+priv fn rename_folder(mut e: Engine, id: u64, move name: str) {
+    if name.trim().is_empty() {
+        problem(mut e, "A folder must have a name.")
+        return
+    }
+    let .Some(index) = e.profile.value.folder_index(id) else {
+        problem(mut e, NO_FOLDER.clone())
+        return
+    }
+    if e.profile.value.folders[index].page.name == name { return }
+    e.profile.value.folders[index].page.name = move name
+    e.profile.mark()
+    send_pages_and_bindings(mut e)
+}
+
+priv fn move_folder(mut e: Engine, id: u64, to: u64) {
+    let .Some(from) = e.profile.value.folder_index(id) else {
+        problem(mut e, NO_FOLDER.clone())
+        return
+    }
+    if to >= e.profile.value.folders.len() {
+        problem(mut e, "OpenCraft could not move the folder.")
+        return
+    }
+    if from == to { return }
+    let _moved = e.profile.value.move_folder(id, to)
+    e.profile.mark()
+    send_pages_and_bindings(mut e)
+}
+
+priv fn remove_folder(mut e: Engine, id: u64) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    if e.profile.value.folder_index(id).is_none() {
+        problem(mut e, NO_FOLDER.clone())
+        return
+    }
+    let before = start_transition(e)
+    let _removed = e.profile.value.remove_folder(id)
+    e.profile.mark()
+    let open = restored_open(e.profile.value, e.location.open)
+    if open == e.location.open {
+        send_pages_and_bindings(mut e)
+    } else {
+        e.location.open = move open
+        end_transition(mut e, before, false)
+    }
+}
+
+// --- Faces --------------------------------------------------------------------------------
+
+/// The face after the edit, and whether the edit says something about the face. `.None` if the
+/// engine cannot do the edit.
+priv fn edited_face(mut e: Engine, face: SurfaceFace, edit: FaceEdit, on: bool) -> Option<(SurfaceFace, bool)> needs { std.sys.Fs } {
+    let next = face.clone()
+    let says_something = match edit {
+        .SetLabel { label } => {
+            next.label = match label {
+                .Some(text) if !text.is_empty() => .Some(text.clone()),
+                _ => .None,
+            }
+            next.label.is_some() || face.label.is_some()
+        },
+        .SetLabelStyle { change } => {
+            next.label_style.apply(change.clone())
+            next.label_style != face.label_style
+        },
+        .SetColor { color } => {
+            next.color = color
+            color.is_some() || face.color.is_some()
+        },
+        .SetImage { path } => {
+            next.image = .None
+            if path is .Some(source) {
+                match try { e.store.import_image(source)? } {
+                    .Ok(copy) => next.image = .Some(copy),
+                    .Err(err) => {
+                        problem(mut e, "OpenCraft could not use the image: ${err.describe()}")
+                        return .None
+                    },
+                }
+            }
+            if on || next.image.is_some() { next.icon = .None }
+            // The crop belongs to the old image (decision 0043).
+            next.image_crop = .None
+            next.image.is_some() || face.image.is_some() || face.icon.is_some()
+        },
+        .SetIcon { icon } => {
+            if icon is .Some(ic) && e.icons.get(ic.name).is_none() {
+                problem(mut e, "The icon set does not have the icon '${ic.name}'.")
+                return .None
+            }
+            next.icon = icon.clone()
+            if !on || icon.is_some() { next.image = .None }
+            next.image_crop = .None
+            icon.is_some() || face.icon.is_some()
+        },
+        .SetImageCrop { crop } => {
+            if face.image.is_none() { return .Some((move next, false)) }
+            next.image_crop = .None
+            if crop is .Some(wanted) && !wanted.clamped().is_fit() { next.image_crop = .Some(wanted.clamped()) }
+            next.image_crop != face.image_crop
+        },
+    }
+    .Some((move next, says_something))
+}
+
+priv fn edit_face(mut e: Engine, surface: oc.core.SurfaceId, edit: FaceEdit, on: bool) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if !is_picture_surface(mut e, surface) { return }
+    let content = e.location.content(e.profile.value, surface)
+    let had_on_face = content.on_face.is_some()
+    if on { content.ensure_on_face() }
+    let face = content.face(on).clone()
+    let .Some((next, says_something)) = edited_face(mut e, face, edit, on) else { return }
+    // An edit that clears an empty part must not make a replacement face.
+    if on && !had_on_face && !says_something { return }
+    if on { content.on_face = .Some(move next) } else { content.base = move next }
+    change_surface(mut e, surface, move content)
+}
+
+priv fn is_picture_surface(mut e: Engine, id: oc.core.SurfaceId) -> bool {
+    if e.descriptor.surface(id) is .Some(surface) && surface.slot.is_some() { return true }
+    problem(mut e, "This device has no ${id.label()} with content.")
+    false
+}
+
+priv fn change_surface(mut e: Engine, id: oc.core.SurfaceId, move content: SurfaceContent) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if !is_picture_surface(mut e, id) { return }
+    let changed = match e.location.surface_holder(e.profile.value, id) {
+        .Page(page) => e.profile.value.pages[page].set_content(id, move content),
+        .Folder(folder) => match e.profile.value.folder_index(folder) {
+            .Some(index) => e.profile.value.folders[index].page.set_content(id, move content),
+            .None => false,
+        },
+    }
+    if !changed { return }
+    e.profile.mark()
+    redraw_surfaces(mut e, [id], false)
+}
+
+// --- Bindings --------------------------------------------------------------------------------
+
+priv fn set_binding(mut e: Engine, binding: BindingId, action: Option<Action>) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if !e.location.shows(binding) {
+        problem(mut e, "OpenCraft did not change the binding, because its page is not the page that the device shows.")
+        return
+    }
+    let (control, gesture) = (binding.control, binding.gesture)
+    let before = e.location.binding(e.profile.value, control, gesture)
+    let changed = match e.location.holder(e.profile.value, control) {
+        .Page(page) => e.profile.value.pages[page].set_binding(control, gesture, action.clone()),
+        .Folder(folder) => match e.profile.value.folder_index(folder) {
+            .Some(index) => e.profile.value.folders[index].page.set_binding(control, gesture, action.clone()),
+            .None => false,
+        },
+    }
+    if !changed { return }
+    e.profile.mark()
+    cancel_control(mut e, control)
+    if before is .Some(old) { disappear_bindings(e, [old]) }
+    let had_feedback = drop_feedback(mut e, binding)
+    set_step(mut e, binding, .None)
+    send_binding_event(mut e, binding, action)
+    if action is .Some(next) { appear_bindings(e, [(binding, next.clone())]) }
+    if had_feedback { refresh_feedback_surface(mut e, control) }
+    if gesture == .Press && control.kind == .Key {
+        // An action that holds the key down makes the other press gestures inert.
+        let others: [GestureKind; 2] = [.LongPress, .DoublePress]
+        for other in others {
+            if e.location.binding(e.profile.value, control, other) is .Some((id, its_action)) {
+                send_binding_event(mut e, id, .Some(its_action.clone()))
+            }
+        }
+    }
+}
+
+priv fn test_action(mut e: Engine, binding: BindingId) {
+    if !e.location.shows(binding) {
+        problem(mut e, "OpenCraft did not test the action, because its page is not the page that the device shows.")
+        return
+    }
+    let .Some((_, action)) = e.location.binding(e.profile.value, binding.control, binding.gesture) else {
+        problem(mut e, "OpenCraft did not test the action, because the gesture has none.")
+        return
+    }
+    let kind = action.kind.clone()
+    if !send_to_port(e.ports, kind, .Invoke { binding, action: action.clone() }) {
+        problem(mut e, "OpenCraft cannot test this action, because this version of OpenCraft does not have it (${kind}).")
+    }
+}
+
+// --- Controls ---------------------------------------------------------------------------------
+
+priv fn parts_of(mut e: Engine, control: oc.core.ControlId) -> Option<ControlParts> {
+    let parts = ControlParts.of(e.descriptor, control)
+    if parts.is_none() { problem(mut e, "This device has no ${control.label()}.") }
+    parts
+}
+
+/// The page that holds the control now.
+priv fn page_with(e: Engine, control: oc.core.ControlId) -> Page {
+    match e.location.holder(e.profile.value, control) {
+        .Page(page) => e.profile.value.pages[page].clone(),
+        .Folder(folder) => match e.profile.value.folder_index(folder) {
+            .Some(index) => e.profile.value.folders[index].page.clone(),
+            .None => Page.new(1u64, ""),
+        },
+    }
+}
+
+priv fn copy_control(mut e: Engine, control: oc.core.ControlId) {
+    let .Some(parts) = parts_of(mut e, control) else { return }
+    let content = ControlContent.read(page_with(e, control), control, parts)
+    e.clipboard = .Some((move content, e.store.dir.clone()))
+    emit_event(mut e, .Clipboard(control.kind))
+}
+
+/// Copy the image of a face of a different profile into this profile.
+priv fn adopt_image(mut e: Engine, mut face: SurfaceFace, source_dir: str) -> bool needs { std.sys.Fs } {
+    let .Some(path) = face.image.clone() else { return true }
+    match try { e.store.import_image(std.path.join(source_dir, path))? } {
+        .Ok(copy) => {
+            face.image = .Some(copy)
+            true
+        },
+        .Err(err) => {
+            problem(mut e, "OpenCraft could not use the image: ${err.describe()}")
+            false
+        },
+    }
+}
+
+priv fn paste_control(mut e: Engine, control: oc.core.ControlId) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    let .Some((content, source_dir)) = e.clipboard.clone() else { return }
+    if content.kind != control.kind {
+        let kind = content.kind.name()
+        problem(mut e, "OpenCraft did not paste: the copy is of a ${kind}, and a paste is possible only on a ${kind}.")
+        return
+    }
+    if parts_of(mut e, control).is_none() { return }
+    if source_dir != e.store.dir && content.surface.clone() is .Some(surface) {
+        if !adopt_image(mut e, mut surface.base, source_dir) { return }
+        if surface.on_face.clone() is .Some(face) {
+            if !adopt_image(mut e, mut face, source_dir) { return }
+            surface.on_face = .Some(move face)
+        }
+        content.surface = .Some(move surface)
+    }
+    put_control(mut e, control, content)
+}
+
+priv fn put_control(mut e: Engine, control: oc.core.ControlId, content: ControlContent) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    let .Some(parts) = ControlParts.of(e.descriptor, control) else { return }
+    let (surface, bindings) = content.changes(page_with(e, control), control, parts)
+    if surface.is_some() || !bindings.is_empty() { cancel_control(mut e, control) }
+    // The surface first: the window then gets the title before the bindings.
+    if surface is .Some((id, look)) { change_surface(mut e, id, look.clone()) }
+    for change in bindings {
+        set_binding(mut e, e.location.binding_id(change.0, change.1), change.2)
+    }
+}
+
+priv fn copy_to_all_pages(mut e: Engine, control: oc.core.ControlId) {
+    if !e.location.open.is_empty() {
+        problem(mut e, "Copy to All Pages is not possible in a folder.")
+        return
+    }
+    let .Some(parts) = parts_of(mut e, control) else { return }
+    let content = ControlContent.read(page_with(e, control), control, parts)
+    let changed = false
+    for i in 0u64..e.profile.value.pages.len() {
+        if i != e.location.page && content.write(mut e.profile.value.pages[i], control, parts) { changed = true }
+    }
+    if changed {
+        e.profile.mark()
+        cancel_control(mut e, control)
+    }
+}
+
+/// Move the content of a control. A destination that has content swaps with it.
+priv fn move_control(mut e: Engine, from: oc.core.ControlId, to: oc.core.ControlId) needs {
+    std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
+} {
+    if from == to { return }
+    if from.kind != to.kind {
+        problem(mut e, "OpenCraft did not move ${from.label()}: the destination is a ${to.kind.name()}, and a control moves only onto a control of its own kind.")
+        return
+    }
+    let .Some(from_parts) = parts_of(mut e, from) else { return }
+    let .Some(to_parts) = parts_of(mut e, to) else { return }
+    let page = page_with(e, from)
+    let source = ControlContent.read(page, from, from_parts)
+    if source.is_empty() { return }
+    let target = ControlContent.read(page, to, to_parts)
+    put_control(mut e, to, source)
+    put_control(mut e, from, if target.is_empty() { ControlContent.empty(from.kind) } else { target })
+}

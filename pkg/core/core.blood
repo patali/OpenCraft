@@ -1,5 +1,0 @@
-namespace oc.core
-
-pub fn version() -> str {
-    "0.7.0"
-}

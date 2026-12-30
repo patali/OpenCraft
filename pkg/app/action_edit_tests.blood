@@ -454,7 +454,7 @@ test "the engine stores what the window sends, and one undo removes each step" {
             settle(mut s, mut eng)
             assert s.title_default(profile).size == .Some(22u8)
             assert s.problems.is_empty()
-            eng.finish()
+            let _ = eng.finish()
         }
     }
 }

@@ -67,6 +67,7 @@ pub fn History.names(h: History) -> (Option<str>, Option<str>) {
 
 pub fn History.start_text_edit(mut h: History) {
     h.text_edit = true
+    h.open_target = .None
 }
 
 pub fn History.end_text_edit(mut h: History) {
@@ -155,15 +156,9 @@ pub fn History.switch_profile(mut h: History, move old_id: str, new_id: str) {
     let old_undo = std.mem.replace(mut h.undo, [])
     let old_redo = std.mem.replace(mut h.redo, [])
     h.open_target = .None
-    h.text_edit = false
+    if old_id == new_id { return }
+    h.forget(old_id)
     if !old_undo.is_empty() || !old_redo.is_empty() {
-        // Drop any stale slot for old_id.
-        for i in 0u64..h.kept.len() {
-            if h.kept[i].profile == old_id {
-                let _ = vec_drop(mut h.kept, i)
-                break
-            }
-        }
         h.kept.push(KeptHistory {
             profile: move old_id,
             undo: move old_undo,
@@ -190,5 +185,22 @@ pub fn History.forget(mut h: History, id: str) {
             let _ = vec_drop(mut h.kept, i)
             break
         }
+    }
+}
+
+/// The images of the steps that the history keeps for a profile that is not active.
+pub fn History.kept_images(h: History, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for kept in h.kept {
+        if kept.profile != id { continue }
+        add_images_of(mut out, kept.undo)
+        add_images_of(mut out, kept.redo)
+    }
+    out
+}
+
+priv fn add_images_of(mut out: Vec<str>, steps: [HistoryStep]) {
+    for step_ in steps {
+        for item in image_uses_in(step_.snapshot.pages, step_.snapshot.folders) { out.push(item.0.clone()) }
     }
 }

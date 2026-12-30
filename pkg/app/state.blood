@@ -1085,7 +1085,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
                 if s.runtime_choices[i].id == id { s.runtime_choices[i].options = .Some(options.clone()) }
             }
         },
-        .Counters(_) => {},
+        .Counters(_) | .Log(_) => {},
         .ProfileExported { profile, path } => if s.name_of(.Profile { id: profile }) is .Some(name) {
             let parts = path.split("/")
             s.tell("“${name}” is in the file “${parts[parts.len() - 1u64]}”")

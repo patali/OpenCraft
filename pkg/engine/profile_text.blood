@@ -1,0 +1,769 @@
+namespace oc.engine
+
+pub const SCHEMA_VERSION: u32 = 8u32
+pub const FACES_VERSION: u32 = 8u32
+pub const GESTURE_TIMERS_VERSION: u32 = 7u32
+pub const STATE_FACES_VERSION: u32 = 7u32
+pub const PAGE_IDS_VERSION: u32 = 6u32
+pub const FOLDERS_VERSION: u32 = 5u32
+pub const APPLICATIONS_VERSION: u32 = 5u32
+pub const LABEL_OPTIONS_VERSION: u32 = 4u32
+pub const MODEL_VERSION: u32 = 3u32
+priv const BINDINGS_VERSION: u32 = 2u32
+pub const MAX_LABEL_SIZE_BEFORE_FACES: u8 = 40u8
+priv const AUTO_WORD: str = "auto"
+/// The start of the names of the title keys of a face.
+priv const FACE_STYLE_PREFIX: str = "label_"
+
+pub const IMAGE_DIR: str = "images"
+
+/// Why the engine does not use a profile file.
+@derive(Eq, Show)
+pub enum BackupReason {
+    NewerSchema { found: u32 },
+    Invalid { message: str },
+}
+
+pub fn BackupReason.describe(r: BackupReason) -> str {
+    match r {
+        .NewerSchema { found } => "it has the schema version ${found}, from a newer OpenCraft",
+        .Invalid { message } => "it has an error (${message})",
+    }
+}
+
+/// The file name in an image path of a profile: `images/<16 hexadecimal digits>.png`. `.None` for
+/// each other path, for example a path that goes out of the image directory.
+pub fn image_file_name(path: str) -> Option<str> {
+    let prefix = "${IMAGE_DIR}/"
+    if !path.starts_with(prefix) { return .None }
+    let name = path[prefix.len()..path.len()].clone()
+    if is_image_name(name) { .Some(move name) } else { .None }
+}
+
+/// True if the name has the form that the engine gives to an image copy.
+pub fn is_image_name(name: str) -> bool {
+    if name.len() != 20u64 || !name.ends_with(".png") { return false }
+    for i in 0u64..16u64 {
+        let b = name.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+    }
+    true
+}
+
+priv fn is_image_path(path: str) -> bool {
+    image_file_name(path).is_some()
+}
+
+// --- TOML helper accessors ---------------------------------------------------
+
+priv fn tbl_get(entries: [toml.Entry], key: str) -> Option<view toml.Value> from { entries } {
+    for i in 0u64..entries.len() {
+        if entries[i].key == key {
+            return .Some(entries[i].value)
+        }
+    }
+    .None
+}
+
+priv fn tbl_str(entries: [toml.Entry], key: str) -> Option<str> {
+    match tbl_get(entries, key) {
+        .Some(.Str { v }) => .Some(v.clone()),
+        _ => .None,
+    }
+}
+
+priv fn tbl_int(entries: [toml.Entry], key: str) -> Option<i64> {
+    match tbl_get(entries, key) {
+        .Some(.Int { v }) => .Some(v),
+        _ => .None,
+    }
+}
+
+priv fn tbl_bool(entries: [toml.Entry], key: str) -> Option<bool> {
+    match tbl_get(entries, key) {
+        .Some(.Bool { v }) => .Some(v),
+        _ => .None,
+    }
+}
+
+priv fn tbl_table(entries: [toml.Entry], key: str) -> Option<Vec<toml.Entry>> {
+    match tbl_get(entries, key) {
+        .Some(.Table { entries: sub }) => .Some(sub.clone()),
+        _ => .None,
+    }
+}
+
+priv fn tbl_array(entries: [toml.Entry], key: str) -> Option<Vec<toml.Value>> {
+    match tbl_get(entries, key) {
+        .Some(.Array { items }) => .Some(items.clone()),
+        _ => .None,
+    }
+}
+
+// --- Surface & control key formatting/parsing --------------------------------
+
+pub fn surface_key(id: oc.core.SurfaceId) -> str {
+    let prefix = match id.kind {
+        .KeyFace => "key-face",
+        .BarPanel => "bar-panel",
+        .Background => "background",
+    }
+    "${prefix}-${id.number}"
+}
+
+pub fn parse_surface_key(key: str) -> Option<oc.core.SurfaceId> {
+    let (kind, rest): (oc.core.SurfaceKind, view str) = if key.starts_with("key-face-") {
+        (.KeyFace, key[9u64..key.len()])
+    } else if key.starts_with("bar-panel-") {
+        (.BarPanel, key[10u64..key.len()])
+    } else if key.starts_with("background-") {
+        (.Background, key[11u64..key.len()])
+    } else {
+        return .None
+    }
+    let n = try {
+        std.num.parse_u64(rest)?
+    } catch {
+        std.Malformed { .. } | std.Overflow => return .None
+    }
+    if n == 0u64 || n > 255u64 { return .None }
+    .Some(oc.core.SurfaceId.new(kind, n.to_u8()))
+}
+
+pub fn control_key(id: oc.core.ControlId) -> str {
+    let prefix = match id.kind {
+        .Key => "key",
+        .Knob => "knob",
+        .BarPanel => "bar-panel",
+        .TouchBar => "touch-bar",
+    }
+    "${prefix}-${id.number}"
+}
+
+pub fn parse_control_key(key: str) -> Option<oc.core.ControlId> {
+    let (kind, rest): (oc.core.ControlKind, view str) = if key.starts_with("key-") {
+        (.Key, key[4u64..key.len()])
+    } else if key.starts_with("knob-") {
+        (.Knob, key[5u64..key.len()])
+    } else if key.starts_with("bar-panel-") {
+        (.BarPanel, key[10u64..key.len()])
+    } else if key.starts_with("touch-bar-") {
+        (.TouchBar, key[10u64..key.len()])
+    } else {
+        return .None
+    }
+    let n = try {
+        std.num.parse_u64(rest)?
+    } catch {
+        std.Malformed { .. } | std.Overflow => return .None
+    }
+    if n == 0u64 || n > 255u64 { return .None }
+    .Some(oc.core.ControlId.new(kind, n.to_u8()))
+}
+
+priv fn toml_to_action_value(v: toml.Value) -> Value fails { Error } {
+    match v {
+        .Str { v: s } => .Text(s.clone()),
+        .Int { v: n } => .Integer(n),
+        .Bool { v: b } => .Boolean(b),
+        .Array { items } => {
+            let out: Vec<Value> = Vec.with_capacity(items.len())
+            for item in items {
+                out.push(toml_to_action_value(item)?)
+            }
+            .List(move out)
+        },
+        .Table { entries } => {
+            let out: Vec<(str, Value)> = Vec.with_capacity(entries.len())
+            for e in entries {
+                out.push((e.key.clone(), toml_to_action_value(e.value)?))
+            }
+            .Table(move out)
+        },
+        _ => fail .Invalid { message: "a setting of an action has a number or a date that a profile cannot have" },
+    }
+}
+
+// --- Reading -----------------------------------------------------------------
+
+priv fn invalid(move message: str) -> Error {
+    .Invalid { message: move message }
+}
+
+/// The text at `key`. `place` starts the message of an error, for example "key-face-1: ".
+priv fn text_at(entries: [toml.Entry], key: str, place: str) -> Option<str> fails { Error } {
+    match tbl_get(entries, key) {
+        .None => .None,
+        .Some(.Str { v }) => .Some(v.clone()),
+        .Some(_) => fail invalid("${place}${key} is not text"),
+    }
+}
+
+priv fn number_at(entries: [toml.Entry], key: str, place: str) -> Option<i64> fails { Error } {
+    match tbl_get(entries, key) {
+        .None => .None,
+        .Some(.Int { v }) => .Some(v),
+        .Some(_) => fail invalid("${place}${key} is not a whole number"),
+    }
+}
+
+priv fn switch_at(entries: [toml.Entry], key: str, place: str) -> Option<bool> fails { Error } {
+    match tbl_get(entries, key) {
+        .None => .None,
+        .Some(.Bool { v }) => .Some(v),
+        .Some(_) => fail invalid("${place}${key} is not true or false"),
+    }
+}
+
+priv fn table_at(entries: [toml.Entry], key: str, place: str) -> Vec<toml.Entry> fails { Error } {
+    match tbl_get(entries, key) {
+        .None => [],
+        .Some(.Table { entries: sub }) => sub.clone(),
+        .Some(_) => fail invalid("${place}${key} is not a table"),
+    }
+}
+
+/// The tables of the list at `key`. `.None` if the file does not have the key.
+priv fn tables_at(entries: [toml.Entry], key: str) -> Option<Vec<Vec<toml.Entry>>> fails { Error } {
+    match tbl_get(entries, key) {
+        .None => .None,
+        .Some(.Array { items }) => {
+            let out: Vec<Vec<toml.Entry>> = Vec.with_capacity(items.len())
+            for item in items {
+                let toml.Value.Table { entries: sub } = item else { fail invalid("${key} is not a list of tables") }
+                out.push(sub.clone())
+            }
+            .Some(move out)
+        },
+        .Some(_) => fail invalid("${key} is not a list of tables"),
+    }
+}
+
+priv fn colour_at(entries: [toml.Entry], key: str, place: str) -> Option<Color> fails { Error } {
+    let .Some(text) = text_at(entries, key, place)? else { return .None }
+    let .Some(c) = Color.parse(text) else { fail invalid("${place}${key} '${text}': a colour has the form #RRGGBB") }
+    .Some(c)
+}
+
+priv fn check_only_keys(entries: [toml.Entry], allowed: [str], place: str) fails { Error } {
+    for e in entries {
+        let is_known = for a in allowed {
+            if e.key == a { break true }
+        } else {
+            false
+        }
+        if !is_known { fail invalid("${place}the key '${e.key}' is not known") }
+    }
+}
+
+priv fn needs_faces_version(version: u32, key: str, place: str) fails { Error } {
+    if version < FACES_VERSION { fail invalid("${place}${key} requires schema version ${FACES_VERSION}") }
+}
+
+/// The title style in `entries`. The names of the keys start with `prefix`.
+priv fn parse_label_style(entries: [toml.Entry], prefix: str, version: u32, place: str) -> LabelStyle fails { Error } {
+    let style = LabelStyle.empty()
+    if text_at(entries, "${prefix}font", place)? is .Some(name) {
+        needs_faces_version(version, "${prefix}font", place)?
+        if name.trim().is_empty() { fail invalid("${place}${prefix}font is empty") }
+        style.font = if name == SYSTEM_FONT_WORD { .Some(.Auto) } else { .Some(.Value(move name)) }
+    }
+    if text_at(entries, "${prefix}position", place)? is .Some(name) {
+        if name == AUTO_WORD {
+            needs_faces_version(version, "${prefix}position", place)?
+            style.position = .Some(.Auto)
+        } else {
+            let .Some(pos) = LabelPosition.from_key(name) else {
+                fail invalid("${place}${prefix}position '${name}' is not a position")
+            }
+            style.position = .Some(.Value(pos))
+        }
+    }
+    if number_at(entries, "${prefix}size", place)? is .Some(size) {
+        let max: u8 = if version >= FACES_VERSION { MAX_LABEL_SIZE } else { MAX_LABEL_SIZE_BEFORE_FACES }
+        if size < MIN_LABEL_SIZE.to_i64() || size > max.to_i64() {
+            fail invalid("${place}${prefix}size ${size} is not from ${MIN_LABEL_SIZE} to ${max}")
+        }
+        style.size = .Some(size.to_u8())
+    }
+    if tbl_str(entries, "${prefix}color") is .Some(word) && word == AUTO_WORD {
+        needs_faces_version(version, "${prefix}color", place)?
+        style.color = .Some(.Auto)
+    } else if colour_at(entries, "${prefix}color", place)? is .Some(c) {
+        style.color = .Some(.Value(c))
+    }
+    style.bold = switch_at(entries, "${prefix}bold", place)?
+    style.italic = switch_at(entries, "${prefix}italic", place)?
+    if style.italic is .Some(_) { needs_faces_version(version, "${prefix}italic", place)? }
+    style.underline = switch_at(entries, "${prefix}underline", place)?
+    if style.underline is .Some(_) { needs_faces_version(version, "${prefix}underline", place)? }
+    style
+}
+
+/// The default title style. OpenCraft 0.8.0 wrote the keys with the prefix of a face.
+priv fn parse_default_label_style(entries: [toml.Entry], version: u32) -> LabelStyle fails { Error } {
+    let keys = ["font", "position", "size", "color", "bold", "italic", "underline"]
+    let plain: Vec<toml.Entry> = []
+    for e in entries {
+        let key = if e.key.starts_with(FACE_STYLE_PREFIX) {
+            e.key[FACE_STYLE_PREFIX.len()..e.key.len()].clone()
+        } else {
+            e.key.clone()
+        }
+        toml_set(mut plain, key, e.value.clone())
+    }
+    check_only_keys(plain, keys, "default_label_style: ")?
+    parse_label_style(plain, "", version, "default_label_style.")?
+}
+
+priv fn parse_image_crop(entries: [toml.Entry], version: u32, place: str) -> Option<ImageCrop> fails { Error } {
+    let keys = ["image_zoom", "image_offset_x", "image_offset_y"]
+    let first: Option<str> = .None
+    for key in keys {
+        if first.is_none() && tbl_get(entries, key) is .Some(_) { first = .Some(key.clone()) }
+    }
+    let .Some(key) = first else { return .None }
+    if tbl_get(entries, "image") is .None { fail invalid("${place}${key} needs an image") }
+    needs_faces_version(version, key, place)?
+    let zoom = number_at(entries, keys[0], place)? ?? MIN_IMAGE_ZOOM.to_i64()
+    if zoom < MIN_IMAGE_ZOOM.to_i64() || zoom > MAX_IMAGE_ZOOM.to_i64() {
+        fail invalid("${place}image_zoom ${zoom} is not from ${MIN_IMAGE_ZOOM} to ${MAX_IMAGE_ZOOM}")
+    }
+    let pans: Vec<i64> = []
+    for name in keys[1..3] {
+        let pan = number_at(entries, name, place)? ?? 0
+        if pan < -MAX_IMAGE_PAN.to_i64() || pan > MAX_IMAGE_PAN.to_i64() {
+            fail invalid("${place}${name} ${pan} is not from ${-MAX_IMAGE_PAN} to ${MAX_IMAGE_PAN}")
+        }
+        pans.push(pan)
+    }
+    let crop = ImageCrop { zoom: zoom.to_u16(), x: pans[0].to_i16(), y: pans[1].to_i16() }
+    if crop.is_fit() { .None } else { .Some(crop) }
+}
+
+priv fn parse_face(entries: [toml.Entry], version: u32, key: str) -> SurfaceFace fails { Error } {
+    let place = "${key}: "
+    check_only_keys(entries, [
+        "label", "color", "image", "icon", "icon_color",
+        "label_font", "label_position", "label_size", "label_color",
+        "label_bold", "label_italic", "label_underline",
+        "image_zoom", "image_offset_x", "image_offset_y", "on",
+    ], place)?
+    let face = SurfaceFace.empty()
+    if text_at(entries, "label", place)? is .Some(text) && !text.is_empty() { face.label = .Some(move text) }
+    face.color = colour_at(entries, "color", place)?
+    if text_at(entries, "image", place)? is .Some(path) {
+        if !is_image_path(path) { fail invalid("${place}'${path}' is not in the image directory") }
+        face.image = .Some(move path)
+    }
+    if version < LABEL_OPTIONS_VERSION {
+        for e in entries {
+            if e.key.starts_with(FACE_STYLE_PREFIX) || e.key.starts_with("icon") || e.key.starts_with("image_") {
+                fail invalid("${place}version ${version} has no label options and no icon")
+            }
+        }
+    }
+    face.label_style = parse_label_style(entries, FACE_STYLE_PREFIX, version, place)?
+    let icon_color = colour_at(entries, "icon_color", place)?
+    match text_at(entries, "icon", place)? {
+        .Some(name) => {
+            if !SurfaceIcon.is_name(name) { fail invalid("${place}icon '${name}' is not an icon name") }
+            if face.image is .Some(_) { fail invalid("${place}an image and an icon") }
+            face.icon = .Some(SurfaceIcon { name: name.clone(), color: icon_color })
+        },
+        .None => if icon_color is .Some(_) { fail invalid("${place}icon_color with no icon") },
+    }
+    face.image_crop = parse_image_crop(entries, version, place)?
+    face
+}
+
+priv fn parse_surface(entries: [toml.Entry], version: u32, key: str) -> SurfaceContent fails { Error } {
+    let on_face: Option<SurfaceFace> = .None
+    if tbl_get(entries, "on") is .Some(_) {
+        if version < STATE_FACES_VERSION { fail invalid("${key}: version ${version} has no on face") }
+        let on_entries = table_at(entries, "on", "${key}: ")?
+        if tbl_get(on_entries, "on") is .Some(_) { fail invalid("${key}.on: an on face cannot have an on face") }
+        on_face = .Some(parse_face(on_entries, version, "${key}.on")?)
+    }
+    SurfaceContent { base: parse_face(entries, version, key)?, on_face: move on_face }
+}
+
+priv fn parse_background(entries: [toml.Entry], place: str) -> Background fails { Error } {
+    check_only_keys(entries, ["color", "image", "fit"], place)?
+    let color = colour_at(entries, "color", place)?
+    let picture = text_at(entries, "image", place)?
+    let fit_word = text_at(entries, "fit", place)?
+    match (color, move picture) {
+        (.Some(c), .None) => {
+            if fit_word is .Some(_) { fail invalid("${place}a colour has no fit") }
+            .Color(c)
+        },
+        (.None, .Some(path)) => {
+            if !is_image_path(path) { fail invalid("${place}'${path}' is not in the image directory") }
+            let fit: BackgroundFit = .Fill
+            if fit_word is .Some(word) {
+                let .Some(known) = BackgroundFit.from_key(word) else { fail invalid("${place}fit '${word}' is not a fit") }
+                fit = known
+            }
+            .Image { image: move path, fit }
+        },
+        _ => fail invalid("${place}a background has a colour or an image"),
+    }
+}
+
+priv fn parse_action(entries: [toml.Entry], place: str) -> Action fails { Error } {
+    check_only_keys(entries, ["kind", "settings"], place)?
+    let .Some(kind) = text_at(entries, "kind", place)? else { fail invalid("${place}an action has no kind") }
+    let settings: Vec<(str, Value)> = []
+    for item in table_at(entries, "settings", place)? {
+        settings.push((item.key.clone(), toml_to_action_value(item.value)?))
+    }
+    Action { kind: move kind, settings: move settings }
+}
+
+priv fn parse_bindings(mut page: Page, entries: [toml.Entry], version: u32, keys_only: bool, place: str) fails { Error } {
+    for ce in entries {
+        let .Some(control) = parse_control_key(ce.key) else { fail invalid("${place}'${ce.key}' is not a control") }
+        if keys_only && control.kind != .Key { fail invalid("${place}'${ce.key}' is not a key") }
+        for g in table_at(entries, ce.key, place)? {
+            let .Some(gesture) = GestureKind.from_key(g.key) else { fail invalid("${place}'${g.key}' is not a gesture") }
+            if version < GESTURE_TIMERS_VERSION && (gesture is .LongPress | .DoublePress) {
+                fail invalid("${place}gesture '${g.key}' requires schema version ${GESTURE_TIMERS_VERSION}")
+            }
+            let toml.Value.Table { entries: ae } = g.value else { fail invalid("${place}${ce.key}.${g.key} is not a table") }
+            let action = parse_action(ae, "${place}${ce.key}.${g.key}: ")?
+            let _changed = page.set_binding(control, gesture, .Some(move action))
+        }
+    }
+}
+
+priv fn parse_page(entries: [toml.Entry], version: u32, index: u64) -> Page fails { Error } {
+    check_only_keys(entries, ["id", "name", "background", "surfaces", "bindings"], "page ${index + 1u64}: ")?
+    let .Some(name) = text_at(entries, "name", "page ${index + 1u64}: ")? else { fail invalid("page ${index + 1u64} has no name") }
+    let place = "page '${name}': "
+    let id: u64 = match text_at(entries, "id", place)? {
+        .Some(text) => {
+            if version < PAGE_IDS_VERSION { fail invalid("${place}version ${version} has no page identity") }
+            let .Some(id) = parse_hex_id(text) else { fail invalid("page identity '${text}' is not 16 hexadecimal digits") }
+            id
+        },
+        .None => {
+            if version >= PAGE_IDS_VERSION { fail invalid("page '${name}' has no identity") }
+            index + 1u64
+        },
+    }
+    let page = Page.new(id, move name)
+    if tbl_get(entries, "background") is .Some(_) {
+        if version < LABEL_OPTIONS_VERSION { fail invalid("${place}version ${version} has no background") }
+        page.background = .Some(parse_background(table_at(entries, "background", place)?, "${place}background: ")?)
+    }
+    let surfaces = table_at(entries, "surfaces", place)?
+    for se in surfaces {
+        let .Some(sid) = parse_surface_key(se.key) else { fail invalid("'${se.key}' is not a surface") }
+        let content = parse_surface(table_at(surfaces, se.key, place)?, version, se.key)?
+        let _changed = page.set_content(sid, move content)
+    }
+    let bindings = table_at(entries, "bindings", place)?
+    if version < BINDINGS_VERSION && !bindings.is_empty() { fail invalid("version ${version} has no bindings") }
+    parse_bindings(mut page, bindings, version, false, "")?
+    page
+}
+
+priv fn parse_folder(entries: [toml.Entry], version: u32, number: u64) -> Folder fails { Error } {
+    check_only_keys(entries, ["id", "name", "surfaces", "bindings"], "folder ${number}: ")?
+    let .Some(id_text) = text_at(entries, "id", "folder ${number}: ")? else { fail invalid("folder ${number} has no identity") }
+    let .Some(id) = parse_hex_id(id_text) else { fail invalid("folder identity '${id_text}' is not 16 hexadecimal digits") }
+    let name = text_at(entries, "name", "folder ${number}: ")? ?? ""
+    if name.trim().is_empty() { fail invalid("a folder must have a name") }
+    let place = "folder '${name}': "
+    let page = Page.new(id, move name)
+    let surfaces = table_at(entries, "surfaces", place)?
+    for se in surfaces {
+        let .Some(sid) = parse_surface_key(se.key) else { fail invalid("'${se.key}' is not a surface") }
+        let content = parse_surface(table_at(surfaces, se.key, place)?, version, se.key)?
+        if sid.kind != .KeyFace { fail invalid("${place}'${se.key}' is not a key face") }
+        let _changed = page.set_content(sid, move content)
+    }
+    parse_bindings(mut page, table_at(entries, "bindings", place)?, version, true, place)?
+    Folder { id, page: move page }
+}
+
+priv fn parse_applications(root: [toml.Entry], version: u32) -> Vec<ApplicationLink> fails { Error } {
+    let .Some(items) = tables_at(root, "applications")? else { return [] }
+    if version < APPLICATIONS_VERSION { fail invalid("version ${version} has no application links") }
+    if items.len() > MAX_LINKS { fail invalid("a profile can have ${MAX_LINKS} links") }
+    let out: Vec<ApplicationLink> = []
+    for entries in items {
+        check_only_keys(entries, ["bundle_id", "name"], "applications: ")?
+        let bundle_id = text_at(entries, "bundle_id", "applications: ")? ?? ""
+        let name = text_at(entries, "name", "applications: ")? ?? ""
+        if !valid_bundle_id(bundle_id) || name.is_empty() { fail invalid("the link '${bundle_id}' is not correct") }
+        for other in out {
+            if same_bundle(other.bundle_id, bundle_id) { fail invalid("the link '${bundle_id}' is in the profile two times") }
+        }
+        out.push(ApplicationLink { bundle_id: move bundle_id, name: move name })
+    }
+    out
+}
+
+priv fn parse_profile(root: [toml.Entry], version: u32) -> Profile fails { Error } {
+    check_only_keys(root, [
+        "schema_version", "name", "model", "color", "first_page",
+        "applications", "default_label_style", "pages", "folders",
+    ], "")?
+    let .Some(name) = text_at(root, "name", "")? else { fail invalid("the file has no name") }
+    let model_text = text_at(root, "model", "")?
+    if version < MODEL_VERSION && model_text is .Some(_) { fail invalid("version ${version} has no model") }
+    let model = if version < MODEL_VERSION { default_model() } else { model_text ?? "" }
+    if model.is_empty() { fail invalid("the file has no model") }
+    if version < LABEL_OPTIONS_VERSION && (tbl_get(root, "color") is .Some(_) || tbl_get(root, "first_page") is .Some(_)) {
+        fail invalid("version ${version} has no colour and no first page")
+    }
+    let color = colour_at(root, "color", "")?
+
+    let page_items = tables_at(root, "pages")? ?? []
+    let page_count = std.num.max(page_items.len(), 1u64)
+    let first_page = number_at(root, "first_page", "")?
+    if first_page is .Some(n) && (n < 1 || n.to_u64() > page_count) {
+        fail invalid("first_page ${n} is not a page from 1 to ${page_count}")
+    }
+    let pages: Vec<Page> = []
+    for i in 0u64..page_items.len() {
+        let page = parse_page(page_items[i], version, i)?
+        for other in pages {
+            if other.id == page.id { fail invalid("the page '${format_hex_id(page.id)}' is in the file two times") }
+        }
+        pages.push(move page)
+    }
+
+    let folder_items = tables_at(root, "folders")?
+    if version < FOLDERS_VERSION && folder_items is .Some(_) { fail invalid("version ${version} has no folders") }
+    let folders: Vec<Folder> = []
+    for entries in folder_items ?? [] {
+        let folder = parse_folder(entries, version, folders.len() + 1u64)?
+        for other in folders {
+            if other.id == folder.id { fail invalid("the folder '${format_hex_id(folder.id)}' is in the file two times") }
+        }
+        folders.push(move folder)
+    }
+
+    let profile = Profile.for_model(move model, move name, move pages)
+    profile.color = color
+    profile.applications = parse_applications(root, version)?
+    if tbl_get(root, "default_label_style") is .Some(_) {
+        if version < FACES_VERSION { fail invalid("version ${version} has no default title style") }
+        profile.default_label_style = parse_default_label_style(table_at(root, "default_label_style", "")?, version)?
+    }
+    if first_page is .Some(n) { profile.mark_first_page(n.to_u64() - 1u64) }
+    profile.folders = move folders
+    profile
+}
+
+/// Read the text of a profile file of each schema version that this engine knows.
+pub fn read_profile_text(text: str) -> Profile fails { BackupReason } {
+    let parsed = try { toml.parse(text)? } catch {
+        toml.Error { line, col, msg, .. } => fail .Invalid { message: "line ${line}, column ${col}: ${msg}" },
+    }
+    let toml.Value.Table { entries: root } = parsed else { fail .Invalid { message: "the file is not a table" } }
+    let .Some(found) = tbl_int(root, "schema_version") else {
+        fail .Invalid { message: "the file has no schema version" }
+    }
+    if found < 1 { fail .Invalid { message: "schema version ${found} does not exist" } }
+    if found > SCHEMA_VERSION.to_i64() { fail .NewerSchema { found: std.num.min(found, 0xFFFF_FFFF).to_u32() } }
+    try { parse_profile(root, found.to_u32())? } catch {
+        err => fail .Invalid { message: err.describe() },
+    }
+}
+
+/// Read the text of a profile file, for example of a starter profile.
+pub fn profile_from_text(text: str) -> Profile fails { Error } {
+    try { read_profile_text(text)? } catch {
+        reason => fail .Invalid { message: reason.describe() },
+    }
+}
+
+/// Lightweight profile metadata for the list of profiles.
+@derive(Eq, Show)
+pub struct ProfileSummary {
+    pub name: Option<str>,
+    pub model: Option<str>,
+    pub color: Option<Color>,
+    pub pages: Vec<str>,
+    pub page_ids: Vec<u64>,
+    pub first_page: u64,
+    pub applications: Vec<ApplicationLink>,
+    pub default_label_style: LabelStyle,
+}
+
+/// What the list of profiles shows, with no full check. Thus a profile with an error stays in
+/// the list, and the engine does not change its file until the user selects it.
+pub fn summary_of_text(text: str) -> ProfileSummary {
+    let out = ProfileSummary {
+        name: .None,
+        model: .None,
+        color: .None,
+        pages: [],
+        page_ids: [],
+        first_page: 0u64,
+        applications: [],
+        default_label_style: LabelStyle.empty(),
+    }
+    let res = try { toml.parse(text)? }
+    let .Ok(.Table { entries: root }) = move res else { return out }
+    out.name = tbl_str(root, "name")
+    out.model = tbl_str(root, "model")
+    if tbl_str(root, "color") is .Some(text_c) { out.color = Color.parse(text_c) }
+    for item in tbl_array(root, "pages") ?? [] {
+        let members: Vec<toml.Entry> = if item is .Table { entries } { entries.clone() } else { [] }
+        let fallback = out.pages.len() + 1u64
+        out.pages.push(tbl_str(members, "name") ?? "")
+        out.page_ids.push(parse_hex_id(tbl_str(members, "id") ?? "") ?? fallback)
+    }
+    if tbl_int(root, "first_page") is .Some(n) && n >= 1 && n.to_u64() <= out.pages.len() {
+        out.first_page = n.to_u64() - 1u64
+    }
+    let version = std.num.clamp(tbl_int(root, "schema_version") ?? 0, 0, 0xFFFF_FFFF).to_u32()
+    out.applications = try { parse_applications(root, version)? } catch { _ => [] }
+    if version >= FACES_VERSION && tbl_table(root, "default_label_style") is .Some(style) {
+        out.default_label_style = try { parse_default_label_style(style, version)? } catch { _ => LabelStyle.empty() }
+    }
+    out
+}
+
+// --- Writing -----------------------------------------------------------------
+
+priv fn fmt_str(s: str) -> str {
+    toml.format_toml_string(s)
+}
+
+priv fn fmt_value(v: Value) -> str {
+    match v {
+        .Text(s) => fmt_str(s),
+        .Integer(n) => "$n",
+        .Boolean(b) => if b { "true" } else { "false" },
+        .List(items) => {
+            let parts: Vec<str> = []
+            for item in items {
+                parts.push(fmt_value(item))
+            }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Table(entries) => {
+            let parts: Vec<str> = []
+            for pair in entries {
+                parts.push("${toml_key(pair.0)} = ${fmt_value(pair.1)}")
+            }
+            "{ ${std.text.join(parts, ", ")} }"
+        },
+    }
+}
+
+/// Write each key that has a value of its own, also when the value is the default of the engine.
+/// Without it, a face takes the value of the default title style.
+priv fn write_label_style(mut out: str, style: LabelStyle, prefix: str) {
+    match style.font {
+        .Some(.Auto) => out.push("${prefix}font = \"${SYSTEM_FONT_WORD}\"\n"),
+        .Some(.Value(f)) => out.push("${prefix}font = ${fmt_str(f)}\n"),
+        .None => {},
+    }
+    match style.position {
+        .Some(.Auto) => out.push("${prefix}position = \"${AUTO_WORD}\"\n"),
+        .Some(.Value(p)) => out.push("${prefix}position = \"${p.key()}\"\n"),
+        .None => {},
+    }
+    if style.size is .Some(sz) { out.push("${prefix}size = ${sz}\n") }
+    match style.color {
+        .Some(.Auto) => out.push("${prefix}color = \"${AUTO_WORD}\"\n"),
+        .Some(.Value(c)) => out.push("${prefix}color = \"${c.to_hex()}\"\n"),
+        .None => {},
+    }
+    if style.bold is .Some(b) { out.push("${prefix}bold = $b\n") }
+    if style.italic is .Some(b) { out.push("${prefix}italic = $b\n") }
+    if style.underline is .Some(b) { out.push("${prefix}underline = $b\n") }
+}
+
+priv fn write_face_fields(mut out: str, f: SurfaceFace) {
+    if f.label is .Some(lbl) { out.push("label = ${fmt_str(lbl)}\n") }
+    if f.color is .Some(c) { out.push("color = \"${c.to_hex()}\"\n") }
+    if f.image is .Some(img) { out.push("image = ${fmt_str(img)}\n") }
+    if f.icon is .Some(ic) {
+        out.push("icon = ${fmt_str(ic.name)}\n")
+        if ic.color is .Some(c) {
+            out.push("icon_color = \"${c.to_hex()}\"\n")
+        }
+    }
+    write_label_style(mut out, f.label_style, FACE_STYLE_PREFIX)
+    if f.image_crop is .Some(crop) && !crop.is_fit() {
+        if crop.zoom != MIN_IMAGE_ZOOM { out.push("image_zoom = ${crop.zoom}\n") }
+        if crop.x != 0 { out.push("image_offset_x = ${crop.x}\n") }
+        if crop.y != 0 { out.push("image_offset_y = ${crop.y}\n") }
+    }
+}
+
+priv fn write_page_section(mut out: str, prefix: str, pg: Page, is_folder: bool) {
+    out.push("\n[[${prefix}]]\n")
+    out.push("id = \"${format_hex_id(pg.id)}\"\n")
+    out.push("name = ${fmt_str(pg.name)}\n")
+    if !is_folder && pg.background is .Some(bg) {
+        out.push("\n[${prefix}.background]\n")
+        match bg {
+            .Color(c) => out.push("color = \"${c.to_hex()}\"\n"),
+            .Image { image, fit } => {
+                out.push("image = ${fmt_str(image)}\n")
+                if fit != .Fill {
+                    out.push("fit = \"${fit.key()}\"\n")
+                }
+            },
+        }
+    }
+    for sp in pg.surfaces {
+        let sk = surface_key(sp.0)
+        out.push("\n[${prefix}.surfaces.${sk}]\n")
+        write_face_fields(mut out, sp.1.base)
+        if sp.1.on_face is .Some(onf) {
+            out.push("\n[${prefix}.surfaces.${sk}.on]\n")
+            write_face_fields(mut out, onf)
+        }
+    }
+    for bp in pg.bindings {
+        let ck = control_key(bp.0)
+        let gk = bp.1.key()
+        out.push("\n[${prefix}.bindings.${ck}.${gk}]\n")
+        out.push("kind = ${fmt_str(bp.2.kind)}\n")
+        if !bp.2.settings.is_empty() {
+            out.push("[${prefix}.bindings.${ck}.${gk}.settings]\n")
+            for pair in bp.2.settings {
+                out.push("${toml_key(pair.0)} = ${fmt_value(pair.1)}\n")
+            }
+        }
+    }
+}
+
+/// Serialize a profile into canonical schema v8 TOML.
+pub fn profile_to_toml(p: Profile) -> str {
+    let out = "schema_version = ${SCHEMA_VERSION}\n"
+    out.push("name = ${fmt_str(p.name)}\n")
+    out.push("model = ${fmt_str(p.model)}\n")
+    if p.color is .Some(c) {
+        out.push("color = \"${c.to_hex()}\"\n")
+    }
+    if p.has_first_page() {
+        out.push("first_page = ${p.first_page() + 1u64}\n")
+    }
+    for link in p.applications {
+        out.push("\n[[applications]]\n")
+        out.push("bundle_id = ${fmt_str(link.bundle_id)}\n")
+        out.push("name = ${fmt_str(link.name)}\n")
+    }
+    if p.default_label_style != LabelStyle.empty() {
+        out.push("\n[default_label_style]\n")
+        write_label_style(mut out, p.default_label_style, "")
+    }
+    for pg in p.pages {
+        write_page_section(mut out, "pages", pg, false)
+    }
+    for f in p.folders {
+        write_page_section(mut out, "folders", f.page, true)
+    }
+    out
+}

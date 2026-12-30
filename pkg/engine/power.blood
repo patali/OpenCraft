@@ -49,16 +49,155 @@ pub fn PowerState.new() -> PowerState {
     }
 }
 
-pub fn PowerState.system_off(p: PowerState) -> bool {
-    p.locked || p.sleeping || p.displays_asleep
+/// The device needs this time after the sleep commands before it takes a new start.
+priv const READY_AFTER_SLEEP_NS: u64 = 100_000_000u64
+
+priv fn restart_idle(mut e: Engine) needs { oc.core.SleepClock } {
+    let minutes = e.settings.value.screen_off_minutes.to_u64()
+    e.power.idle_deadline_ns = if minutes == 0u64 || e.power.state != .Awake {
+        .None
+    } else {
+        .Some(oc.core.SleepClock.now_ns() + minutes * 60_000_000_000u64)
+    }
 }
 
-pub fn PowerState.target_state(p: PowerState) -> DisplayState {
-    if p.sleeping {
-        .DeviceSleep
-    } else if p.locked || p.displays_asleep {
-        .ScreenOff
-    } else {
-        p.state
+/// A key that is down stops the idle time: the user is at the device.
+priv fn idle_deadline(e: Engine) -> Option<u64> {
+    if e.gestures.any_key_down() || !e.held.is_empty() { .None } else { e.power.idle_deadline_ns }
+}
+
+priv fn check_idle(mut e: Engine) needs { oc.core.HidTransport, oc.core.SleepClock } {
+    if idle_deadline(e) is .Some(at) && oc.core.SleepClock.now_ns() >= at { go_dark(mut e, .ScreenOff) }
+}
+
+priv fn power_notice(mut e: Engine, what: PowerNotice) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock } {
+    match what {
+        .WillSleep => {
+            e.power.sleeping = true
+            if (try { write_profile_now(mut e)? }) is .Err(err) {
+                problem(mut e, "OpenCraft could not save the profile: ${err.describe()}")
+            }
+            save_settings_now(mut e, oc.core.SleepClock.now_ns())
+            go_dark(mut e, .DeviceSleep)
+        },
+        .DidWake => {
+            cancel_all_gestures(mut e)
+            e.power.sleeping = false
+            if e.power.locked || e.power.displays_asleep {
+                go_dark(mut e, .ScreenOff)
+            } else {
+                wake(mut e, true)
+            }
+        },
+        .Locked => {
+            e.power.locked = true
+            if !e.power.sleeping { go_dark(mut e, .ScreenOff) }
+        },
+        .Unlocked => {
+            e.power.locked = false
+            e.power.displays_asleep = false
+            wake(mut e, false)
+        },
+        .DisplaysSleep => {
+            e.power.displays_asleep = true
+            if !e.power.sleeping { go_dark(mut e, .ScreenOff) }
+        },
+        .DisplaysWake => {
+            e.power.displays_asleep = false
+            wake(mut e, false)
+        },
     }
+}
+
+/// Light the device. The engine keeps it dark while the Mac is locked or sleeps. A device that is
+/// not dark gets a new draw only with `draws_again`: it can lose its images while the Mac sleeps.
+priv fn wake(mut e: Engine, draws_again: bool) needs { oc.core.HidTransport, oc.core.SleepClock } {
+    if e.power.locked || e.power.sleeping { return }
+    if e.power.state == .Awake && !draws_again {
+        restart_idle(mut e)
+        return
+    }
+    e.power.displays_asleep = false
+    if e.power.state == .DeviceSleep {
+        e.link.set_keep_alive_interval_ns(.Some(oc.core.KEEP_ALIVE_INTERVAL_NS))
+    }
+    e.power.state = .Awake
+    restart_idle(mut e)
+    e.needs_draw = true
+    if e.link.is_connected() {
+        emit_event(mut e, .Disconnected)
+        draw_all(mut e)
+        announce_connected(mut e)
+    }
+}
+
+priv fn go_dark(mut e: Engine, state: DisplayState) needs { oc.core.HidTransport, oc.core.SleepClock } {
+    cancel_all_gestures(mut e)
+    if e.power.state == state { return }
+    e.power.state = state
+    e.power.idle_deadline_ns = .None
+    e.needs_draw = true
+    apply_dark(mut e)
+}
+
+/// Send the commands of the dark state. A device that sleeps sends no input, thus it gets no
+/// keep-alive.
+priv fn apply_dark(mut e: Engine) needs { oc.core.HidTransport, oc.core.SleepClock } {
+    let sleeps = e.power.state == .DeviceSleep
+    e.link.set_keep_alive_interval_ns(if sleeps { .None } else { .Some(oc.core.KEEP_ALIVE_INTERVAL_NS) })
+    let sent: Result<(), oc.core.DeviceError> = try {
+        let device = e.link.device_view()?
+        if sleeps { device.stop()? } else { device.send(oc.core.cmd_sleep())? }
+    }
+    if sleeps { e.power.ready_after_ns = .Some(oc.core.SleepClock.now_ns() + READY_AFTER_SLEEP_NS) }
+    e.needs_draw = end_device_use(mut e, move sent)
+}
+
+priv fn is_touch(gesture: oc.core.Gesture) -> bool {
+    gesture is .TouchStart { .. } | .TouchPoint { .. }
+}
+
+/// The input that lights a dark device does no action. Return true if the input is of that kind.
+priv fn consume_dark_input(mut e: Engine, ev: oc.core.InputEvent) -> bool needs { oc.core.HidTransport, oc.core.SleepClock } {
+    let control: Option<oc.core.ControlId> = .Some(ev.control)
+    let was_down = e.power.down_key == control
+    let is_press = ev.gesture is .Press
+    let is_release = ev.gesture is .Release
+    if is_press { e.power.down_key = control }
+    if is_release && was_down { e.power.down_key = .None }
+    if e.power.locked || e.power.sleeping {
+        if is_press { e.power.consumed_key = control }
+        if is_touch(ev.gesture) { e.power.consumed_touch = true }
+        return true
+    }
+    if e.power.state != .Awake {
+        // The key was down before the device became dark.
+        if is_release && was_down { return true }
+        if is_press { e.power.consumed_key = control }
+        e.power.consumed_touch = is_touch(ev.gesture)
+        wake(mut e, false)
+        return true
+    }
+    if e.power.consumed_key == control {
+        if is_press {
+            e.power.consumed_key = .None
+            restart_idle(mut e)
+            return false
+        }
+        if is_release { e.power.consumed_key = .None }
+        return true
+    }
+    if e.power.consumed_touch {
+        match ev.gesture {
+            .TouchPoint { .. } => return true,
+            .Tap { .. } | .SwipeLeft | .SwipeRight | .TouchEnd => {
+                e.power.consumed_touch = false
+                return true
+            },
+            .TouchStart { .. } => e.power.consumed_touch = false,
+            _ => {},
+        }
+    }
+    restart_idle(mut e)
+    false
 }

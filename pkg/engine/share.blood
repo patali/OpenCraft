@@ -3,38 +3,47 @@ namespace oc.engine
 pub const SHARE_FORMAT: str = "OpenCraft profile"
 pub const SHARE_VERSION: i64 = 1
 pub const SHARE_EXTENSION: str = "opencraft"
+priv const MEGABYTE: u64 = 1024u64 * 1024u64
+/// The largest file that an import reads, in bytes.
+pub const SHARE_FILE_LIMIT: u64 = 64u64 * MEGABYTE
 pub const SHARE_IMAGE_COUNT_LIMIT: u64 = 1024u64
-pub const SHARE_IMAGE_DATA_LIMIT: u64 = 4u64 * 1024u64 * 1024u64
+/// The largest data of one image, in bytes, after the Base64 decode.
+pub const SHARE_IMAGE_DATA_LIMIT: u64 = 4u64 * MEGABYTE
+/// The largest side of an image that an import decodes, in pixels.
+priv const SHARE_IMAGE_SIDE_LIMIT: u32 = 4096u32
 
-/// Exported/imported profile archive with Base64 image blobs (decisions 0031, 0037).
+priv const NOT_PROFILE_FILE: str = "the file is not a profile file of OpenCraft"
+
+/// A profile from a profile file, with the data of its images (decisions 0031, 0037). The data
+/// is not decoded yet.
 @derive(Eq, Show)
 pub struct SharePackage {
     pub profile: Profile,
     pub images: Vec<(str, Vec<u8>)>,
 }
 
+priv fn without_last_slashes(path: str) -> str {
+    let out = path.clone()
+    while out.ends_with("/") {
+        out = out[0u64..out.len() - 1u64].clone()
+    }
+    out
+}
+
 /// Replace leading home directory prefix with `~` (boundary-aware).
 pub fn hide_home_path(path: str, home_raw: str) -> str {
-    let home = home_raw.clone()
-    while home.ends_with("/") {
-        home = home[0u64..home.len() - 1u64].clone()
-    }
-    if home.is_empty() { return path.clone() }
-    if path == home {
-        return "~"
-    }
-    if path.starts_with("${home}/") {
-        return "~${path[home.len()..path.len()]}"
-    }
-    path.clone()
+    let home = without_last_slashes(home_raw)
+    if home.is_empty() || path.len() < home.len() { return path.clone() }
+    // The file system of macOS does not make a difference between small and capital letters.
+    if path[0u64..home.len()].lower() != home.lower() { return path.clone() }
+    if path.len() == home.len() { return "~" }
+    if path.byte(home.len()) != '/' { return path.clone() }
+    "~${path[home.len()..path.len()]}"
 }
 
 /// Expand leading `~` or `~/` using `home_raw`.
 pub fn expand_home_path(path: str, home_raw: str) -> str {
-    let home = home_raw.clone()
-    while home.ends_with("/") {
-        home = home[0u64..home.len() - 1u64].clone()
-    }
+    let home = without_last_slashes(home_raw)
     if home.is_empty() { return path.clone() }
     if path == "~" {
         return home
@@ -45,150 +54,241 @@ pub fn expand_home_path(path: str, home_raw: str) -> str {
     path.clone()
 }
 
-/// Serialize a profile and its image bytes into an `.opencraft` TOML document.
-pub fn encode_share_package(pkg: SharePackage) -> str {
-    let out = "format = \"${SHARE_FORMAT}\"\nversion = ${SHARE_VERSION}\n"
-    if !pkg.images.is_empty() {
-        out.push("\n[images]\n")
-        for pair in pkg.images {
-            let b64 = std.enc.base64_str(pair.1, .Standard)
-            out.push("${toml.format_toml_string(pair.0)} = \"${b64}\"\n")
+/// Replace the home directory in each path setting of the action, and of the actions in it.
+/// `kinds` tell which settings are paths.
+priv fn hide_home_in(mut action: Action, kinds: [KindDescription], home: str) {
+    let fields: Vec<Field> = for kind in kinds {
+        if kind.kind == action.kind { break kind.fields.clone() }
+    } else {
+        []
+    }
+    for field in fields {
+        let .Some(value) = settings_get_cloned(action.settings, field.key) else { continue }
+        let next: Option<Value> = match field.input {
+            .Path { .. } => if value is .Text(path) { .Some(.Text(hide_home_path(path, home))) } else { .None },
+            .Action => match Action.from_value(value) {
+                .Some(inner) => {
+                    hide_home_in(mut inner, kinds, home)
+                    .Some(inner.to_value())
+                },
+                .None => .None,
+            },
+            .ActionList | .TimedActionList => match action_list_from_value(value) {
+                .Some(items) => {
+                    for i in 0u64..items.len() { hide_home_in(mut items[i], kinds, home) }
+                    .Some(action_list_to_value(items))
+                },
+                .None => .None,
+            },
+            .TurnList => match turn_list_from_value(value) {
+                .Some(items) => {
+                    for i in 0u64..items.len() {
+                        hide_home_in(mut items[i].left, kinds, home)
+                        hide_home_in(mut items[i].right, kinds, home)
+                    }
+                    .Some(turn_list_to_value(items))
+                },
+                .None => .None,
+            },
+            _ => .None,
+        }
+        if next is .Some(v) { settings_set(mut action.settings, field.key.clone(), v.clone()) }
+    }
+}
+
+/// Replace the home directory with `~` in each path setting of the profile.
+pub fn hide_home_paths(mut p: Profile, kinds: [KindDescription], home: str) {
+    for i in 0u64..p.pages.len() {
+        for j in 0u64..p.pages[i].bindings.len() { hide_home_in(mut p.pages[i].bindings[j].2, kinds, home) }
+    }
+    for i in 0u64..p.folders.len() {
+        for j in 0u64..p.folders[i].page.bindings.len() { hide_home_in(mut p.folders[i].page.bindings[j].2, kinds, home) }
+    }
+}
+
+priv fn new_image_path(paths: [(str, ImageUse, str)], old: str, use_: ImageUse) -> Option<str> {
+    for item in paths {
+        if item.0 == old && item.1 == use_ { return .Some(item.2.clone()) }
+    }
+    .None
+}
+
+priv fn map_face_image(mut face: SurfaceFace, paths: [(str, ImageUse, str)]) {
+    let .Some(old) = face.image.clone() else { return }
+    face.image = new_image_path(paths, old, .Surface)
+    if face.image is .None { face.image_crop = .None }
+}
+
+priv fn map_page_images(mut page: Page, paths: [(str, ImageUse, str)]) {
+    if page.background.clone() is .Some(.Image { image: old, fit }) {
+        page.background = match new_image_path(paths, old, .Background) {
+            .Some(path) => .Some(.Image { image: path, fit }),
+            .None => .None,
         }
     }
-    let body = profile_to_toml(pkg.profile)
-    let parsed_res = try { toml.parse(body)? }
-    match move parsed_res {
-        .Ok(.Table { entries }) => {
-            out.push("\n[profile]\n")
-            emit_toml_table(mut out, entries, "profile")
-        },
-        _ => out.push("\n[profile]\n${body}"),
+    let surfaces = page.surfaces.clone()
+    for item in surfaces {
+        let content = item.1.clone()
+        map_face_image(mut content.base, paths)
+        if content.on_face.clone() is .Some(face) {
+            map_face_image(mut face, paths)
+            content.on_face = .Some(move face)
+        }
+        let _changed = page.set_content(item.0, move content)
     }
+}
+
+/// Give each image of the profile its new path from `paths` (old path, use, new path). An image
+/// that is not in `paths` goes away.
+priv fn map_images(mut p: Profile, paths: [(str, ImageUse, str)]) {
+    for i in 0u64..p.pages.len() { map_page_images(mut p.pages[i], paths) }
+    for i in 0u64..p.folders.len() { map_page_images(mut p.folders[i].page, paths) }
+}
+
+/// The profile and its images from `store`. An image that is missing in `store` is not in the
+/// package, and its surface has no image there.
+pub fn SharePackage.of(p: Profile, store: ProfileStore, kinds: [KindDescription], home: str) -> SharePackage needs { std.sys.Fs } {
+    let profile = p.clone()
+    hide_home_paths(mut profile, kinds, home)
+    let images: Vec<(str, Vec<u8>)> = []
+    let paths: Vec<(str, ImageUse, str)> = []
+    for item in image_uses_of(profile) {
+        let has_data = for image_ in images {
+            if image_.0 == item.0 { break true }
+        } else {
+            false
+        }
+        if !has_data {
+            match try { store.image_data(item.0)? } {
+                .Ok(data) => images.push((item.0.clone(), data)),
+                .Err(_) => continue,
+            }
+        }
+        paths.push((item.0.clone(), item.1, item.0.clone()))
+    }
+    map_images(mut profile, paths)
+    SharePackage { profile: move profile, images: move images }
+}
+
+/// Serialize a profile and its image bytes into an `.opencraft` TOML document.
+pub fn SharePackage.to_text(pkg: SharePackage) -> str fails { Error } {
+    let content = try { toml.parse(profile_to_toml(pkg.profile))? } catch {
+        toml.Error { msg, .. } => fail .Invalid { message: "cannot read the profile as a table: ${msg}" },
+    }
+    let images: Vec<toml.Entry> = []
+    for item in pkg.images {
+        images.push(toml.Entry { key: item.0.clone(), value: .Str { v: std.enc.base64_str(item.1, .Standard) } })
+    }
+    let root = [
+        toml.Entry { key: "format", value: .Str { v: SHARE_FORMAT.clone() } },
+        toml.Entry { key: "version", value: .Int { v: SHARE_VERSION } },
+        toml.Entry { key: "profile", value: move content },
+        toml.Entry { key: "images", value: .Table { entries: move images } },
+    ]
+    let out = ""
+    write_toml_table(mut out, root, "")
     out
 }
 
-/// Parse an `.opencraft` TOML archive into a `SharePackage`.
-pub fn decode_share_package(text: str) -> SharePackage fails { Error } {
-    let parsed = try { toml.parse(text)? } catch { e => fail .Toml { message: "$e" } }
-    let toml.Value.Table { entries: root } = parsed else {
-        fail .Schema { message: "export file root must be a table" }
-    }
-    let fmt = ""
-    let ver: i64 = 0
-    let images: Vec<(str, Vec<u8>)> = []
-    let profile_opt: Option<Profile> = .None
-
-    for entry in root {
-        if entry.key == "format" {
-            if entry.value is .Str { v } { fmt = v.clone() }
-        } else if entry.key == "version" {
-            if entry.value is .Int { v } { ver = v }
-        } else if entry.key == "images" {
-            let toml.Value.Table { entries: ie } = entry.value else {
-                fail .Schema { message: "images must be a table" }
-            }
-            if ie.len() > SHARE_IMAGE_COUNT_LIMIT {
-                fail .Schema { message: "too many images in export file" }
-            }
-            for pair in ie {
-                let toml.Value.Str { v: b64 } = pair.value else {
-                    fail .Schema { message: "image entry must be base64 text" }
-                }
-                if !pair.key.starts_with("${IMAGE_DIR}/") || pair.key.contains("..") {
-                    fail .Schema { message: "invalid image path \"${pair.key}\"" }
-                }
-                let decoded = try {
-                    std.enc.base64_decode_vec(std.bytes.of_str(b64), .Standard)?
-                } catch {
-                    std.Malformed { .. } => fail .Schema { message: "invalid base64 for image \"${pair.key}\"" }
-                }
-                if decoded.len() > SHARE_IMAGE_DATA_LIMIT {
-                    fail .Schema { message: "image \"${pair.key}\" exceeds size limit" }
-                }
-                images.push((pair.key.clone(), move decoded))
-            }
-        } else if entry.key == "profile" {
-            // Re-serialize the profile subtable cleanly via `toml.encode_json`? Wait: simpler,
-            // extract the `[profile]` section slice from the original text so schema parser reuses 100%!
-            profile_opt = .Some(parse_profile_from_subtable(entry.value)?)
+/// Read the profile file `path`. Each error tells the user what is wrong with the file.
+pub fn read_share_file(path: str) -> SharePackage needs { std.sys.Fs } fails { Error } {
+    let info = try { std.sys.Fs.stat(path)? } catch { e => fail io_error("cannot read", path, e) }
+    if info.len > SHARE_FILE_LIMIT {
+        fail .Invalid {
+            message: "the file is too large for a profile file (${(info.len + MEGABYTE - 1u64) / MEGABYTE} MB, the limit is ${SHARE_FILE_LIMIT / MEGABYTE} MB)",
         }
     }
-    if fmt != SHARE_FORMAT {
-        fail .Schema { message: "not an OpenCraft profile export file" }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, path: p } => fail io_error("cannot read", path, std.sys.IoError { kind, path: p }),
+        std.Malformed { .. } => fail .Invalid { message: NOT_PROFILE_FILE.clone() },
     }
-    if ver != SHARE_VERSION {
-        fail .Schema { message: "unsupported export format version ${ver}" }
+    share_package_of_text(text)?
+}
+
+/// Parse an `.opencraft` TOML archive into a `SharePackage`.
+pub fn share_package_of_text(text: str) -> SharePackage fails { Error } {
+    let parsed = try { toml.parse(text)? } catch { _ => fail .Invalid { message: NOT_PROFILE_FILE.clone() } }
+    let toml.Value.Table { entries: root } = parsed else { fail .Invalid { message: NOT_PROFILE_FILE.clone() } }
+    if (tbl_str(root, "format") ?? "") != SHARE_FORMAT { fail .Invalid { message: NOT_PROFILE_FILE.clone() } }
+    let version = tbl_int(root, "version") ?? 0
+    if version > SHARE_VERSION {
+        fail .Invalid { message: "the file is from a newer version of OpenCraft. Update OpenCraft, and then import the file again" }
     }
-    let .Some(profile) = profile_opt else {
-        fail .Schema { message: "export file missing [profile] table" }
+    if version != SHARE_VERSION { fail .Invalid { message: NOT_PROFILE_FILE.clone() } }
+    let .Some(content) = tbl_table(root, "profile") else { fail .Invalid { message: "the file has no profile" } }
+    let body = ""
+    write_toml_table(mut body, content, "")
+    let profile = try { read_profile_text(body)? } catch {
+        BackupReason.NewerSchema { .. } => fail .Invalid {
+            message: "the profile in the file is from a newer version of OpenCraft. Update OpenCraft, and then import the file again",
+        },
+        BackupReason.Invalid { message } => fail .Invalid { message: "the profile in the file has an error (${message})" },
+    }
+    let images = parse_share_images(root)?
+    for item in image_uses_of(profile) {
+        let is_there = for image_ in images {
+            if image_.0 == item.0 { break true }
+        } else {
+            false
+        }
+        if !is_there { fail .Invalid { message: "the file is not complete: the image '${item.0}' is not in it" } }
     }
     SharePackage { profile: move profile, images: move images }
 }
 
-priv fn parse_profile_from_subtable(v: toml.Value) -> Profile fails { Error } {
-    let toml.Value.Table { entries } = v else {
-        fail .Schema { message: "profile must be a table" }
+priv fn parse_share_images(root: [toml.Entry]) -> Vec<(str, Vec<u8>)> fails { Error } {
+    let table: Vec<toml.Entry> = match tbl_get(root, "images") {
+        .None => return [],
+        .Some(.Table { entries }) => entries.clone(),
+        .Some(_) => fail .Invalid { message: "the images in the file have an error" },
     }
-    // Emit flat TOML text from the subtable so all v1..v8 validation rules run uniformly.
-    let buf = ""
-    emit_toml_table(mut buf, entries, "")
-    profile_from_text(buf)?
+    if table.len() > SHARE_IMAGE_COUNT_LIMIT {
+        fail .Invalid { message: "the file has too many images (${table.len()}, the limit is ${SHARE_IMAGE_COUNT_LIMIT})" }
+    }
+    let out: Vec<(str, Vec<u8>)> = []
+    for item in table {
+        if image_file_name(item.key) is .None { fail .Invalid { message: "the file has an image with the path '${item.key}'" } }
+        let toml.Value.Str { v: text } = item.value else { fail .Invalid { message: "the image '${item.key}' has an error" } }
+        // Four Base64 characters give three bytes.
+        if text.len() / 4u64 * 3u64 > SHARE_IMAGE_DATA_LIMIT + 3u64 { fail .Invalid { message: "the image '${item.key}' is too large" } }
+        let data = try { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)? } catch {
+            std.Malformed { .. } => fail .Invalid { message: "the image '${item.key}' has an error" },
+        }
+        if data.len() > SHARE_IMAGE_DATA_LIMIT { fail .Invalid { message: "the image '${item.key}' is too large" } }
+        out.push((item.key.clone(), move data))
+    }
+    out
 }
 
-priv fn emit_toml_scalar(v: toml.Value) -> str {
-    match v {
-        .Str { v: s } => toml.format_toml_string(s),
-        .Int { v: n } => "$n",
-        .Bool { v: b } => if b { "true" } else { "false" },
-        .Array { items } => {
-            let parts: Vec<str> = []
-            for it in items { parts.push(emit_toml_scalar(it)) }
-            "[${std.text.join(parts, ", ")}]"
-        },
-        .Table { entries } => {
-            let parts: Vec<str> = []
-            for e in entries {
-                let k = if toml.is_valid_bare_key(e.key) { e.key.clone() } else { toml.format_toml_string(e.key) }
-                parts.push("${k} = ${emit_toml_scalar(e.value)}")
+/// Decode each image, write a new copy of it into `store`, and return the profile with the paths
+/// of the copies. Thus no data from the file goes to a path that the file gives.
+pub fn SharePackage.write_images(pkg: SharePackage, store: ProfileStore, background: Size) -> Profile needs { std.sys.Fs } fails { Error } {
+    let paths: Vec<(str, ImageUse, str)> = []
+    for item in image_uses_of(pkg.profile) {
+        if new_image_path(paths, item.0, item.1) is .Some(_) { continue }
+        for image_ in pkg.images {
+            if image_.0 != item.0 { continue }
+            let decoded = decode_share_image(image_.1, item.0)?
+            let copy = match item.1 {
+                .Surface => store.add_image(move decoded, item.0)?,
+                .Background => store.add_background(move decoded, item.0, background)?,
             }
-            "{ ${std.text.join(parts, ", ")} }"
-        },
-        _ => "\"\"",
-    }
-}
-
-priv fn emit_toml_table(mut out: str, entries: [toml.Entry], prefix: str) {
-    // Emit scalars first so they belong to the current table header.
-    for e in entries {
-        if !(e.value is .Table { .. }) && !is_table_array(e.value) {
-            let k = if toml.is_valid_bare_key(e.key) { e.key.clone() } else { toml.format_toml_string(e.key) }
-            out.push("${k} = ${emit_toml_scalar(e.value)}\n")
+            paths.push((item.0.clone(), item.1, move copy))
+            break
         }
     }
-    for e in entries {
-        let k = if toml.is_valid_bare_key(e.key) { e.key.clone() } else { toml.format_toml_string(e.key) }
-        let full = if prefix.is_empty() { k } else { "${prefix}.${k}" }
-        match e.value {
-            .Table { entries: sub } => {
-                out.push("\n[${full}]\n")
-                emit_toml_table(mut out, sub, full)
-            },
-            .Array { items } if is_table_array(e.value) => {
-                for it in items {
-                    if it is .Table { entries: sub } {
-                        out.push("\n[[${full}]]\n")
-                        emit_toml_table(mut out, sub, full)
-                    }
-                }
-            },
-            _ => {},
-        }
-    }
+    let profile = pkg.profile.clone()
+    map_images(mut profile, paths)
+    profile
 }
 
-priv fn is_table_array(v: toml.Value) -> bool {
-    match v {
-        .Array { items } => !items.is_empty() && (items[0] is .Table { .. }),
-        _ => false,
+priv fn decode_share_image(data: [u8], path: str) -> image.Image fails { Error } {
+    let side = SHARE_IMAGE_SIDE_LIMIT
+    let decoded = try { image.decode(data, image.Caps { max_pixels: side.to_u64() * side.to_u64() })? } catch {
+        e => fail .Invalid { message: "the image '${path}' has an error (${image_reason(e)})" },
     }
+    if decoded.w > side || decoded.h > side {
+        fail .Invalid { message: "the image '${path}' has an error (${image_reason(.PixelLimit { w: decoded.w, h: decoded.h })})" }
+    }
+    decoded
 }

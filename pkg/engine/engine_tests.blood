@@ -134,7 +134,7 @@ test "engine custom kind binding, feedback, level, On state, and unavailable kin
                 }
             }
             assert saw_unavail
-            eng.finish()
+            let _ = eng.finish()
         }
     }
 }
@@ -236,7 +236,7 @@ test "engine pages, folders, move, copy, paste, clear, copy to all, undo, redo, 
             assert eng.active_location().last_folder() == .Some(0x1111u64)
             assert eng.command(.CloseFolder)
             assert eng.active_location().last_folder().is_none()
-            eng.finish()
+            let _ = eng.finish()
         }
     }
 }
@@ -330,7 +330,7 @@ test "engine InProfile guard, AtPlace rollback, front app switch, and share impo
             }
             assert saw_read
             assert eng.active_profile().name == "Starter Deck"
-            eng.finish()
+            let _ = eng.finish()
         }
     }
 }
@@ -383,16 +383,196 @@ test "engine power wake, waking press consumed, gestures, and dark stop sequence
 
             // Stop sends DC + HAN stop sequence.
             hid_state.with { s => s.writes = [] }
-            eng.finish()
+            let _ = eng.finish()
             let writes = hid_state.with { s => s.writes.clone() }
             assert writes.len() >= 2u64
         }
     }
 }
 
-test "run_engine_loop processes commands with EngineSender" {
+priv fn save_named_profile(pd: ProfilesDir, id: str, name: str, links: [ApplicationLink]) needs { std.sys.Fs } fails { Error } {
+    let p = Profile.for_model("n4-pro", name.clone(), [])
+    p.applications = links.to_vec()
+    pd.store(id).save(p)?
+}
+
+// An engine must reach `finish`, thus these helpers give an error as a value.
+
+priv fn profile_on_disk(dir: str, id: str) -> Profile needs { std.sys.Fs } {
+    try { ProfilesDir.new(dir.clone()).store(id).read()? } catch { err => Profile.empty("cannot read: ${err.describe()}") }
+}
+
+priv fn title_on_disk(dir: str, id: str, face: oc.core.SurfaceId) -> Option<str> needs { std.sys.Fs } {
+    profile_on_disk(dir, id).pages[0].content(face).base.label
+}
+
+priv fn image_width(store: ProfileStore, path: Option<str>) -> u32 needs { std.sys.Fs } {
+    try { store.load_image(path ?? "")?.w } catch { _ => 0u32 }
+}
+
+priv fn put_file_at(dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(dir)?
+        std.sys.Fs.write(dir, [])?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn problems_of(mut e: Engine) -> Vec<str> {
+    let out: Vec<str> = []
+    for ev in e.drain_events() {
+        if ev is .Problem(text) { out.push(text.clone()) }
+    }
+    out
+}
+
+test "a change of the active profile keeps the edits, the images and the removed profile" {
     provide { std.sys.Host } {
-        let td = std.r#test.TempDir.with_prefix("oc-eng-rt-")?
+        let td = std.r#test.TempDir.with_prefix("oc-eng-keep-")?
+        defer drop_tempdir_e(move td)
+        let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+        let pd = ProfilesDir.new(td.path())
+        save_named_profile(pd, "alpha", "Alpha", [ApplicationLink { bundle_id: "com.example.editor", name: "Editor" }])?
+        save_named_profile(pd, "beta", "Beta", [])?
+        let png = std.path.join(td.path(), "red.png")
+        std.sys.Fs.write(png, image.png_encode(oc.core.solid_image(20u32, 20u32, [200u8, 0u8, 0u8]))?)?
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let eng = make_engine_at(td.path(), [])
+            let key = oc.core.ControlId.new(.Key, 1u8)
+            let face = oc.core.SurfaceId.new(.KeyFace, 1u8)
+            assert eng.active_profile().name == "Alpha"
+            assert eng.command(.SetLabel { surface: face, label: .Some("Edited") })
+            assert eng.command(.SetImage { surface: face, path: .Some(png.clone()) })
+
+            // A copy gets the edits that are not in the file, and its own image files, but no link.
+            assert eng.command(.AddProfile { name: "Copy", copy_of: .Some("alpha") })
+            assert title_on_disk(td.path(), "alpha", face) == .Some("Edited")
+            let copy = eng.active_profile()
+            assert copy.name == "Copy"
+            assert copy.applications.is_empty()
+            let path = copy.pages[0].content(face).base.image
+            assert image_width(pd.store("copy"), path) == 20u32
+
+            // A paste into a different profile brings the image.
+            assert eng.command(.CopyControl { control: key })
+            assert eng.command(.SelectProfile { profile: "beta" })
+            assert eng.command(.PasteControl { control: key })
+            assert image_width(pd.store("beta"), path) == 20u32
+
+            // A change of a profile that is not active goes to its file, and not to the active one.
+            assert eng.command(.RenameProfile { profile: "alpha", name: "First" })
+            assert profile_on_disk(td.path(), "alpha").name == "First"
+            assert title_on_disk(td.path(), "alpha", face) == .Some("Edited")
+            assert eng.active_profile().name == "Beta"
+
+            // The removed directory has the last state, and no later save makes the profile again.
+            assert eng.command(.SetLabel { surface: face, label: .Some("Last") })
+            assert eng.command(.RemoveProfile { profile: "beta" })
+            assert eng.active_profile().name != "Beta"
+            clk_state.with { c => c.now_ns += SAVE_DELAY_NS * 4u64 }
+            eng.poll(1u64)
+            let _ = eng.finish()
+            assert !fs_exists(std.path.join(td.path(), "beta"))
+            assert title_on_disk(std.path.join(td.path(), REMOVED_DIR), "beta", face) == .Some("Last")
+        }
+    }
+}
+
+test "the engine stays on a profile that it cannot save" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-stay-")?
+        defer drop_tempdir_e(move td)
+        let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+        let pd = ProfilesDir.new(td.path())
+        save_named_profile(pd, "alpha", "Alpha", [])?
+        save_named_profile(pd, "beta", "Beta", [])?
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let eng = make_engine_at(td.path(), [])
+            let face = oc.core.SurfaceId.new(.KeyFace, 1u8)
+            assert eng.command(.SetLabel { surface: face, label: .Some("Only here") })
+            // A file in place of the directory makes each write fail.
+            assert put_file_at(pd.store("alpha").dir)
+            let _ = eng.drain_events()
+
+            let (_, refused) = eng.command_with_result(.SelectProfile { profile: "beta" })
+            assert refused is .Err(why) && why.starts_with("OpenCraft did not change the profile")
+            assert eng.active_profile().name == "Alpha"
+            assert eng.active_profile().pages[0].content(face).base.label == .Some("Only here")
+
+            assert (try { std.sys.Fs.remove(pd.store("alpha").dir)? }) is .Ok(_)
+            assert eng.command(.SelectProfile { profile: "beta" })
+            assert eng.active_profile().name == "Beta"
+            assert title_on_disk(td.path(), "alpha", face) == .Some("Only here")
+            let _ = eng.finish()
+        }
+    }
+}
+
+test "a new profile keeps the default profile and takes no link from a different profile" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-new-")?
+        defer drop_tempdir_e(move td)
+        let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+        let pd = ProfilesDir.new(td.path())
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let eng = make_engine_at(td.path(), [])
+            // The starter takes the place of the empty profile that has no file.
+            assert eng.active_profile().name == "Default"
+            assert eng.command(.AddStarterProfile { profile: Profile.for_model("n4-pro", "Everyday", []) })
+            assert eng.list.entries.len() == 1u64
+            assert fs_exists(pd.store("everyday").profile_path())
+            assert !fs_exists(pd.store("default").dir)
+
+            let editor = ApplicationLink { bundle_id: "com.example.editor", name: "Editor" }
+            let ready = Profile.for_model("n4-pro", "Editing", [])
+            ready.applications = [editor.clone()]
+            assert eng.command(.AddStarterProfile { profile: ready.clone() })
+            assert eng.active_profile().applications == [editor.clone()]
+            assert pd.default_of("n4-pro") == .Some("everyday")
+
+            let _ = eng.drain_events()
+            assert eng.command(.AddStarterProfile { profile: ready })
+            assert eng.active_profile().name == "Editing 2"
+            assert eng.active_profile().applications.is_empty()
+            assert problems_of(mut eng) == ["“Editor” stays linked to “Editing”."]
+
+            // Other applications give the default profile, with its last page.
+            assert eng.command(.FrontApplication(.Bundle("com.example.editor")))
+            assert eng.active_profile().name == "Editing"
+            assert eng.command(.FrontApplication(.Bundle("com.example.other")))
+            assert eng.active_profile().name == "Everyday"
+            let _ = eng.finish()
+        }
+    }
+}
+
+priv fn requests_in(ch: std.sync.Channel<Request>) -> Vec<str> {
+    let out: Vec<str> = []
+    loop {
+        match ch.try_recv() {
+            .Ok(.Appear { binding, .. }) => out.push("appear ${binding.control.label()}"),
+            .Ok(.Disappear { binding }) => out.push("disappear ${binding.control.label()}"),
+            .Ok(_) => out.push("other"),
+            .Err(_) => return out,
+        }
+    }
+}
+
+test "the actions learn only about the bindings that change" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-appear-")?
         defer drop_tempdir_e(move td)
         let hid_state = std.sync.Mutex.new(oc.core.FakeHidState.new())
         defer drop_hid_mu(move hid_state)
@@ -400,39 +580,86 @@ test "run_engine_loop processes commands with EngineSender" {
         defer drop_clk_mu(move clk_state)
 
         provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
-            let eng = make_engine_at(td.path(), [])
-            let cmd_ch: std.sync.Channel<PendingCommand> = std.sync.Channel.new(16u64)
-            defer std.sync.Channel.close_drain(move cmd_ch) { move pc => PendingCommand.release(move pc) }
-            let msg_ch: std.sync.Channel<Message> = std.sync.Channel.new(16u64)
-            defer std.sync.Channel.release(move msg_ch)
-            let ev_ch: std.sync.Channel<Event> = std.sync.Channel.new(64u64)
-            defer std.sync.Channel.release(move ev_ch)
-            let sender = EngineSender.new(cmd_ch.sink())
-            defer EngineSender.release(move sender)
-            let ev_sink = ev_ch.sink()
-            defer std.sync.Sink.release(move ev_sink)
+            let (port, requests) = make_test_handler_port("custom.act", false)
+            defer std.sync.Channel.release(move requests)
+            let eng = make_engine_at(td.path(), [move port])
+            let first = eng.active_location().binding_id(oc.core.ControlId.new(.Key, 1u8), .Press)
+            let second = eng.active_location().binding_id(oc.core.ControlId.new(.Key, 2u8), .Press)
+            assert eng.command(.SetBinding { binding: first, action: .Some(Action.new("custom.act")) })
+            assert requests_in(requests) == ["appear key 1"]
+            assert eng.command(.SetBinding { binding: second, action: .Some(Action.new("custom.act")) })
+            assert requests_in(requests) == ["appear key 2"]
 
-            let reply = sender.send_with_result(.AddPage { copy_of: .None })
-            defer std.sync.Channel.release(move reply)
-            let stop_reply = sender.send_with_result(.Stop)
-            defer std.sync.Channel.release(move stop_reply)
+            // An edit of a title, a new name of a page, and a move of a different page.
+            assert eng.command(.SetLabel { surface: oc.core.SurfaceId.new(.KeyFace, 1u8), label: .Some("T") })
+            assert eng.command(.RenamePage { page: 0u64, name: "Start" })
+            assert requests_in(requests).is_empty()
 
-            run_engine_loop(move eng, cmd_ch, msg_ch, ev_sink)
+            // An undo puts a different page in place of the page, thus its bindings start again.
+            assert eng.command(.Undo)
+            assert requests_in(requests) == ["disappear key 1", "disappear key 2", "appear key 1", "appear key 2"]
+            assert eng.command(.RemoveFolder { folder: 5u64 })
+            assert requests_in(requests).is_empty()
 
-            assert reply.try_recv() == .Ok(.Ok(()))
-            assert stop_reply.try_recv() == .Ok(.Ok(()))
+            assert eng.command(.AddPage { copy_of: .None })
+            assert requests_in(requests) == ["disappear key 1", "disappear key 2"]
+            assert eng.command(.SelectPage { page: 0u64 })
+            assert requests_in(requests) == ["appear key 1", "appear key 2"]
+            let _ = eng.finish()
+        }
+    }
+}
 
-            let saw_pages = false
-            loop {
-                match ev_ch.try_recv() {
-                    .Ok(.Pages { names, .. }) => {
-                        if names.len() == 2u64 { saw_pages = true }
-                    },
-                    .Ok(_) => {},
-                    .Err(_) => break,
-                }
+test "a locked Mac keeps the device dark" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("oc-eng-lock-")?
+        defer drop_tempdir_e(move td)
+        let h = oc.core.FakeHidState.new()
+        h.devices = [make_test_found()]
+        let hid_state = std.sync.Mutex.new(move h)
+        defer drop_hid_mu(move hid_state)
+        let clk_state = std.sync.Mutex.new(oc.core.FakeClockState.new())
+        defer drop_clk_mu(move clk_state)
+
+        provide { oc.core.HidTransport.Fake(hid_state), oc.core.SleepClock.Fake(clk_state), TextRenderer.Bitmap } {
+            let (port, requests) = make_test_handler_port("custom.act", false)
+            defer std.sync.Channel.release(move requests)
+            let eng = make_engine_at(td.path(), [move port])
+            let key = eng.active_location().binding_id(oc.core.ControlId.new(.Key, 1u8), .Press)
+            assert eng.command(.SetBinding { binding: key, action: .Some(Action.new("custom.act")) })
+            let _ = requests_in(requests)
+            eng.poll(5u64)
+            assert eng.link.is_connected()
+
+            assert eng.command(.PowerNotice(.Locked))
+            assert eng.power.state == .ScreenOff
+            // An action, the window, and a press of a key do not light it.
+            eng.handler_message(.Engine(.DeviceDisplay(.Awake)))
+            assert eng.command(.WakeDevice)
+            for state in [1u8, 0u8] {
+                hid_state.with { s => s.inputs.push(make_press_report(0x01u8, state)) }
+                eng.poll(5u64)
             }
-            assert saw_pages
+            assert eng.power.state == .ScreenOff
+            assert requests_in(requests).is_empty()
+
+            // The device gets the images of the edits when the user unlocks the Mac.
+            hid_state.with { s => s.writes = [] }
+            assert eng.command(.SetLabel { surface: oc.core.SurfaceId.new(.KeyFace, 1u8), label: .Some("New") })
+            assert hid_state.with { s => s.writes.len() } == 0u64
+            assert eng.command(.PowerNotice(.Unlocked))
+            assert eng.power.state == .Awake
+            assert !eng.needs_draw
+            assert hid_state.with { s => s.writes.len() } > 10u64
+
+            // An action can make the device dark, and the next press lights it.
+            eng.handler_message(.Engine(.DeviceDisplay(.ScreenOff)))
+            assert eng.power.state == .ScreenOff
+            hid_state.with { s => s.inputs.push(make_press_report(0x01u8, 1u8)) }
+            eng.poll(5u64)
+            assert eng.power.state == .Awake
+            assert requests_in(requests).is_empty()
+            let _ = eng.finish()
         }
     }
 }

@@ -84,7 +84,7 @@ priv fn log_event(ev: oc.engine.Event) needs { std.sys.Stdio, oc.actions.WallClo
         .Connected => log(LOG_CONNECTED),
         .Disconnected => log(LOG_DISCONNECTED),
         .Firmware(.Some(v)) => log("Firmware ${v}."),
-        .Problem(text) => log(text),
+        .Problem(text) | .Log(text) => log(text),
         _ => {},
     }
 }
