@@ -134,7 +134,10 @@ You can also do these steps:
   be selected, and no text field must have the focus.
 
 OpenCraft accepts PNG, JPEG, BMP, WebP, and TIFF files. A different file
-shows a message above the status bar.
+shows a message above the status bar. With **Image file…**, you can also
+select a GIF file. A device that keeps the frames of an animation shows an
+animated GIF as an animation. Each other device, for example the N4 Pro,
+shows its first frame.
 
 ![Key 1 and key 2 with an image, and the Appearance section of key 2](images/key-image.png)
 

@@ -181,21 +181,30 @@ priv fn upload_painted(mut sh: ui.Window, move img: image.Image) -> u32 needs { 
     id.raw
 }
 
-/// Upload the painted controller of the active appearance, and release the previous one.
+/// Upload the painted controller of the active appearance and of the model of the layout, and
+/// release the previous one. A different model with the same appearance paints only the deck.
 priv fn upload_rig_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost, std.tasks.Tasks, oc.sys.Native } {
     let mode = s.theme_mode
-    if s.rig_textures.mode == .Some(mode) { return }
+    let shape = s.rig_shape()
     let old = s.rig_textures
-    for id in [old.deck, old.knob, old.knob_lit, old.preview, old.backdrop] {
-        if id != 0u32 { sh.release_image(ui.ImageId { raw: id }) }
-    }
-    s.rig_textures = RigTextures {
-        mode: .Some(mode),
-        deck: upload_painted(mut sh, paint_deck(mode)),
-        knob: upload_painted(mut sh, paint_knob(mode, false)),
-        knob_lit: upload_painted(mut sh, paint_knob(mode, true)),
-        preview: upload_painted(mut sh, paint_preview_tile(mode)),
-        backdrop: upload_painted(mut sh, paint_backdrop(mode)),
+    if old.mode == .Some(mode) && old.shape == shape { return }
+    if old.mode == .Some(mode) {
+        if old.deck != 0u32 { sh.release_image(ui.ImageId { raw: old.deck }) }
+        s.rig_textures.deck = upload_painted(mut sh, paint_deck(mode, shape))
+        s.rig_textures.shape = shape
+    } else {
+        for id in [old.deck, old.knob, old.knob_lit, old.preview, old.backdrop] {
+            if id != 0u32 { sh.release_image(ui.ImageId { raw: id }) }
+        }
+        s.rig_textures = RigTextures {
+            mode: .Some(mode),
+            shape,
+            deck: upload_painted(mut sh, paint_deck(mode, shape)),
+            knob: upload_painted(mut sh, paint_knob(mode, false)),
+            knob_lit: upload_painted(mut sh, paint_knob(mode, true)),
+            preview: upload_painted(mut sh, paint_preview_tile(mode)),
+            backdrop: upload_painted(mut sh, paint_backdrop(mode)),
+        }
     }
     for i in 0u64..s.surfaces.len() { s.surfaces[i].dirty = true }
 }
@@ -246,7 +255,7 @@ priv fn upload_dirty_textures(
     mut sh: ui.Window,
 ) -> bool needs { std.sys.Fs, oc.engine.TextRenderer, ui.WindowHost } {
     let mode = s.theme_mode
-    let rig = deck_rig(mode)
+    let rig = deck_rig(mode, s.rig_shape())
     let p = palette_for(mode)
     let changed = upload_preview_icon(mut s, mut eng, mut sh)
     for i in 0u64..s.surfaces.len() {
@@ -264,7 +273,7 @@ priv fn upload_dirty_textures(
             stroke: if slot.is_bar { "1.35" } else if mode == .Dark { "1.3" } else { "1.15" },
             outline: mode == .Light || slot.is_bar,
         })
-        let img = paint_surface(slot, mode, face, look)
+        let img = paint_surface(slot, rig, mode, face, look)
         let prev = match s.surfaces[i].texture {
             .Some(t) => ui.ImageId { raw: t.id },
             .None => ui.ImageId.none(),
@@ -427,6 +436,7 @@ priv fn run_gui_app(
     assets_dir: str,
     login: bool,
     no_device: bool,
+    streams: view std.sync.Mutex<oc.core.StreamDevices>,
 ) -> u8 needs {
     std.sys.Fs,
     std.sys.Env,
@@ -434,6 +444,7 @@ priv fn run_gui_app(
     std.sys.Unix,
     std.sys.Net,
     oc.core.HidTransport,
+    oc.core.ByteStream,
     oc.core.SleepClock,
     oc.engine.TextRenderer,
     oc.actions.SystemHost,
@@ -478,12 +489,32 @@ priv fn run_gui_app(
     let port = oc.engine.HandlerPort.new(oc.actions.ActionDispatcher.kinds(), req_ch.sink())
     let dispatcher = oc.actions.ActionDispatcher.new()
 
+    // The keys from a program have a handler of their own, with a socket for the programs.
+    let live_ch: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
+    defer std.sync.Channel.release(move live_ch)
+    let live_port = oc.engine.HandlerPort.new(oc.programs.LiveKeys.kinds(), live_ch.sink())
+    let live_start: Vec<oc.engine.Message> = []
+    let live = oc.programs.LiveKeys.open(oc.programs.live_keys_socket_path(), mut live_start)
+    defer live.close()
+    // The displays that a device draws by itself, with their sockets for other programs. A
+    // user with no such device has none.
+    let display_problems: Vec<str> = []
+    let displays = oc.programs.DisplayHosts.open(streams, mut display_problems)
+    defer displays.close()
+    for text in move display_problems {
+        live_start.push(.Problem(move text))
+    }
+
     let link = oc.core.Link.new()
     if no_device {
         let _stopped = try { link.stop()? }
     }
-    let default_model = oc.core.descriptors()[0u64]
-    let eng = oc.engine.Engine.new(move link, move pdir, default_model, move icons, [move port])
+    // The model of the last device that connected (decision 0039).
+    let default_model = oc.engine.start_descriptor(pdir)
+    let eng = oc.engine.Engine.new(move link, move pdir, default_model, move icons, [move port, move live_port])
+    for msg in move live_start {
+        eng.handler_message(move msg)
+    }
     let mirror = oc.control.Mirror.new()
     let picker_icons: Option<oc.engine.IconSet> = .None
 
@@ -582,6 +613,7 @@ priv fn run_gui_app(
                 .Ok(req) => {
                     let replies = dispatcher.handle_request(req)
                     for rep in move replies {
+                        displays.note_message(rep, mirror, streams)
                         eng.handler_message(move rep)
                     }
                     dirty = true
@@ -589,10 +621,31 @@ priv fn run_gui_app(
                 .Err(_) => break,
             }
         }
+        // The keys from a program: the requests of the engine, and then what the programs sent.
+        loop {
+            match live_ch.try_recv() {
+                .Ok(req) => {
+                    let replies = live.handle_request(move req)
+                    for rep in move replies {
+                        displays.note_message(rep, mirror, streams)
+                        eng.handler_message(move rep)
+                    }
+                    dirty = true
+                },
+                .Err(_) => break,
+            }
+        }
+        let live_replies = live.poll()
+        for rep in move live_replies {
+            displays.note_message(rep, mirror, streams)
+            eng.handler_message(move rep)
+            dirty = true
+        }
         if dirty || now_ns >= last_tick_ns + 250_000_000u64 {
             last_tick_ns = now_ns
             let tick_replies = dispatcher.tick(now_ns)
             for rep in move tick_replies {
+                displays.note_message(rep, mirror, streams)
                 eng.handler_message(move rep)
                 dirty = true
             }
@@ -606,6 +659,25 @@ priv fn run_gui_app(
             }
             if drain_engine_events(mut eng, mut mirror, mut state, now_ns) {
                 dirty = true
+            }
+        }
+
+        // The displays that a device draws by itself are one more shell: they get the facts of
+        // the engine events, and their choices are engine commands.
+        if !displays.is_empty() {
+            displays.set_facts(mirror, streams)
+            let chosen = displays.turn(mirror, streams)
+            if !chosen.is_empty() {
+                for cmd in move chosen {
+                    let _keep = eng.command(move cmd)
+                }
+                if drain_engine_events(mut eng, mut mirror, mut state, now_ns) {
+                    dirty = true
+                }
+            }
+            let notes = streams.with { s => s.take_notes() }
+            for note in notes {
+                err_line("A note from the device ${note}")
             }
         }
 
@@ -753,6 +825,11 @@ priv fn run_gui_app(
             upload_rig_textures(mut state, mut sh)
             dirty = true
         }
+        // The layout of a different model needs the picture of its deck.
+        if state.rig_shape() != state.rig_textures.shape {
+            upload_rig_textures(mut state, mut sh)
+            dirty = true
+        }
         if state.expire_highlights(now_ns) {
             dirty = true
         }
@@ -799,6 +876,8 @@ pub fn main() -> u8 {
         oc.hid.Native,
         oc.hid.HidTransport.Live,
         oc.hid.SleepClock.Live,
+        oc.stream.Native,
+        oc.stream.ByteStream.Live,
         oc.text.Native,
         oc.text.TextRenderer.CoreText,
         oc.sys.Native,
@@ -840,12 +919,22 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let icon_names: Vec<str> = []
     for ic in icons.icons { icon_names.push(ic.name.clone()) }
 
-    // Use an isolated temporary profiles directory per theme so Scheme A and Scheme B render authentically.
-    let tmp_profiles = if mode == .Light {
-        "/tmp/opencraft-headless-profiles-light"
-    } else {
-        "/tmp/opencraft-headless-profiles"
+    // `--model <model>` draws the window for that model of the descriptor table. With no such
+    // option, or with a model that the table does not have, it is the first model.
+    let all_models = oc.core.descriptors()
+    let default_model = all_models[0u64].clone()
+    for d in all_models {
+        if flag_value(args, "--model") == .Some(d.model.clone()) {
+            default_model = d.clone()
+            break
+        }
     }
+    let is_first_model = default_model.model == all_models[0u64].model
+
+    // Use an isolated temporary profiles directory per theme so Scheme A and Scheme B render authentically.
+    let theme_part = if mode == .Light { "-light" } else { "" }
+    let model_part = if is_first_model { "" } else { "-${default_model.model}" }
+    let tmp_profiles = "/tmp/opencraft-headless-profiles${model_part}${theme_part}"
     let _mk: Option<()> = try { std.sys.Fs.make_dir_all(tmp_profiles)? }
     let pdir = oc.engine.ProfilesDir.new(tmp_profiles)
     let had_profiles = pdir.has_profiles()
@@ -857,7 +946,6 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
 
     let link = oc.core.Link.new()
     let _stopped = try { link.stop()? }
-    let default_model = oc.core.descriptors()[0u64]
     let eng = oc.engine.Engine.new(move link, move pdir, default_model, move icons, [move port])
     let mirror = oc.control.Mirror.new()
 
@@ -881,7 +969,17 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let _e0 = drain_engine_events(mut eng, mut mirror, mut state, now0)
 
     // Load Everyday Mac starter profile once so real key artwork renders via CoreText + Lucide.
-    if !had_profiles {
+    // The starter profiles are for the first model. A different model gets a title on each key.
+    if !is_first_model {
+        if !had_profiles {
+            for surf in default_model.surfaces {
+                if surf.id.kind == .KeyFace {
+                    let _k = eng.command(.SetLabel { surface: surf.id, label: .Some("Key ${surf.id.number}") })
+                }
+            }
+            let _e1 = drain_engine_events(mut eng, mut mirror, mut state, now0)
+        }
+    } else if !had_profiles {
         for st in state.starters {
             if st.id == "everyday-mac" {
                 let parsed = try { oc.engine.profile_from_text(st.toml_text.clone())? }
@@ -1002,6 +1100,26 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     0u8
 }
 
+priv fn drop_stream_devices(move m: std.sync.Mutex<oc.core.StreamDevices>) {
+    let _ = std.sync.Mutex.into_inner(move m)
+}
+
+/// The devices that are not HID devices: each model on a stream that has an address in its
+/// environment variable. See `oc.core.StreamLink`.
+pub fn stream_devices_from_env() -> oc.core.StreamDevices needs { std.sys.Env } {
+    let out = oc.core.StreamDevices.new()
+    for d in oc.core.descriptors() {
+        if d.stream is .Some(link) {
+            if std.sys.Env.var(link.address_variable) is .Some(text) {
+                if !text.trim().is_empty() {
+                    out.add(d, text)
+                }
+            }
+        }
+    }
+    out
+}
+
 priv fn run_cli_or_app() -> u8 needs {
     std.sys.Fs,
     std.sys.Env,
@@ -1009,6 +1127,7 @@ priv fn run_cli_or_app() -> u8 needs {
     std.sys.Unix,
     std.sys.Net,
     oc.core.HidTransport,
+    oc.core.ByteStream,
     oc.core.SleepClock,
     oc.engine.TextRenderer,
     oc.actions.SystemHost,
@@ -1066,11 +1185,17 @@ priv fn run_cli_or_app() -> u8 needs {
             let login = login_start(args)
             let no_device = is_no_device_env(std.sys.Env.var("OPENCRAFT_NO_DEVICE")) || has_flag(args, "--no-device")
             if no_device {
+                let streams = std.sync.Mutex.new(oc.core.StreamDevices.new())
+                defer drop_stream_devices(move streams)
                 provide { HidTransport.Disabled } {
-                    run_gui_app(profiles_dir, config_dir, home, assets_dir, login, true)
+                    run_gui_app(profiles_dir, config_dir, home, assets_dir, login, true, streams)
                 }
             } else {
-                run_gui_app(profiles_dir, config_dir, home, assets_dir, login, false)
+                let streams = std.sync.Mutex.new(stream_devices_from_env())
+                defer drop_stream_devices(move streams)
+                provide { oc.core.HidTransport.WithStreams(streams) } {
+                    run_gui_app(profiles_dir, config_dir, home, assets_dir, login, false, streams)
+                }
             }
         },
     }

@@ -96,7 +96,8 @@ variable `OPENCRAFT_NO_DEVICE` set, the engine does not look for a device.
 
 `--headless-render <file.png>` draws one frame of the window to a file. It
 uses its own profile, opens no window, and uses no device. `--theme light`
-gives the light theme.
+gives the light theme. `--model <model>` draws the window for a different
+model of the descriptor table, for example `--model macrodeck`.
 
 CI runs these checks on each pull request. Run them before you push. No
 device is necessary.
@@ -115,12 +116,14 @@ To make a signed application bundle, use
 ```
 pkg/core/     device descriptors, protocol, input decoding, connection
 pkg/hid/      USB HID transport of macOS
+pkg/stream/   serial ports and TCP connections of macOS, for a device on a stream of bytes
 pkg/probe/    opencraft-probe, the hardware bring-up tool
 pkg/engine/   profile, bindings, handler interface, surface images, device owner
 pkg/text/     label text with Core Text
 pkg/actions/  built-in action handlers
 pkg/sys/      macOS functions: keys, sound, menu bar item, lock
 pkg/control/  control socket, opencraft ctl, and the MCP server
+pkg/programs/ sockets for other programs of the user: the keys from a program, and a display that a device draws
 pkg/app/      opencraft, the window and the main program
 assets/       icons, starter profiles, ready profiles, the application icon
 skills/       the skill for agents

@@ -1,0 +1,578 @@
+namespace oc.programs
+
+// The host of a display that a device draws by itself.
+//
+// Some device models have a display that is not a surface: the device draws it by itself, and
+// the engine does not operate it (`oc.core.OwnDisplay`). The display shows what the computer
+// knows: the profiles, the pages, and what each knob does. This host gives it those facts, and
+// it gives the choices of the user on the display back. Thus the display is one more shell of
+// the engine, as the window and the menu bar are: it gets what the engine events say, and its
+// choices are engine commands.
+//
+// The facts
+//
+// The owner gives the facts as `HostFacts`, which `host_facts` makes from the mirror of the
+// engine events. The host sends a display message only for a fact that changed:
+//
+// - `profiles<TAB>n=N<TAB>active=I<TAB>p0=NAME…`: the names of the profiles.
+// - `pages<TAB>n=N<TAB>active=I<TAB>g0=NAME…`: the names of the pages of the active profile.
+// - `knob<TAB>i=N<TAB>name=NAME<TAB>value=V<TAB>text=TEXT`: what knob N does, and the last
+//   feedback of its action. With `<TAB>show=1` at the end, the display shows the readout of
+//   the knob now.
+//
+// The device forgets the facts when its display starts again. It then sends the display event
+// `hello`, and the host sends each fact again.
+//
+// The choices
+//
+// The display events `profile N` and `page N` are `DisplayRequest`s: the owner makes an engine
+// command from each one.
+//
+// The socket for other programs
+//
+// A program on the computer, for example a program that reads the weather, can give the
+// display more facts to show. The engine holds the connection to the device, so that program
+// cannot write to the device. It connects to the socket of this host, which is that of
+// `LineServer`: a Unix domain stream socket for the user only. Its path is the value of the
+// environment variable of the display (`OwnDisplay.socket_variable`), or else
+// `OwnDisplay.socket_name` in the directory for temporary files of the user.
+//
+// From a program to the host:
+//
+// - A line is one display message. The device gets it with no change. A line of more than
+//   `oc.core.DISPLAY_MESSAGE_LIMIT` bytes is dropped.
+// - `!cover <hexadecimal digits>` is the cover picture of the display: the bytes of a JPEG or
+//   a PNG, `COVER_LIMIT` bytes at most.
+//
+// From the host to each program:
+//
+// - `pad on`: the device is ready for display messages. The program then sends each fact that
+//   it has. A program that connects while the device is ready gets this line immediately.
+// - `pad off`: the connection to the device is gone.
+// - `event <text>`: one display event of the device.
+//
+// While the device is not ready, the host drops the lines of the programs.
+//
+// No thread
+//
+// The host has no thread and does not wait for a program. The owner calls `DisplayHost.turn`
+// again and again, between the calls of the engine. Thus no write of the host is between the
+// header and the data of a transfer of the engine.
+
+/// The line that starts with this text carries the cover picture.
+pub const COVER_PREFIX: str = "!cover"
+
+/// The largest cover picture, in bytes: the largest picture that a device takes.
+pub const COVER_LIMIT: u64 = 131072u64
+
+/// The longest line that the host reads: a cover picture of the largest size, as 2
+/// hexadecimal digits for each byte.
+priv const DISPLAY_LINE_LIMIT: u64 = 6u64 + 1u64 + 2u64 * COVER_LIMIT
+
+/// The host keeps this number of lines for the device. More lines are dropped.
+priv const QUEUE_LIMIT: u64 = 256u64
+
+/// One turn moves this number of lines to the device, so that the lines cannot hold the
+/// input.
+priv const LINES_FOR_ONE_TURN: u64 = 16u64
+
+/// The kinds of line of a program.
+@derive(Eq, Show)
+pub enum DisplayLine {
+    /// One display message.
+    Message(str),
+    /// The cover picture: the bytes of a JPEG or a PNG.
+    Cover(Vec<u8>),
+    /// A line that the device cannot take: it is dropped.
+    Dropped,
+}
+
+priv fn hex_value(digit: u8) -> Option<u8> {
+    if digit >= 48u8 && digit <= 57u8 {
+        .Some(digit - 48u8)
+    } else if digit >= 97u8 && digit <= 102u8 {
+        .Some(digit - 87u8)
+    } else if digit >= 65u8 && digit <= 70u8 {
+        .Some(digit - 55u8)
+    } else {
+        .None
+    }
+}
+
+/// The bytes that the hexadecimal digits `text` give. `.None`: `text` is not pairs of
+/// hexadecimal digits.
+priv fn bytes_of_hex(text: str) -> Option<Vec<u8>> {
+    if text.len() % 2u64 != 0u64 {
+        return .None
+    }
+    let out: Vec<u8> = Vec.with_capacity(text.len() / 2u64)
+    let i: u64 = 0u64
+    while i < text.len() {
+        let .Some(hi) = hex_value(text.byte(i)) else { return .None }
+        let .Some(lo) = hex_value(text.byte(i + 1u64)) else { return .None }
+        out.push((hi << 4u8) | lo)
+        i += 2u64
+    }
+    .Some(move out)
+}
+
+/// Read one line of a program.
+pub fn parse_display_line(line: str) -> DisplayLine {
+    if line.starts_with(COVER_PREFIX) {
+        let rest = line[COVER_PREFIX.len()..line.len()].trim()
+        return match bytes_of_hex(rest) {
+            .Some(data) if !data.is_empty() && data.len() <= COVER_LIMIT => .Cover(move data),
+            _ => .Dropped,
+        }
+    }
+    if line.is_empty() || line.len() > oc.core.DISPLAY_MESSAGE_LIMIT {
+        .Dropped
+    } else {
+        .Message(line.clone())
+    }
+}
+
+/// What the engine knows, for a display that a device draws by itself.
+@derive(Eq, Show)
+pub struct HostFacts {
+    /// The names of the profiles of the model, in the sequence of the list.
+    pub profiles: Vec<str>,
+    /// The index of the active profile in `profiles`.
+    pub active_profile: Option<u64>,
+    /// The names of the pages of the active profile, in their sequence.
+    pub pages: Vec<str>,
+    /// The index of the active page.
+    pub active_page: u64,
+    /// For each knob of the model: its number (from 1), and the name of the kind of its action.
+    /// An empty name: the knob does nothing.
+    pub knobs: Vec<(u8, str)>,
+}
+
+/// The name of the kind of the action of the knob `control` on the active page: that of its
+/// turn to the right, of its turn to the left, or of its push, the first one that it has.
+priv fn knob_name(mirror: oc.control.Mirror, control: oc.core.ControlId) -> str {
+    let gestures: [oc.engine.GestureKind; 3] = [.TurnRight, .TurnLeft, .Push]
+    for gesture in gestures {
+        for state in mirror.bindings {
+            if state.binding.control != control || state.binding.gesture != gesture {
+                continue
+            }
+            let .Some(action) = state.action else { continue }
+            for kind in mirror.kinds {
+                if kind.kind == action.kind { return kind.name.clone() }
+            }
+            return action.kind.clone()
+        }
+    }
+    ""
+}
+
+/// The facts that the mirror of the engine events has.
+pub fn host_facts(mirror: oc.control.Mirror) -> HostFacts {
+    let profiles: Vec<str> = []
+    let active_profile: Option<u64> = .None
+    for i in 0u64..mirror.profiles.len() {
+        if mirror.profiles[i].id == mirror.active_profile { active_profile = .Some(i) }
+        profiles.push(mirror.profiles[i].name.clone())
+    }
+    let knobs: Vec<(u8, str)> = []
+    if mirror.layout is .Some(layout) {
+        for control in layout.controls {
+            if control.id.kind == .Knob {
+                knobs.push((control.id.number, knob_name(mirror, control.id)))
+            }
+        }
+    }
+    HostFacts {
+        profiles: move profiles,
+        active_profile,
+        pages: mirror.page_names.clone(),
+        active_page: mirror.location.page,
+        knobs: move knobs,
+    }
+}
+
+/// One choice of the user on the display.
+@derive(Copy, Eq, Show)
+pub enum DisplayRequest {
+    /// Make the profile at this index of `HostFacts.profiles` the active profile.
+    SelectProfile(u64),
+    /// Make the page at this index of `HostFacts.pages` the active page.
+    SelectPage(u64),
+}
+
+/// The engine command for `request`: the same command as a shell gives. `.None`: the list
+/// does not have the index.
+pub fn display_command(request: DisplayRequest, mirror: oc.control.Mirror) -> Option<oc.engine.Command> {
+    match request {
+        .SelectProfile(index) => {
+            if index < mirror.profiles.len() {
+                .Some(.SelectProfile { profile: mirror.profiles[index].id.clone() })
+            } else {
+                .None
+            }
+        },
+        .SelectPage(index) => {
+            if index < mirror.page_names.len() { .Some(.SelectPage { page: index }) } else { .None }
+        },
+    }
+}
+
+/// Read one display event: `profile N` or `page N`.
+pub fn parse_display_event(text: str) -> Option<DisplayRequest> {
+    let words: Vec<str> = []
+    for part in text.split(" ") {
+        let word = part.trim()
+        if !word.is_empty() { words.push(move word) }
+    }
+    if words.len() < 2u64 {
+        return .None
+    }
+    let index = try { std.num.parse_u64(words[1])? } catch { _ => return .None }
+    match words[0] {
+        "profile" => .Some(.SelectProfile(index)),
+        "page" => .Some(.SelectPage(index)),
+        _ => .None,
+    }
+}
+
+/// What the display shows for one knob.
+priv struct KnobFact {
+    number: u8,
+    name: str,
+    text: str,
+    level: Option<u8>,
+}
+
+priv fn KnobFact.message(k: KnobFact, show: bool) -> str {
+    oc.core.display_knob_message(k.number, k.name, k.level, k.text, show)
+}
+
+priv fn send_message(streams: view std.sync.Mutex<oc.core.StreamDevices>, model: str, message: str) needs { oc.core.ByteStream, oc.core.SleepClock } fails { oc.core.DeviceError } {
+    streams.with { s => s.send_display(model, message)? }
+}
+
+priv fn send_cover(streams: view std.sync.Mutex<oc.core.StreamDevices>, model: str, data: [u8]) needs { oc.core.ByteStream, oc.core.SleepClock } fails { oc.core.DeviceError } {
+    streams.with { s => s.send_cover(model, data)? }
+}
+
+/// The host of the display of one device model. See the top of this file.
+pub linear struct DisplayHost {
+    /// The model identifier of the device.
+    model: str,
+    display: oc.core.OwnDisplay,
+    server: LineServer,
+    /// The lines of the programs that wait for the device.
+    lines: std.VecDeque<str>,
+    /// True while the device is ready for display messages.
+    on: bool,
+    /// True: the device does not have the facts of this host.
+    lost_facts: bool,
+    /// The last display message for the profiles, and for the pages.
+    profiles: Option<str>,
+    pages: Option<str>,
+    /// The active profile and the active page of the last facts.
+    place: (Option<u64>, u64),
+    knobs: Vec<KnobFact>,
+}
+
+/// The path of the socket of `display`: the value of its environment variable, or else its
+/// socket name in the directory for temporary files of the user.
+pub fn display_socket_path(display: oc.core.OwnDisplay) -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty(display.socket_variable) {
+        .Some(path) => path,
+        .None => std.path.join(std.sys.temp_dir(), display.socket_name),
+    }
+}
+
+priv fn DisplayHost.with_server(model: str, display: oc.core.OwnDisplay, move server: LineServer) -> DisplayHost {
+    DisplayHost {
+        model: model.clone(),
+        display: display.clone(),
+        server: move server,
+        lines: std.VecDeque.new<str>(),
+        on: false,
+        lost_facts: true,
+        profiles: .None,
+        pages: .None,
+        place: (.None, 0u64),
+        knobs: [],
+    }
+}
+
+/// The host for the display `display` of the model `model`, with no socket: only the engine
+/// talks to the display.
+pub fn DisplayHost.without_socket(model: str, display: oc.core.OwnDisplay) -> DisplayHost {
+    DisplayHost.with_server(model, display, LineServer.without_socket())
+}
+
+/// The host for the display `display` of the model `model`, with its socket at `path`. If it
+/// cannot make the socket, it puts the cause in `problems` and operates with no socket.
+pub fn DisplayHost.open(model: str, display: oc.core.OwnDisplay, path: str, mut problems: Vec<str>) -> DisplayHost needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let opened = try { LineServer.open(path, DISPLAY_LINE_LIMIT)? }
+    match move opened {
+        .Ok(server) => DisplayHost.with_server(model, display, move server),
+        .Err(e) => {
+            problems.push(
+                "Cannot make the socket for the display of the device ${model} at ${path}: ${e.kind.message()}. Other programs cannot use the display.",
+            )
+            DisplayHost.without_socket(model, display)
+        },
+    }
+}
+
+/// Close the socket and each connection, and remove the socket file.
+pub fn DisplayHost.close(move h: DisplayHost) needs { std.sys.Fs, std.sys.Net } {
+    let DisplayHost { server, .. } = move h
+    server.close()
+}
+
+/// The path of the socket file. Empty: the host has no socket.
+pub fn DisplayHost.socket_path(h: DisplayHost) -> str {
+    h.server.path()
+}
+
+/// True while the device is ready for display messages.
+pub fn DisplayHost.is_on(h: DisplayHost) -> bool {
+    h.on
+}
+
+/// Send one display message of this host. If the device does not take it, the device gets
+/// each fact again later.
+priv fn DisplayHost.show(mut h: DisplayHost, streams: view std.sync.Mutex<oc.core.StreamDevices>, message: str) needs { oc.core.ByteStream, oc.core.SleepClock } {
+    if !h.on || h.lost_facts {
+        // The device gets the fact with the others.
+        return
+    }
+    let sent = try { send_message(streams, h.model, message)? }
+    if sent is .Err(_) {
+        h.lost_facts = true
+    }
+}
+
+/// Give the facts of the engine. The device gets a display message for each fact that
+/// changed.
+pub fn DisplayHost.set_facts(mut h: DisplayHost, facts: HostFacts, streams: view std.sync.Mutex<oc.core.StreamDevices>) needs { oc.core.ByteStream, oc.core.SleepClock } {
+    let profiles = oc.core.display_list_message(h.display, "profiles", "p", facts.profiles, facts.active_profile)
+    let same_profiles = match h.profiles {
+        .Some(old) => old == profiles,
+        .None => false,
+    }
+    if !same_profiles {
+        h.profiles = .Some(profiles.clone())
+        h.show(streams, profiles)
+    }
+    let pages = oc.core.display_list_message(h.display, "pages", "g", facts.pages, .Some(facts.active_page))
+    let same_pages = match h.pages {
+        .Some(old) => old == pages,
+        .None => false,
+    }
+    if !same_pages {
+        h.pages = .Some(pages.clone())
+        h.show(streams, pages)
+    }
+    // A knob on a different page has no value yet, and a different action has none.
+    let place = (facts.active_profile, facts.active_page)
+    let moved = place != h.place
+    h.place = place
+    let knobs: Vec<KnobFact> = []
+    for pair in facts.knobs {
+        let name = oc.core.display_field(pair.1, h.display.name_limit)
+        let old: Option<KnobFact> = for k in h.knobs {
+            if k.number == pair.0 { break .Some(k.clone()) }
+        } else {
+            .None
+        }
+        let fact = match move old {
+            .Some(k) if !moved && k.name == name => {
+                knobs.push(move k)
+                continue
+            },
+            _ => KnobFact { number: pair.0, name: move name, text: "", level: .None },
+        }
+        h.show(streams, fact.message(false))
+        knobs.push(move fact)
+    }
+    h.knobs = move knobs
+}
+
+/// The feedback of the action of knob `number` (from 1), for example after a turn: a text, and
+/// a value from 0 to 100. The display shows the readout of the knob now.
+pub fn DisplayHost.knob_feedback(mut h: DisplayHost, number: u8, text: Option<str>, level: Option<u8>, streams: view std.sync.Mutex<oc.core.StreamDevices>) needs { oc.core.ByteStream, oc.core.SleepClock } {
+    for i in 0u64..h.knobs.len() {
+        if h.knobs[i].number != number { continue }
+        h.knobs[i].text = match text {
+            .Some(t) => oc.core.display_field(t, h.display.name_limit),
+            .None => "",
+        }
+        h.knobs[i].level = match level {
+            .Some(v) => .Some(std.num.min(v, 100u8)),
+            .None => .None,
+        }
+        let message = h.knobs[i].message(true)
+        h.show(streams, message)
+        return
+    }
+}
+
+/// Send each fact that this host holds. False: the device did not take them all.
+priv fn DisplayHost.send_facts(h: DisplayHost, streams: view std.sync.Mutex<oc.core.StreamDevices>) -> bool needs { oc.core.ByteStream, oc.core.SleepClock } {
+    let messages: Vec<str> = []
+    if h.profiles is .Some(m) { messages.push(m.clone()) }
+    if h.pages is .Some(m) { messages.push(m.clone()) }
+    for k in h.knobs { messages.push(k.message(false)) }
+    for message in messages {
+        let sent = try { send_message(streams, h.model, message)? }
+        if sent is .Err(_) { return false }
+    }
+    true
+}
+
+/// Do the work for the display: take the display events, give the facts again to a device
+/// that lost them, take the lines of the programs, and move some of them to the device.
+/// Returns the choices of the user on the display. The call does not wait for a program.
+pub fn DisplayHost.turn(mut h: DisplayHost, streams: view std.sync.Mutex<oc.core.StreamDevices>) -> Vec<DisplayRequest> needs { oc.core.ByteStream, oc.core.SleepClock, std.sys.Net } {
+    let requests: Vec<DisplayRequest> = []
+    let open = streams.with { s => s.display_is_open(h.model) }
+    if !open {
+        if h.on {
+            h.on = false
+            let _ = h.server.send_all("pad off")
+        }
+        // A device that connects gets each fact. The lines for the old connection go away.
+        h.lost_facts = true
+        h.lines.clear()
+        let _ = h.server.poll()
+        return requests
+    }
+
+    let events = streams.with { s => s.take_display_events(h.model) }
+    for text in events {
+        if text == "hello" || text.starts_with("hello ") {
+            // The display started again.
+            h.lost_facts = true
+        } else if parse_display_event(text) is .Some(request) {
+            requests.push(request)
+        }
+        let _ = h.server.send_all("event ${text}")
+    }
+    if h.lost_facts && h.send_facts(streams) {
+        h.lost_facts = false
+        h.on = true
+        // Each program sends its facts again.
+        let _ = h.server.send_all("pad on")
+    }
+
+    for ev in h.server.poll() {
+        match ev {
+            .Joined { program } => {
+                if h.on {
+                    let _ = h.server.send(program, "pad on")
+                }
+            },
+            .Line { text, .. } => {
+                // With no ready device, and with a full queue, the line is dropped: the
+                // program sends each fact again after `pad on`.
+                if h.on && !text.is_empty() && h.lines.len() < QUEUE_LIMIT {
+                    h.lines.push_back(text.clone())
+                }
+            },
+            .Left { .. } => {},
+        }
+    }
+    if !h.on || h.lost_facts {
+        return requests
+    }
+    for _ in 0u64..LINES_FOR_ONE_TURN {
+        let .Some(line) = h.lines.pop_front() else { break }
+        let sent: Result<(), oc.core.DeviceError> = match parse_display_line(line) {
+            .Message(message) => try { send_message(streams, h.model, message)? },
+            .Cover(data) => try { send_cover(streams, h.model, data)? },
+            .Dropped => .Ok(()),
+        }
+        if sent is .Err(_) {
+            // The link finds a device that is gone. A device that is there gets the facts
+            // again.
+            h.lost_facts = true
+            break
+        }
+    }
+    requests
+}
+
+/// The hosts of the displays of the device models that the user gave an address for. Most
+/// users have no such model: the value is then empty and does nothing.
+pub linear struct DisplayHosts {
+    hosts: Vec<DisplayHost>,
+}
+
+/// No host.
+pub fn DisplayHosts.none() -> DisplayHosts {
+    DisplayHosts { hosts: std.Vec.new_linear<DisplayHost>() }
+}
+
+/// One host for each model of `streams` that has a display of its own, each one with its
+/// socket. A socket that the host cannot make is a text in `problems`.
+pub fn DisplayHosts.open(streams: view std.sync.Mutex<oc.core.StreamDevices>, mut problems: Vec<str>) -> DisplayHosts needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let out = DisplayHosts.none()
+    let displays = streams.with { s => s.displays() }
+    for pair in displays {
+        let path = display_socket_path(pair.1)
+        out.hosts.push_linear(DisplayHost.open(pair.0, pair.1, path, mut problems))
+    }
+    out
+}
+
+/// Close each socket and each connection, and remove the socket files.
+pub fn DisplayHosts.close(move d: DisplayHosts) needs { std.sys.Fs, std.sys.Net } {
+    let DisplayHosts { hosts } = move d
+    std.Vec.drain_with(move hosts) { move h => h.close() }
+}
+
+/// True: no model has a display of its own.
+pub fn DisplayHosts.is_empty(d: DisplayHosts) -> bool {
+    d.hosts.len_linear() == 0u64
+}
+
+/// Give the facts of the mirror of the engine events to each display.
+pub fn DisplayHosts.set_facts(mut d: DisplayHosts, mirror: oc.control.Mirror, streams: view std.sync.Mutex<oc.core.StreamDevices>) needs { oc.core.ByteStream, oc.core.SleepClock } {
+    if d.is_empty() { return }
+    let facts = host_facts(mirror)
+    for i in 0u64..d.hosts.len_linear() {
+        d.hosts[i].set_facts(facts, streams)
+    }
+}
+
+/// Look at a message of an action handler before the engine gets it: the feedback of the
+/// action of a knob, with a text or a level, is a fact for each display. The feedback of a
+/// binding that is not on the active page is ignored, as the engine ignores it.
+pub fn DisplayHosts.note_message(mut d: DisplayHosts, msg: oc.engine.Message, mirror: oc.control.Mirror, streams: view std.sync.Mutex<oc.core.StreamDevices>) needs { oc.core.ByteStream, oc.core.SleepClock } {
+    if d.is_empty() { return }
+    let .Feedback { binding, feedback: .Some(feedback) } = msg else { return }
+    if binding.control.kind != .Knob || (feedback.label.is_none() && feedback.level.is_none()) {
+        return
+    }
+    let visible = for state in mirror.bindings {
+        if state.binding == binding && state.action.is_some() { break true }
+    } else {
+        false
+    }
+    if !visible { return }
+    for i in 0u64..d.hosts.len_linear() {
+        d.hosts[i].knob_feedback(binding.control.number, feedback.label.clone(), feedback.level, streams)
+    }
+}
+
+/// Do the work of each display: see `DisplayHost.turn`. Returns the engine commands for the
+/// choices of the user on the displays.
+pub fn DisplayHosts.turn(mut d: DisplayHosts, mirror: oc.control.Mirror, streams: view std.sync.Mutex<oc.core.StreamDevices>) -> Vec<oc.engine.Command> needs { oc.core.ByteStream, oc.core.SleepClock, std.sys.Net } {
+    let commands: Vec<oc.engine.Command> = []
+    for i in 0u64..d.hosts.len_linear() {
+        for request in d.hosts[i].turn(streams) {
+            if display_command(request, mirror) is .Some(command) {
+                commands.push(move command)
+            }
+        }
+    }
+    commands
+}

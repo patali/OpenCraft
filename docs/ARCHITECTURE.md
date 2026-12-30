@@ -64,7 +64,7 @@ for the same thing.
   |  descriptors, protocol, transport                     |
   +---------------------------+---------------------------+
                               |
-                           USB HID
+              USB HID, or a stream of bytes
 ```
 
 A layer can use the layer below it. A layer cannot use a layer above it.
@@ -83,11 +83,11 @@ at the same time.
 
 | Layer | Package |
 |---|---|
-| Device layer | `pkg/core`, `pkg/hid` (transport of macOS) |
+| Device layer | `pkg/core`, `pkg/hid` (HID transport of macOS), `pkg/stream` (serial ports and TCP connections of macOS) |
 | Probe | `pkg/probe` |
 | Engine | `pkg/engine`, `pkg/text` (label text) |
-| GUI application | `pkg/app`, `pkg/sys` (macOS functions), `pkg/control` (control socket) |
-| Built-in action handlers | `pkg/actions` |
+| GUI application | `pkg/app`, `pkg/sys` (macOS functions), `pkg/control` (control socket), `pkg/programs` (the sockets for other programs of the user) |
+| Built-in action handlers | `pkg/actions`, and the handler of the live keys in `pkg/programs` |
 
 The reason for these packages is in decisions
 [0044](decisions/0044-blood-replaces-rust.md),
@@ -100,9 +100,17 @@ the menu bar item and for the start at login is shell code in `pkg/app` and
 See decisions [0020](decisions/0020-menu-bar-item-and-dock-icon.md) and
 [0021](decisions/0021-start-at-login.md). A different program can control
 OpenCraft through a socket of the shell, when the user permits it. See
-[decision 0040](decisions/0040-control-socket.md). The layout of the window is in
-[decision 0029](decisions/0029-window-layout.md), and its design language is
-in [DESIGN.md](DESIGN.md). The built-in action handlers are not a layer:
+[decision 0040](decisions/0040-control-socket.md). A different program can
+give the look of a key, and get its gestures, through a socket of a built-in
+action handler. See [decision 0047](decisions/0047-live-key-and-its-socket.md).
+A device model can be on a stream of bytes and not on USB HID, and such a
+model can have a display that it draws by itself. See decisions
+[0045](decisions/0045-device-model-on-a-stream-of-bytes.md) and
+[0046](decisions/0046-display-that-a-device-draws.md). The layout of the
+window is in [decision 0029](decisions/0029-window-layout.md), its drawn
+controller is in
+[decision 0049](decisions/0049-drawn-controller-follows-the-layout.md), and
+its design language is in [DESIGN.md](DESIGN.md). The built-in action handlers are not a layer:
 they use only the handler interface of the engine (rule 8).
 
 To add a built-in action kind, add it to a `kinds_*.blood` file of
@@ -119,7 +127,9 @@ These rules stay true in all phases.
 1. **One owner.** Only the engine opens a device. One engine owns one device at
    a time.
 2. **Messages.** A shell sends commands to the engine and receives events from
-   the engine. A shell does not call the device layer.
+   the engine. A shell does not call the device layer. The one exception is
+   the text for a display that a device draws by itself. See
+   [decision 0046](decisions/0046-display-that-a-device-draws.md#5-no-thread-and-one-exception-to-rule-2).
 3. **No window necessary.** The engine can operate when no window is open. This
    rule keeps a background agent possible.
 
@@ -136,7 +146,8 @@ These rules stay true in all phases.
    [kb/macos-permissions.md](kb/macos-permissions.md).
 7. **Tests without hardware.** The transport is behind an interface that has a
    fake implementation. All code above the transport can run in a test with no
-   device.
+   device. A stream of bytes is behind a second interface with a fake
+   implementation.
 
 ### Engine
 
@@ -147,8 +158,9 @@ These rules stay true in all phases.
    [0013](decisions/0013-action-feedback-on-a-surface.md),
    [0014](decisions/0014-action-settings-description.md),
    [0016](decisions/0016-pages-and-engine-requests-from-a-handler.md),
-   [0017](decisions/0017-toggle-and-sequence-actions.md), and
-   [0042](decisions/0042-gesture-timers.md).
+   [0017](decisions/0017-toggle-and-sequence-actions.md),
+   [0042](decisions/0042-gesture-timers.md), and
+   [0047](decisions/0047-live-key-and-its-socket.md).
    - An action has a kind and settings. The kind is an identifier with a
      namespace, for example `opencraft.hotkey`.
    - The engine sends the settings to the handler for that kind and does not
@@ -181,7 +193,9 @@ These rules stay true in all phases.
     [0034](decisions/0034-device-dark-state.md).
 11. **One image, two destinations.** The engine makes the image for a surface
     one time. The device and the GUI show that same image. The GUI does not
-    make its own copy.
+    make its own copy. A device that keeps frames can show an animation of
+    that image: the GUI then shows the still image. See
+    [decision 0048](decisions/0048-animation-on-a-surface.md).
 
 ### Shell
 
@@ -209,5 +223,5 @@ you make one, write a decision record and remove the row.
 | Plug-in protocol, language, package format, and installation | After the first release | Rule 8 keeps this possible. |
 | Compatibility with Stream Deck plug-ins | After the first release | This is a different feature from our own plug-ins. See [kb/prior-art.md](kb/prior-art.md#stream-deck-plug-in-model). The main window has no web view: [decision 0029](decisions/0029-window-layout.md#23-no-web-view-in-the-main-window). |
 | Async runtime | When a need shows | See [decision 0003](decisions/0003-blocking-device-layer.md). |
-| Animation on surfaces | After the first release | |
+| Animation on a surface of a model that keeps no frames | After the first release | [Decision 0048](decisions/0048-animation-on-a-surface.md) is for a model that keeps the frames and shows them by itself. |
 | More device models, Windows, Linux | After the first release | Rule 4 keeps new models low in cost. The procedure for a new model is in [ADDING-A-DEVICE-MODEL.md](ADDING-A-DEVICE-MODEL.md). |

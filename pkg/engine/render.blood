@@ -164,7 +164,70 @@ priv fn mean_color(img: image.Image) -> Color {
     }
 }
 
-priv fn make_base_canvas(size: Size, color: Option<Color>, backdrop: Option<view image.Image>) -> (image.Image, Color) {
+/// The darkest end of a pulse has this part of the light of the fill colour, in percent. A red
+/// of 200 fades to a red of 60, which is clearly darker.
+priv const PULSE_DARK_PERCENT: u64 = 30u64
+
+/// A fill colour with no channel above this value is too dark to fade to a darker colour that
+/// the eye can tell apart: black stays black. Such a colour fades to a lighter colour.
+priv const PULSE_DARK_LIMIT: u8 = 80u8
+
+/// The other end of the pulse of a dark colour adds this value to each channel. Black fades to
+/// a dark grey of 80.
+priv const PULSE_LIGHT_STEP: u64 = 80u64
+
+/// One frame of a pulse. `shade` is how far the frame is from the still image: 0 is the still
+/// image, and 255 is the other end of the pulse (see `pulse_value`). `lighter`: the pulse
+/// fades to a lighter colour, because the tone of the surface is too dark for a darker colour.
+@derive(Copy, Eq, Show)
+priv struct Pulse {
+    shade: u8,
+    lighter: bool,
+}
+
+/// True if the pulse of a surface with the tone `tone` fades to a lighter colour.
+priv fn pulse_goes_lighter(tone: Color) -> bool {
+    tone.r <= PULSE_DARK_LIMIT && tone.g <= PULSE_DARK_LIMIT && tone.b <= PULSE_DARK_LIMIT
+}
+
+/// One channel of a colour in one frame of a pulse. At the shade 0 it is `value`. At the shade
+/// 255 it is the other end of the pulse: `PULSE_DARK_PERCENT` of `value`, or, for `lighter`,
+/// `value` and `PULSE_LIGHT_STEP`.
+priv fn pulse_value(value: u8, pulse: Pulse) -> u8 {
+    let v = value.to_u64()
+    let end = if pulse.lighter {
+        std.num.min(v + PULSE_LIGHT_STEP, 255u64)
+    } else {
+        v * PULSE_DARK_PERCENT / 100u64
+    }
+    let shade = pulse.shade.to_u64()
+    ((v * (255u64 - shade) + end * shade + 127u64) / 255u64).to_u8()
+}
+
+/// The base of a surface, and its tone: the colour that a label must show on.
+///
+/// With `pulse`, the base is that of one frame of a pulse, and the tone is that of the still
+/// image. Thus the label and the icon keep one colour in all frames.
+priv fn make_base_canvas(
+    size: Size,
+    color: Option<Color>,
+    backdrop: Option<view image.Image>,
+    pulse: Option<Pulse>,
+) -> (image.Image, Color) {
+    let (canvas, tone) = still_base_canvas(size, color, backdrop)
+    if pulse is .Some(p) && p.shade != 0u8 {
+        let count = canvas.w.to_u64() * canvas.h.to_u64()
+        for i in 0u64..count {
+            let off = i * 4u64
+            canvas.pixels[off] = pulse_value(canvas.pixels[off], p)
+            canvas.pixels[off + 1u64] = pulse_value(canvas.pixels[off + 1u64], p)
+            canvas.pixels[off + 2u64] = pulse_value(canvas.pixels[off + 2u64], p)
+        }
+    }
+    (move canvas, tone)
+}
+
+priv fn still_base_canvas(size: Size, color: Option<Color>, backdrop: Option<view image.Image>) -> (image.Image, Color) {
     match color {
         .Some(c) => (oc.core.solid_image(size.width, size.height, [c.r, c.g, c.b]), c),
         .None => match backdrop {
@@ -281,7 +344,20 @@ pub fn render_face(
     icons: IconSet,
     backdrop: Option<view image.Image>,
 ) -> image.Image needs { TextRenderer } {
-    let (canvas, tone) = make_base_canvas(size, face.color, backdrop)
+    render_face_pulse(size, face, profile_default, img, icons, backdrop, .None)
+}
+
+/// `render_face` for one frame of a pulse: see `Pulse`.
+priv fn render_face_pulse(
+    size: Size,
+    face: SurfaceFace,
+    profile_default: LabelStyle,
+    img: Option<view image.Image>,
+    icons: IconSet,
+    backdrop: Option<view image.Image>,
+    pulse: Option<Pulse>,
+) -> image.Image needs { TextRenderer } {
+    let (canvas, tone) = make_base_canvas(size, face.color, backdrop, pulse)
     if size.width == 0u32 || size.height == 0u32 { return canvas }
 
     let style = face.label_style.resolve(profile_default)
@@ -373,6 +449,7 @@ priv fn render_with_level(
     icons: IconSet,
     level: Option<u8>,
     bg: Option<view image.Image>,
+    pulse: Option<Pulse>,
 ) -> image.Image needs { TextRenderer } {
     if level is .Some(lvl) && sz.width >= 16u32 && sz.height >= 20u32 {
         let inner_sz = Size { width: sz.width, height: sz.height - 16u32 }
@@ -384,17 +461,18 @@ priv fn render_with_level(
             .Some(b) => .Some(b),
             .None => .None,
         }
-        let top = render_face(inner_sz, active_face, profile_default, active_img, icons, bg_view)
-        let (out, _) = make_base_canvas(sz, active_face.color, bg)
+        let top = render_face_pulse(inner_sz, active_face, profile_default, active_img, icons, bg_view, pulse)
+        let (out, _) = make_base_canvas(sz, active_face.color, bg, pulse)
         alpha_composite_over(mut out, top, 0, 0, 0u32, sz.height)
         draw_level_bar(mut out, lvl)
         out
     } else {
-        render_face(sz, active_face, profile_default, active_img, icons, bg)
+        render_face_pulse(sz, active_face, profile_default, active_img, icons, bg, pulse)
     }
 }
 
-/// Render a surface with optional feedback (label override, level bar 0..100, and On frame or On face).
+/// Render a surface with optional feedback (label override, fill colour, level bar 0..100, and On frame
+/// or On face). The pulse of a feedback does not change this image: see `pulse_frames`.
 pub fn surface_image_with_on(
     size: Size,
     content: SurfaceContent,
@@ -404,6 +482,62 @@ pub fn surface_image_with_on(
     icons: IconSet,
     feedback: Option<Feedback>,
     backdrop: Option<view image.Image>,
+) -> image.Image needs { TextRenderer } {
+    surface_image_shaded(size, content, profile_default, base_img, on_img, icons, feedback, backdrop, 0u8)
+}
+
+/// The number of frames of the pulse of a surface (see `Feedback.pulse`). A model that keeps
+/// fewer frames gets fewer.
+pub const PULSE_FRAMES: u64 = 10u64
+
+/// The time of one pulse, from the fill colour to the other colour and back, in milliseconds.
+pub const PULSE_CYCLE_MS: u64 = 1000u64
+
+/// Make the images of one pulse of a surface: `frames` images that show one after the other,
+/// each for the same time, again and again.
+///
+/// Each image is the image of `surface_image_with_on` with a different fill. The first image
+/// is that image with no change. The fill then goes to 30 % of its light and back, as a smooth
+/// wave. A fill that is too dark for that, for example black, goes to a lighter colour and
+/// back. A surface with no fill colour changes the part of the page background behind it in
+/// the same way. The image, the icon, the label, the level bar, and the frame of the state
+/// "on" do not change, and the label and the icon keep the colour that they have on the first
+/// image.
+pub fn pulse_frames(
+    size: Size,
+    content: SurfaceContent,
+    profile_default: LabelStyle,
+    base_img: Option<view image.Image>,
+    on_img: Option<view image.Image>,
+    icons: IconSet,
+    feedback: Option<Feedback>,
+    backdrop: Option<view image.Image>,
+    frames: u64,
+) -> Vec<image.Image> needs { TextRenderer } {
+    let out: Vec<image.Image> = Vec.with_capacity(frames)
+    for index in 0u64..frames {
+        // One turn of a cosine: 0 at the first frame, 1 at the middle.
+        let turn = std.f64.TAU * index.to_f64() / frames.to_f64()
+        let shade = std.f64.round((1.0 - std.f64.cos(turn)) / 2.0 * 255.0).to_u32()
+        out.push(surface_image_shaded(
+            size, content, profile_default, base_img, on_img, icons, feedback, backdrop,
+            std.num.min(shade, 255u32).to_u8(),
+        ))
+    }
+    out
+}
+
+/// `surface_image_with_on` for one frame of a pulse: see `Pulse` for `shade`.
+priv fn surface_image_shaded(
+    size: Size,
+    content: SurfaceContent,
+    profile_default: LabelStyle,
+    base_img: Option<view image.Image>,
+    on_img: Option<view image.Image>,
+    icons: IconSet,
+    feedback: Option<Feedback>,
+    backdrop: Option<view image.Image>,
+    shade: u8,
 ) -> image.Image needs { TextRenderer } {
     let is_on = match feedback {
         .Some(fb) => fb.state == .Some(.On),
@@ -426,13 +560,27 @@ pub fn surface_image_with_on(
             if fb.label is .Some(lbl) {
                 active_face.label = .Some(lbl.clone())
             }
+            // A fill of the feedback replaces the fill colour of the surface. The automatic
+            // colour of the label and of the icon follows it. A surface with a fill does not
+            // show the page background.
+            if fb.fill is .Some(fill) {
+                active_face.color = .Some(fill)
+            }
             fb.level
         },
         .None => .None,
     }
 
+    // The tone of the full surface says which way the pulse goes, for each part of the image.
+    let pulse: Option<Pulse> = if shade == 0u8 {
+        .None
+    } else {
+        let (_, tone) = still_base_canvas(size, active_face.color, backdrop)
+        .Some(Pulse { shade, lighter: pulse_goes_lighter(tone) })
+    }
+
     if !draw_frame_for_on {
-        return render_with_level(size, active_face, profile_default, active_img, icons, level, backdrop)
+        return render_with_level(size, active_face, profile_default, active_img, icons, level, backdrop, pulse)
     }
     let frame = std.num.min(FRAME, std.num.min(size.width / 4u32, size.height / 4u32))
     let inner_sz = Size { width: size.width - 2u32 * frame, height: size.height - 2u32 * frame }
@@ -444,8 +592,8 @@ pub fn surface_image_with_on(
         .Some(b) => .Some(b),
         .None => .None,
     }
-    let (canvas, tone) = make_base_canvas(size, active_face.color, backdrop)
-    let inside = render_with_level(inner_sz, active_face, profile_default, active_img, icons, level, inner_bg_view)
+    let (canvas, tone) = make_base_canvas(size, active_face.color, backdrop, pulse)
+    let inside = render_with_level(inner_sz, active_face, profile_default, active_img, icons, level, inner_bg_view, pulse)
     alpha_composite_over(mut canvas, inside, frame.to_i64(), frame.to_i64(), 0u32, size.height)
     draw_frame_border(mut canvas, frame, text_color(tone))
     canvas

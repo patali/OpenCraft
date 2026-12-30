@@ -67,6 +67,8 @@ test "surface_image renders fill, icon, label, level bar, on frame, and crop" {
             other_level: .None,
             other_state: .None,
             step: .None,
+            fill: .None,
+            pulse: false,
         }
         let on_img = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, set, .Some(fb), .None)
         assert oc.core.get_rgb(on_img, 0u32, 0u32) == [255u8, 255u8, 255u8]
@@ -140,5 +142,175 @@ test "the window preview keeps a chosen colour and leaves a neutral key to the a
         content.base.color = .Some(blue)
         let coloured = face_preview(place, content, LabelStyle.empty(), .None, .None, set, .None, page, look)
         assert coloured.fill == .Some(blue)
+    }
+}
+
+priv fn fill_feedback(fill: Option<Color>, pulse: bool) -> Feedback {
+    let fb = Feedback.empty()
+    fb.fill = fill
+    fb.pulse = pulse
+    fb
+}
+
+priv fn count_color(img: image.Image, c: Color) -> u64 {
+    let n: u64 = 0u64
+    for y in 0u32..img.h {
+        for x in 0u32..img.w {
+            if oc.core.get_rgb(img, x, y) == [c.r, c.g, c.b] { n += 1u64 }
+        }
+    }
+    n
+}
+
+test "a fill of the feedback replaces the fill colour of the surface" {
+    provide { TextRenderer.Bitmap } {
+        let sz = Size { width: 96u32, height: 96u32 }
+        let yellow = Color.rgb(250u8, 204u8, 21u8)
+        let red = Color.rgb(220u8, 38u8, 38u8)
+        let blue = Color.rgb(20u8, 40u8, 80u8)
+        let none = IconSet.empty()
+
+        // The fill replaces the colour of the profile.
+        let content = SurfaceContent.empty()
+        content.base.color = .Some(blue)
+        let img = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, none, .Some(fill_feedback(.Some(yellow), false)), .None)
+        assert count_color(img, yellow) == 96u64 * 96u64
+        // With no fill in the feedback, the colour of the profile stays.
+        let plain = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, none, .Some(fill_feedback(.None, false)), .None)
+        assert count_color(plain, blue) == 96u64 * 96u64
+
+        // The fill covers the page background of a surface with no colour.
+        let backdrop = oc.core.solid_image(96u32, 96u32, [9u8, 99u8, 9u8])
+        let bare = SurfaceContent.empty()
+        let over = surface_image_with_on(sz, bare, LabelStyle.empty(), .None, .None, none, .Some(fill_feedback(.Some(red), false)), .Some(backdrop))
+        assert count_color(over, red) == 96u64 * 96u64
+
+        // The other parts of the feedback stay: the level bar and the frame of the state On
+        // are on the fill.
+        let with_level = fill_feedback(.Some(yellow), false)
+        with_level.level = .Some(50u8)
+        with_level.state = .Some(.On)
+        let lv = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, none, .Some(with_level), .None)
+        assert count_color(lv, yellow) > 96u64 * 96u64 / 2u64
+        assert count_color(lv, yellow) < 96u64 * 96u64
+        assert count_color(lv, blue) == 0u64
+        // The frame has the colour of text on the fill: black on yellow.
+        assert oc.core.get_rgb(lv, 0u32, 0u32) == [0u8, 0u8, 0u8]
+
+        // The automatic colour of the label follows the fill: a label on yellow is black, and
+        // the same label on the dark colour of the profile is white.
+        content.base.label = .Some("WAIT")
+        let on_blue = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, none, .None, .None)
+        let on_yellow = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, none, .Some(fill_feedback(.Some(yellow), false)), .None)
+        assert count_color(on_blue, Color.white()) > 0u64
+        assert count_color(on_blue, Color.black()) == 0u64
+        assert count_color(on_yellow, Color.black()) > 0u64
+        assert count_color(on_yellow, Color.white()) == 0u64
+
+        // The pulse does not change the still image.
+        let still = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, none, .Some(fill_feedback(.Some(yellow), true)), .None)
+        assert still.pixels == on_yellow.pixels
+    }
+}
+
+test "the frames of a pulse fade the fill to a darker colour and back" {
+    provide { TextRenderer.Bitmap } {
+        let sz = Size { width: 96u32, height: 96u32 }
+        let red = Color.rgb(200u8, 30u8, 30u8)
+        // 30 % of the light of the fill.
+        let dark = Color.rgb(60u8, 9u8, 9u8)
+        let none = IconSet.empty()
+        let content = SurfaceContent.empty()
+        content.base.color = .Some(red)
+
+        // The pulse is the same for the colour of the profile and for a fill of the feedback.
+        for feedback in [fill_feedback(.None, true), fill_feedback(.Some(red), true)] {
+            let frames = pulse_frames(sz, content, LabelStyle.empty(), .None, .None, none, .Some(feedback.clone()), .None, 10u64)
+            assert frames.len() == 10u64
+            // The first frame is the still image.
+            let still = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, none, .Some(feedback.clone()), .None)
+            assert frames[0].pixels == still.pixels
+            assert count_color(frames[0], red) == 96u64 * 96u64
+            assert count_color(frames[5], dark) == 96u64 * 96u64
+            // Each step to the middle is darker, and the way back is the same.
+            for index in 0u64..5u64 {
+                assert oc.core.get_rgb(frames[index], 48u32, 48u32)[0] > oc.core.get_rgb(frames[index + 1u64], 48u32, 48u32)[0]
+            }
+            for index in 1u64..5u64 {
+                assert frames[index].pixels == frames[10u64 - index].pixels
+            }
+        }
+
+        // The level bar and the frame of the state On do not fade.
+        let with_level = fill_feedback(.None, true)
+        with_level.level = .Some(50u8)
+        let still = surface_image_with_on(sz, content, LabelStyle.empty(), .None, .None, none, .Some(with_level.clone()), .None)
+        let frames = pulse_frames(sz, content, LabelStyle.empty(), .None, .None, none, .Some(with_level.clone()), .None, 4u64)
+        assert frames.len() == 4u64
+        assert oc.core.get_rgb(frames[2], 1u32, 1u32) == [60u8, 9u8, 9u8]
+        assert oc.core.get_rgb(frames[2], 1u32, 94u32) == [60u8, 9u8, 9u8]
+        // Each pixel that is not the fill in the still image is the same in the frame.
+        let other: u64 = 0u64
+        for y in 0u32..96u32 {
+            for x in 0u32..96u32 {
+                let px = oc.core.get_rgb(still, x, y)
+                if px != [200u8, 30u8, 30u8] {
+                    other += 1u64
+                    assert oc.core.get_rgb(frames[2], x, y) == px
+                }
+            }
+        }
+        assert other > 0u64
+        let on = fill_feedback(.None, true)
+        on.state = .Some(.On)
+        let frames_on = pulse_frames(sz, content, LabelStyle.empty(), .None, .None, none, .Some(on), .None, 4u64)
+        // The frame has the colour of text on the fill of the still image: white on this red.
+        assert oc.core.get_rgb(frames_on[0], 0u32, 0u32) == [255u8, 255u8, 255u8]
+        assert oc.core.get_rgb(frames_on[2], 0u32, 0u32) == [255u8, 255u8, 255u8]
+        assert oc.core.get_rgb(frames_on[2], 48u32, 48u32) == [60u8, 9u8, 9u8]
+
+        // No frames for a count of 0.
+        assert pulse_frames(sz, content, LabelStyle.empty(), .None, .None, none, .None, .None, 0u64).is_empty()
+    }
+}
+
+test "the pulse of a dark fill goes to a lighter colour" {
+    provide { TextRenderer.Bitmap } {
+        let sz = Size { width: 96u32, height: 96u32 }
+        let none = IconSet.empty()
+        // Black has no darker colour.
+        let bare = SurfaceContent.empty()
+        let frames = pulse_frames(sz, bare, LabelStyle.empty(), .None, .None, none, .None, .None, 10u64)
+        assert count_color(frames[0], Color.black()) == 96u64 * 96u64
+        assert count_color(frames[5], Color.rgb(80u8, 80u8, 80u8)) == 96u64 * 96u64
+
+        // A surface with no fill colour fades its part of the page background.
+        let part = oc.core.solid_image(96u32, 96u32, [0u8, 200u8, 0u8])
+        oc.core.fill_rect(mut part, 0u32, 0u32, 48u32, 96u32, [200u8, 30u8, 30u8])
+        let over = pulse_frames(sz, bare, LabelStyle.empty(), .None, .None, none, .Some(fill_feedback(.None, true)), .Some(part), 10u64)
+        assert over[0].pixels == part.pixels
+        assert oc.core.get_rgb(over[5], 10u32, 48u32) == [60u8, 9u8, 9u8]
+        assert oc.core.get_rgb(over[5], 90u32, 48u32) == [0u8, 60u8, 0u8]
+    }
+}
+
+test "the label keeps its colour in each frame of a pulse" {
+    provide { TextRenderer.Bitmap } {
+        let sz = Size { width: 96u32, height: 96u32 }
+        let none = IconSet.empty()
+        // The label is black on the light fill. On the dark end of the pulse alone, it would
+        // be white.
+        let yellow = Color.rgb(250u8, 220u8, 40u8)
+        assert text_color(yellow) == Color.black()
+        assert text_color(Color.rgb(75u8, 66u8, 12u8)) == Color.white()
+        let content = SurfaceContent.empty()
+        content.base.color = .Some(Color.rgb(200u8, 30u8, 30u8))
+        content.base.label = .Some("WAIT")
+        let feedback = fill_feedback(.Some(yellow), true)
+        let frames = pulse_frames(sz, content, LabelStyle.empty(), .None, .None, none, .Some(feedback), .None, 10u64)
+        for frame in frames {
+            assert count_color(frame, Color.black()) > 0u64
+            assert count_color(frame, Color.white()) == 0u64
+        }
     }
 }

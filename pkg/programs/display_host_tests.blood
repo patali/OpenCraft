@@ -1,0 +1,513 @@
+namespace oc.programs
+
+// These tests use a fake stream and sockets in a temporary directory. They open no device.
+
+priv fn drop_stream_state(move m: std.sync.Mutex<oc.core.FakeStreamState>) {
+    let _ = m.into_inner()
+}
+
+priv fn drop_streams(move m: std.sync.Mutex<oc.core.StreamDevices>) {
+    let _ = m.into_inner()
+}
+
+/// The descriptor of the model on a stream that has a display of its own.
+priv fn pad_descriptor() -> oc.core.Descriptor {
+    for d in oc.core.descriptors() {
+        if d.stream is .Some(link) && link.display.is_some() { return d.clone() }
+    }
+    oc.core.descriptors()[0].clone()
+}
+
+priv fn pad_display() -> oc.core.OwnDisplay {
+    match pad_descriptor().stream {
+        .Some(link) => match link.display {
+            .Some(display) => display.clone(),
+            .None => no_display(),
+        },
+        .None => no_display(),
+    }
+}
+
+priv fn no_display() -> oc.core.OwnDisplay {
+    oc.core.OwnDisplay {
+        list_limit: 0u64,
+        name_limit: 0u64,
+        cover_layer: 0u8,
+        cover_side: 0u16,
+        socket_variable: "",
+        socket_name: "",
+    }
+}
+
+/// The devices on streams of a user who gave the address of the pad.
+priv fn streams_with_pad() -> oc.core.StreamDevices {
+    let d = oc.core.StreamDevices.new()
+    d.add(pad_descriptor(), "127.0.0.1:7421")
+    d
+}
+
+/// A stream whose device answers as the pad does.
+priv fn pad_stream() -> oc.core.FakeStreamState {
+    let s = oc.core.FakeStreamState.new()
+    s.answers = .Some(b"macrodeck 1".to_vec())
+    // One read gives all that the device sent, as a read of a real stream does.
+    s.read_part = 1024u64
+    s
+}
+
+/// Open the pad, as the link of the engine does.
+priv fn open_pad() -> oc.core.Device needs { oc.core.HidTransport } fails { oc.core.DeviceError } {
+    oc.core.Device.open(oc.core.select_device(oc.core.HidTransport.list_devices()?)?)?
+}
+
+/// The display messages that the device got since the last call, as text.
+priv fn shown(st: view std.sync.Mutex<oc.core.FakeStreamState>) -> Vec<str> {
+    let frames = st.with { s =>
+        let f = s.written_frames()
+        s.written.clear()
+        f
+    }
+    let out: Vec<str> = []
+    for frame in frames {
+        if frame.0 == oc.core.FRAME_DISPLAY {
+            out.push(std.text.from_utf8_lossy(frame.1))
+        }
+    }
+    out
+}
+
+priv fn pad_says(st: view std.sync.Mutex<oc.core.FakeStreamState>, event: str) {
+    st.with { s => s.push_frame(oc.core.FRAME_DISPLAY_EVENT, std.bytes.of_str(event)) }
+}
+
+/// Read what the device sent, as the link of the engine does again and again.
+priv fn engine_reads(dev: oc.core.Device) needs { oc.core.HidTransport } {
+    let _ = try { dev.read(0u64)? }
+}
+
+priv fn facts(profiles: [str], active_profile: Option<u64>, pages: [str], active_page: u64, knobs: [(u8, str)]) -> HostFacts {
+    HostFacts {
+        profiles: profiles.to_vec(),
+        active_profile,
+        pages: pages.to_vec(),
+        active_page,
+        knobs: knobs.to_vec(),
+    }
+}
+
+test "the lines of a program for the display" {
+    assert parse_display_line("weather\ttemp=21") == .Message("weather\ttemp=21")
+    assert parse_display_line("") == .Dropped
+    assert parse_display_line("x".repeat(1000u64)) == .Message("x".repeat(1000u64))
+    assert parse_display_line("x".repeat(1001u64)) == .Dropped
+    assert parse_display_line("!cover ffD8ff00") == .Cover([0xFFu8, 0xD8u8, 0xFFu8, 0x00u8])
+    assert parse_display_line("!cover   0a  ") == .Cover([0x0Au8])
+    for bad in ["!cover", "!cover ", "!cover abc", "!cover zz", "!cover 0a 0b"] {
+        assert parse_display_line(bad) == .Dropped
+    }
+    // The largest cover picture, and one byte more.
+    assert parse_display_line("!cover ${"ab".repeat(COVER_LIMIT)}") is .Cover(_)
+    assert parse_display_line("!cover ${"ab".repeat(COVER_LIMIT + 1u64)}") == .Dropped
+    assert "!cover ${"ab".repeat(COVER_LIMIT)}".len() == DISPLAY_LINE_LIMIT
+}
+
+test "the display events that are choices of the user" {
+    assert parse_display_event("profile 2") == .Some(.SelectProfile(2u64))
+    assert parse_display_event("page 0") == .Some(.SelectPage(0u64))
+    assert parse_display_event("  page   7  ") == .Some(.SelectPage(7u64))
+    for other in ["hello", "page", "page x", "page -1", "media play", "", "profile 1.5"] {
+        assert parse_display_event(other) == .None
+    }
+}
+
+test "the facts and the commands come from the mirror of the engine events" {
+    let m = oc.control.Mirror.new()
+    // With no event, the facts are empty.
+    assert host_facts(m) == facts([], .None, [], 0u64, [])
+
+    m.apply_event(.Layout(oc.engine.DeviceLayout.from_descriptor(pad_descriptor())))
+    let volume = oc.engine.KindDescription.empty("opencraft.volume", "Volume", "Media")
+    let mouse = oc.engine.KindDescription.empty("opencraft.mouse", "Mouse", "Key")
+    m.apply_event(.Kinds([volume, mouse]))
+    let entry_a = oc.engine.ProfileEntry { id: "a", name: "Default", color: .None, applications: [], applied: [], link_owners: [], is_default: true }
+    let entry_b = oc.engine.ProfileEntry { id: "b", name: "Video", color: .None, applications: [], applied: [], link_owners: [], is_default: false }
+    m.apply_event(.Profiles { profiles: [entry_a, entry_b], active: "b", default: "a", cause: .Selected })
+    let location = oc.engine.Location.start()
+    location.page = 1u64
+    m.apply_event(.Pages { names: ["Main", "Edit"], ids: [1u64, 2u64], location: location.clone(), first: 0u64, folders: [] })
+    let knob1 = oc.core.ControlId.new(.Knob, 1u8)
+    let knob2 = oc.core.ControlId.new(.Knob, 2u8)
+    let key1 = oc.core.ControlId.new(.Key, 1u8)
+    // Knob 1 has a push and a turn to the left: the turn gives the name. Knob 2 has an action
+    // of a kind that no handler has: its identifier is the name. A key is not a knob.
+    for pair in [(knob1, oc.engine.GestureKind.Push, "opencraft.mouse"), (knob1, oc.engine.GestureKind.TurnLeft, "opencraft.volume"),
+                 (knob2, oc.engine.GestureKind.TurnRight, "other.kind"), (key1, oc.engine.GestureKind.Press, "opencraft.volume")] {
+        m.apply_event(.Binding(oc.engine.BindingState {
+            binding: location.binding_id(pair.0, pair.1),
+            action: .Some(oc.engine.Action.new(pair.2.clone())),
+            available: true,
+            inert_by: .None,
+        }))
+    }
+    assert host_facts(m) == facts(["Default", "Video"], .Some(1u64), ["Main", "Edit"], 1u64,
+        [(1u8, "Volume"), (2u8, "other.kind"), (3u8, "")])
+
+    // A binding with no action does nothing.
+    m.apply_event(.Binding(oc.engine.BindingState {
+        binding: location.binding_id(knob1, .TurnLeft),
+        action: .None,
+        available: true,
+        inert_by: .None,
+    }))
+    assert host_facts(m).knobs == [(1u8, "Mouse"), (2u8, "other.kind"), (3u8, "")]
+
+    // The choices of the user are the commands of a shell. An index that the list does not
+    // have does nothing.
+    assert display_command(.SelectProfile(0u64), m) == .Some(.SelectProfile { profile: "a" })
+    assert display_command(.SelectProfile(2u64), m) == .None
+    assert display_command(.SelectPage(1u64), m) == .Some(.SelectPage { page: 1u64 })
+    assert display_command(.SelectPage(2u64), m) == .None
+}
+
+test "the display gets each fact one time, and again after it starts again" {
+    let hid = std.sync.Mutex.new(oc.core.FakeHidState.new())
+    defer drop_hid_state(move hid)
+    let st = std.sync.Mutex.new(pad_stream())
+    defer drop_stream_state(move st)
+    let clock = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clock_state(move clock)
+    let streams = std.sync.Mutex.new(streams_with_pad())
+    defer drop_streams(move streams)
+
+    provide { std.sys.Host, oc.core.HidTransport.Fake(hid), oc.core.HidTransport.WithStreams(streams), oc.core.ByteStream.Fake(st), oc.core.SleepClock.Fake(clock) } {
+        let h = DisplayHost.without_socket("macrodeck", pad_display())
+        defer h.close()
+        // With no device, the host keeps the facts.
+        h.set_facts(facts(["Default", "Video"], .Some(0u64), ["Main"], 0u64, [(1u8, "Volume"), (2u8, ""), (3u8, "")]), streams)
+        assert h.turn(streams).is_empty()
+        assert !h.is_on()
+        assert shown(st).is_empty()
+
+        {
+            let dev = open_pad()?
+            defer dev.close()
+            let _ = shown(st)
+            // The device that connected gets each fact.
+            assert h.turn(streams).is_empty()
+            assert h.is_on()
+            assert shown(st) == [
+                "profiles\tn=2\tactive=0\tp0=Default\tp1=Video",
+                "pages\tn=1\tactive=0\tg0=Main",
+                "knob\ti=1\tname=Volume\tvalue=\ttext=",
+                "knob\ti=2\tname=\tvalue=\ttext=",
+                "knob\ti=3\tname=\tvalue=\ttext=",
+            ]
+            // The same facts again send nothing.
+            h.set_facts(facts(["Default", "Video"], .Some(0u64), ["Main"], 0u64, [(1u8, "Volume"), (2u8, ""), (3u8, "")]), streams)
+            assert h.turn(streams).is_empty()
+            assert shown(st).is_empty()
+
+            // Only the fact that changed goes out.
+            h.set_facts(facts(["Default", "Video"], .Some(0u64), ["Main"], 0u64, [(1u8, "Volume"), (2u8, "Mouse"), (3u8, "")]), streams)
+            assert shown(st) == ["knob\ti=2\tname=Mouse\tvalue=\ttext="]
+
+            // The feedback of a knob shows its readout. A level above 100 is 100.
+            h.knob_feedback(1u8, .Some("40 %"), .Some(40u8), streams)
+            h.knob_feedback(2u8, .None, .Some(200u8), streams)
+            h.knob_feedback(9u8, .Some("no knob"), .None, streams)
+            assert shown(st) == [
+                "knob\ti=1\tname=Volume\tvalue=40\ttext=40 %\tshow=1",
+                "knob\ti=2\tname=Mouse\tvalue=100\ttext=\tshow=1",
+            ]
+
+            // The display started again: it gets each fact again, with the last value of
+            // each knob and with no readout.
+            pad_says(st, "hello")
+            engine_reads(dev)
+            assert h.turn(streams).is_empty()
+            assert shown(st) == [
+                "profiles\tn=2\tactive=0\tp0=Default\tp1=Video",
+                "pages\tn=1\tactive=0\tg0=Main",
+                "knob\ti=1\tname=Volume\tvalue=40\ttext=40 %",
+                "knob\ti=2\tname=Mouse\tvalue=100\ttext=",
+                "knob\ti=3\tname=\tvalue=\ttext=",
+            ]
+
+            // A different page: the lists change, and a knob has no value yet.
+            h.set_facts(facts(["Default", "Video"], .Some(0u64), ["Main", "Edit"], 1u64, [(1u8, "Volume"), (2u8, "Mouse"), (3u8, "")]), streams)
+            assert shown(st) == [
+                "pages\tn=2\tactive=1\tg0=Main\tg1=Edit",
+                "knob\ti=1\tname=Volume\tvalue=\ttext=",
+                "knob\ti=2\tname=Mouse\tvalue=\ttext=",
+                "knob\ti=3\tname=\tvalue=\ttext=",
+            ]
+
+            // The choices of the user on the display, in their sequence.
+            pad_says(st, "page 0")
+            pad_says(st, "media next")
+            pad_says(st, "profile 1")
+            engine_reads(dev)
+            assert h.turn(streams) == [.SelectPage(0u64), .SelectProfile(1u64)]
+            assert h.turn(streams).is_empty()
+            assert shown(st).is_empty()
+        }
+        // The device is gone. A fact that changes now waits for the next connection.
+        assert h.turn(streams).is_empty()
+        assert !h.is_on()
+        h.set_facts(facts(["Default"], .Some(0u64), ["Main", "Edit"], 1u64, [(1u8, "Volume"), (2u8, "Mouse"), (3u8, "")]), streams)
+        assert shown(st).is_empty()
+        {
+            let dev = open_pad()?
+            defer dev.close()
+            let _ = shown(st)
+            assert h.turn(streams).is_empty()
+            assert shown(st) == [
+                "profiles\tn=1\tactive=0\tp0=Default",
+                "pages\tn=2\tactive=1\tg0=Main\tg1=Edit",
+                "knob\ti=1\tname=Volume\tvalue=\ttext=",
+                "knob\ti=2\tname=Mouse\tvalue=\ttext=",
+                "knob\ti=3\tname=\tvalue=\ttext=",
+            ]
+        }
+    }
+}
+
+test "other programs talk to the display through the socket" {
+    let hid = std.sync.Mutex.new(oc.core.FakeHidState.new())
+    defer drop_hid_state(move hid)
+    let st = std.sync.Mutex.new(pad_stream())
+    defer drop_stream_state(move st)
+    let clock = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clock_state(move clock)
+    let streams = std.sync.Mutex.new(streams_with_pad())
+    defer drop_streams(move streams)
+
+    provide { std.sys.Host, oc.core.HidTransport.Fake(hid), oc.core.HidTransport.WithStreams(streams), oc.core.ByteStream.Fake(st), oc.core.SleepClock.Fake(clock) } {
+        let td = short_dir()?
+        defer drop_dir(move td)
+        let path = td.join("d.sock")?
+        let problems: Vec<str> = []
+        let h = DisplayHost.open("macrodeck", pad_display(), path, mut problems)
+        defer h.close()
+        assert problems.is_empty()
+        assert h.socket_path() == path
+        let mode = std.sys.Fs.stat(path)?.mode
+        assert (mode & 0o777u16) == 0o600u16
+
+        // A program that connects before the device gets no line, and its lines are dropped.
+        let early = program_at(path)?
+        defer std.sys.Net.close_quiet(move early)
+        program_send(early, "weather\ttemp=1\n")?
+        assert h.turn(streams).is_empty()
+        assert program_read(early) == ""
+
+        {
+            let dev = open_pad()?
+            defer dev.close()
+            let _ = shown(st)
+            // The device is ready: each program gets `pad on`, and it sends its facts.
+            assert h.turn(streams).is_empty()
+            assert program_read(early) == "pad on\n"
+            assert shown(st).is_empty()
+            // A program that connects while the device is ready gets the line immediately.
+            let late = program_at(path)?
+            defer std.sys.Net.close_quiet(move late)
+            program_send(early, "weather\ttemp=21\n\n")?
+            assert h.turn(streams).is_empty()
+            assert program_read(late) == "pad on\n"
+            assert program_read(early) == ""
+            assert shown(st) == ["weather\ttemp=21"]
+
+            // The cover picture is a transfer, and not a display message. A line that the
+            // device cannot take is dropped.
+            program_send(late, "!cover 0102ff\n${"x".repeat(1001u64)}\nmedia\ttitle=Song\n")?
+            assert h.turn(streams).is_empty()
+            let frames = st.with { s =>
+                let f = s.written_frames()
+                s.written.clear()
+                f
+            }
+            assert frames.len() == 3u64
+            assert frames[0].0 == oc.core.FRAME_REPORT
+            assert frames[0].1[5u64..10u64] == b"BGPIC"
+            assert frames[1] == (oc.core.FRAME_REPORT, [1u8, 2u8, 0xFFu8])
+            assert frames[2] == (oc.core.FRAME_DISPLAY, b"media\ttitle=Song".to_vec())
+
+            // One turn moves 16 lines. The other lines wait for the next turns.
+            let burst = ""
+            for i in 0u64..40u64 { burst = "${burst}n\ti=${i}\n" }
+            program_send(early, burst)?
+            assert h.turn(streams).is_empty()
+            assert shown(st).len() == 16u64
+            assert h.turn(streams).is_empty()
+            assert shown(st).len() == 16u64
+            assert h.turn(streams).is_empty()
+            assert shown(st) == ["n\ti=32", "n\ti=33", "n\ti=34", "n\ti=35", "n\ti=36", "n\ti=37", "n\ti=38", "n\ti=39"]
+
+            // Each display event goes to each program. `hello` gives `pad on` again.
+            pad_says(st, "media next")
+            pad_says(st, "page 1")
+            pad_says(st, "hello")
+            engine_reads(dev)
+            assert h.turn(streams) == [.SelectPage(1u64)]
+            assert program_read(early) == "event media next\nevent page 1\nevent hello\npad on\n"
+            assert program_read(late) == "event media next\nevent page 1\nevent hello\npad on\n"
+
+            // The lines that wait when the device goes away are dropped.
+            program_send(early, "old\tx=1\n")?
+        }
+        assert h.turn(streams).is_empty()
+        assert program_read(early) == "pad off\n"
+        assert h.turn(streams).is_empty()
+        assert program_read(early) == ""
+        {
+            let dev = open_pad()?
+            defer dev.close()
+            let _ = shown(st)
+            assert h.turn(streams).is_empty()
+            assert program_read(early) == "pad on\n"
+            assert shown(st).is_empty()
+        }
+    }
+}
+
+test "a display host with a file that is not a socket at its path has no socket" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_dir(move td)
+        let path = td.join("d.sock")?
+        std.sys.write_text(path, "data")?
+        let problems: Vec<str> = []
+        let h = DisplayHost.open("macrodeck", pad_display(), path, mut problems)
+        defer h.close()
+        assert h.socket_path() == ""
+        assert problems.len() == 1u64
+        assert problems[0].starts_with("Cannot make the socket for the display of the device macrodeck at ${path}: ")
+        assert problems[0].ends_with(". Other programs cannot use the display.")
+        assert std.sys.Fs.read_text(path)? == "data"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENCRAFT_MACRODECK_BRIDGE", "/x/b.sock"), ("TMPDIR", "/t")])?) } {
+        assert display_socket_path(pad_display()) == "/x/b.sock"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("TMPDIR", "/t")])?) } {
+        assert display_socket_path(pad_display()) == "/t/macrodeck-bridge.sock"
+    }
+}
+
+/// One turn of the loop of the application: the engine, the mirror, and the displays.
+priv fn loop_turn(
+    mut eng: oc.engine.Engine,
+    mut mirror: oc.control.Mirror,
+    mut displays: DisplayHosts,
+    streams: view std.sync.Mutex<oc.core.StreamDevices>,
+) needs { std.sys.Fs, std.sys.Net, oc.core.HidTransport, oc.core.ByteStream, oc.core.SleepClock, oc.engine.TextRenderer } {
+    eng.poll(0u64)
+    mirror.drain_from(mut eng)
+    displays.set_facts(mirror, streams)
+    let chosen = displays.turn(mirror, streams)
+    for cmd in move chosen {
+        let _ = eng.command(move cmd)
+    }
+    mirror.drain_from(mut eng)
+    displays.set_facts(mirror, streams)
+}
+
+test "the engine and the display of a pad: the facts go to the pad, and its choices are commands" {
+    let hid = std.sync.Mutex.new(oc.core.FakeHidState.new())
+    defer drop_hid_state(move hid)
+    let st = std.sync.Mutex.new(pad_stream())
+    defer drop_stream_state(move st)
+    let clock = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clock_state(move clock)
+    let streams = std.sync.Mutex.new(streams_with_pad())
+    defer drop_streams(move streams)
+
+    provide {
+        std.sys.Host,
+        oc.core.HidTransport.Fake(hid),
+        oc.core.HidTransport.WithStreams(streams),
+        oc.core.ByteStream.Fake(st),
+        oc.core.SleepClock.Fake(clock),
+        oc.engine.TextRenderer.Bitmap,
+    } {
+        let profiles = std.r#test.TempDir.with_prefix("oc-display-")?
+        defer drop_dir(move profiles)
+        let td = short_dir()?
+        defer drop_dir(move td)
+        let requests: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(64u64)
+        defer std.sync.Channel.release(move requests)
+
+        // The socket of the display is at the path of its environment variable.
+        let socket = td.join("b.sock")?
+        let problems: Vec<str> = []
+        let displays = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENCRAFT_MACRODECK_BRIDGE", socket.clone())])?) } {
+            DisplayHosts.open(streams, mut problems)
+        }
+        defer displays.close()
+        assert problems.is_empty()
+        assert !displays.is_empty()
+        assert std.sys.Fs.exists(socket)?
+
+        // The engine starts with the first model of the table. The pad connects, and the
+        // engine takes its model.
+        let volume = oc.engine.KindDescription.empty("test.volume", "Volume", "Media")
+        let port = oc.engine.HandlerPort.new([volume], requests.sink())
+        let eng = oc.engine.Engine.new(
+            oc.core.Link.new(),
+            oc.engine.ProfilesDir.new(profiles.path()),
+            oc.core.descriptors()[0],
+            oc.engine.IconSet.empty(),
+            [move port],
+        )
+        defer eng.finish()
+        let mirror = oc.control.Mirror.new()
+        loop_turn(mut eng, mut mirror, mut displays, streams)
+        assert mirror.connected
+        let .Some(layout) = mirror.layout else { assert false; return }
+        assert layout.name == "Macrodeck"
+        let first = shown(st)
+        assert first.len() == 5u64
+        assert first[0].starts_with("profiles\tn=1\tactive=0\tp0=")
+        assert first[1].starts_with("pages\tn=1\tactive=0\tg0=")
+        assert first[2] == "knob\ti=1\tname=\tvalue=\ttext="
+
+        // An action on the turn of knob 2: the display gets the name of its kind.
+        let knob2 = oc.core.ControlId.new(.Knob, 2u8)
+        let binding = eng.active_location().binding_id(knob2, .TurnRight)
+        assert eng.command(.SetBinding { binding, action: .Some(oc.engine.Action.new("test.volume")) })
+        loop_turn(mut eng, mut mirror, mut displays, streams)
+        assert shown(st) == ["knob\ti=2\tname=Volume\tvalue=\ttext="]
+
+        // The feedback of that action is the readout of the knob. The feedback of a knob with
+        // no action is ignored.
+        let feedback = oc.engine.Feedback.empty()
+        feedback.label = .Some("55 %")
+        feedback.level = .Some(55u8)
+        displays.note_message(.Feedback { binding, feedback: .Some(feedback.clone()) }, mirror, streams)
+        let other = eng.active_location().binding_id(oc.core.ControlId.new(.Knob, 3u8), .TurnRight)
+        displays.note_message(.Feedback { binding: other, feedback: .Some(feedback) }, mirror, streams)
+        assert shown(st) == ["knob\ti=2\tname=Volume\tvalue=55\ttext=55 %\tshow=1"]
+
+        // A second page, and the user selects the first one on the display of the pad.
+        assert eng.command(.AddPage { copy_of: .None })
+        loop_turn(mut eng, mut mirror, mut displays, streams)
+        assert mirror.page_names.len() == 2u64
+        assert mirror.location.page == 1u64
+        let after_add = shown(st)
+        assert after_add[0].starts_with("pages\tn=2\tactive=1\t")
+        pad_says(st, "page 0")
+        loop_turn(mut eng, mut mirror, mut displays, streams)
+        assert mirror.location.page == 0u64
+        let after_select = shown(st)
+        assert after_select[0].starts_with("pages\tn=2\tactive=0\t")
+        // The knob has its action again on the first page.
+        assert after_select.contains("knob\ti=2\tname=Volume\tvalue=\ttext=")
+
+        // An index that the list does not have does nothing.
+        pad_says(st, "page 7")
+        pad_says(st, "profile 3")
+        loop_turn(mut eng, mut mirror, mut displays, streams)
+        assert mirror.location.page == 0u64
+        assert shown(st).is_empty()
+    }
+}

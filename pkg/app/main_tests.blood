@@ -55,6 +55,7 @@ test "OPENCRAFT_NO_DEVICE env parsing and HidTransport.Disabled block hardware a
             usage_page: 0xffa0u16,
             interface: 0,
             path: "/dev/null",
+            stream_model: .None,
         }
         let opened = try { oc.core.HidTransport.open(dummy)? }
         let blocked = match move opened {

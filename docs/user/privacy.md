@@ -38,6 +38,26 @@ network when you run them:
 - **Run a shell command** runs the command that you write. The command can
   use the network.
 
+## Keys from a program
+
+The action **Key from a program** uses a second socket file. OpenCraft makes
+it at each start, with no setting. See
+[Key from a program](actions.md#key-from-a-program) for its path. The file is
+a socket on this Mac, and it is not a network connection. Only you can open
+the file: its mode is `0600`.
+
+A program that runs as your user can connect to it. The program can give the
+text and the colour of each key that has this action, and it learns the name
+of each such key and when you use it. It cannot read or change a profile,
+and it cannot make OpenCraft do work on the computer. With no such key in
+your profiles, the program can do nothing.
+
+If you gave OpenCraft the address of a device with a display that the
+device draws by itself, for example the macrodeck, OpenCraft makes one more
+socket file of the same type for that display. A program that runs as your
+user can write text on that display, and it learns what you select on it.
+With no such device, OpenCraft makes no such file.
+
 ## Control by other programs
 
 The setting **Allow control by other programs** permits programs that run as

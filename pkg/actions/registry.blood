@@ -118,7 +118,7 @@ pub fn expand_home_setting(path: str) -> str needs { std.sys.Env } {
     }
 }
 
-/// Complete ordered list of all 27 built-in action kind descriptions.
+/// Complete ordered list of all 28 built-in action kind descriptions.
 pub fn all_kind_descriptions() -> Vec<oc.engine.KindDescription> {
     [
         // Open group (4)
@@ -126,6 +126,8 @@ pub fn all_kind_descriptions() -> Vec<oc.engine.KindDescription> {
         desc_quit_application(),
         desc_open_url(),
         desc_shell_command(),
+        // A key that a different program operates (1). `ActionDispatcher` does not handle it.
+        desc_live_key(),
         // Key group (6)
         desc_hotkey(),
         desc_hold_hotkey(),

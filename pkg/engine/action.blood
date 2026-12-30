@@ -273,6 +273,11 @@ pub struct Feedback {
     pub other_level: Option<u8>,
     pub other_state: Option<FeedbackState>,
     pub step: Option<u64>,
+    /// The fill colour of the surface. With it, the surface shows a status, and not the look
+    /// of the profile.
+    pub fill: Option<Color>,
+    /// True: the surface asks for the attention of the user.
+    pub pulse: bool,
 }
 
 pub fn Feedback.empty() -> Feedback {
@@ -284,6 +289,8 @@ pub fn Feedback.empty() -> Feedback {
         other_level: .None,
         other_state: .None,
         step: .None,
+        fill: .None,
+        pulse: false,
     }
 }
 

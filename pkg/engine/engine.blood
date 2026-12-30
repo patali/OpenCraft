@@ -221,6 +221,40 @@ priv struct DecodedImageEntry {
     img: image.Image,
 }
 
+/// The decoded animation of an image copy, for a model that shows an animation by itself. The
+/// path of the image copy, the largest number of frames, and the largest side of a frame find
+/// it again. `animation` `.None`: the image copy is a still image.
+priv struct AnimationEntry {
+    path: str,
+    max_frames: u64,
+    max_side: u32,
+    animation: Option<oc.core.Animation>,
+}
+
+/// The engine keeps the decoded animations of this number of image copies.
+priv const ANIMATION_CACHE_LIMIT: u64 = 32u64
+
+/// The animation of a surface on a model that shows an animation by itself (`animation` of
+/// the descriptor): the image of the surface for each frame of an animated picture. A surface
+/// with no animated picture has a film while its feedback has a pulse: the frames of
+/// `pulse_frames`. The device shows the film, and the shell shows the image.
+priv struct FilmEntry {
+    id: oc.core.SurfaceId,
+    frames: Vec<image.Image>,
+    delay_ms: u16,
+    /// True: the device cannot take this film, and the shell has the problem. The device gets
+    /// the image of the surface, and the engine does not tell the problem again.
+    refused: bool,
+}
+
+/// What the device gets for a surface.
+priv enum SurfaceWrite {
+    /// The image of the surface, encoded for the surface.
+    Image(Vec<u8>),
+    /// The frames of the film of the surface, each one encoded for the surface.
+    Animation { frames: Vec<Vec<u8>>, delay_ms: u16 },
+}
+
 priv struct StepEntry {
     binding: BindingId,
     step: u64,
@@ -243,6 +277,8 @@ pub linear struct Engine {
     icons: IconSet,
     images: Vec<SurfaceCacheEntry>,
     decoded_images: Vec<DecodedImageEntry>,
+    films: Vec<FilmEntry>,
+    animations: Vec<AnimationEntry>,
     background: Option<image.Image>,
     background_sent: bool,
     background_spec: Option<Background>,
@@ -420,6 +456,8 @@ priv fn other_feedback(fb: Feedback) -> Feedback {
         other_level: .None,
         other_state: .None,
         step: .None,
+        fill: fb.fill,
+        pulse: fb.pulse,
     }
 }
 
@@ -920,6 +958,140 @@ priv fn refresh_background(mut e: Engine) needs { std.sys.Fs } {
     }
 }
 
+/// Read the animation of the image copy at `rel_path` into the animations of the engine, if
+/// it is not there, and return its index. An animation that the engine cannot read gives a
+/// problem one time, and then the image copy is a still image.
+priv fn ensure_animation(
+    mut e: Engine,
+    surface: oc.core.SurfaceId,
+    rel_path: str,
+    max_frames: u64,
+    max_side: u32,
+) -> u64 needs { std.sys.Fs } {
+    for i in 0u64..e.animations.len() {
+        if e.animations[i].path == rel_path && e.animations[i].max_frames == max_frames && e.animations[i].max_side == max_side {
+            return i
+        }
+    }
+    if e.animations.len() >= ANIMATION_CACHE_LIMIT {
+        e.animations = []
+    }
+    let loaded = try { e.store.load_animation(rel_path, max_frames, max_side)? }
+    let animation: Option<oc.core.Animation> = match move loaded {
+        .Ok(a) => move a,
+        .Err(err) => {
+            record_notice(mut e, "OpenCraft could not show the animation of ${surface.label()}: ${err.describe()}")
+            .None
+        },
+    }
+    e.animations.push(AnimationEntry { path: rel_path.clone(), max_frames, max_side, animation: move animation })
+    e.animations.len() - 1u64
+}
+
+/// Remove the film of the surface at `old_idx` of the films. True if there was one.
+priv fn drop_film(mut e: Engine, old_idx: Option<u64>) -> bool {
+    match old_idx {
+        .Some(i) => {
+            let _ = e.films.try_remove(i)
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Make the film of `surf` (see `FilmEntry`) and keep it. True: the surface has a different
+/// film now, or it has no film now and it had one. Then the device must get the surface again.
+priv fn refresh_film(
+    mut e: Engine,
+    surf: oc.core.Surface,
+    content: SurfaceContent,
+    fb: Option<Feedback>,
+    base_view: Option<view image.Image>,
+    on_view: Option<view image.Image>,
+    backdrop_view: Option<view image.Image>,
+) -> bool needs { std.sys.Fs, TextRenderer } {
+    let old_idx: Option<u64> = for i in 0u64..e.films.len() {
+        if e.films[i].id == surf.id { break .Some(i) }
+    } else {
+        .None
+    }
+    let .Some(support) = e.descriptor.animation else {
+        return drop_film(mut e, old_idx)
+    }
+    let sz = Size { width: surf.width.to_u32(), height: surf.height.to_u32() }
+    let max_frames = support.max_frames.to_u64()
+    let is_on = match fb {
+        .Some(f) => f.state == .Some(.On),
+        .None => false,
+    }
+    let frames: Vec<image.Image> = []
+    let delay_ms: u16 = 0u16
+
+    // The film of an animated picture. The picture is that of the face that shows.
+    let picture: Option<str> = content.face(is_on).image.clone()
+    if picture is .Some(rel_path) {
+        let at = ensure_animation(mut e, surf.id, rel_path, max_frames, 2u32 * std.num.max(sz.width, sz.height))
+        if e.animations[at].animation is .Some(animation) {
+            for frame in animation.frames {
+                frames.push(surface_image_with_on(
+                    sz,
+                    content,
+                    e.profile.value.default_label_style,
+                    .Some(frame),
+                    .Some(frame),
+                    e.icons,
+                    fb.clone(),
+                    backdrop_view,
+                ))
+            }
+            delay_ms = animation.delay_ms
+        }
+    }
+    // The pulse of the feedback: the fill fades and comes back. An animated picture keeps its
+    // own film, with the fill of the feedback and no pulse.
+    let pulse = match fb {
+        .Some(f) => f.pulse,
+        .None => false,
+    }
+    let count = std.num.min(PULSE_FRAMES, max_frames)
+    if frames.is_empty() && pulse && count >= 2u64 {
+        frames = pulse_frames(
+            sz,
+            content,
+            e.profile.value.default_label_style,
+            base_view,
+            on_view,
+            e.icons,
+            fb.clone(),
+            backdrop_view,
+            count,
+        )
+        delay_ms = (PULSE_CYCLE_MS / count).to_u16()
+    }
+
+    if frames.len() < 2u64 {
+        return drop_film(mut e, old_idx)
+    }
+    match old_idx {
+        .Some(i) => {
+            let same = e.films[i].delay_ms == delay_ms && e.films[i].frames.len() == frames.len() && for k in 0u64..frames.len() {
+                if !cached_image_eq(e.films[i].frames[k], frames[k]) { break false }
+            } else {
+                true
+            }
+            if same { return false }
+            e.films[i].frames = move frames
+            e.films[i].delay_ms = delay_ms
+            e.films[i].refused = false
+            true
+        },
+        .None => {
+            e.films.push(FilmEntry { id: surf.id, frames: move frames, delay_ms, refused: false })
+            true
+        },
+    }
+}
+
 priv fn render_surface_at(mut e: Engine, surf: oc.core.Surface) -> Option<oc.core.SurfaceId> needs { std.sys.Fs, TextRenderer } {
     let content = e.location.content(e.profile.value, surf.id)
     if content.base.image is .Some(p) { ensure_decoded_image(mut e, p) }
@@ -996,6 +1168,8 @@ priv fn render_surface_at(mut e: Engine, surf: oc.core.Surface) -> Option<oc.cor
         .None => .None,
     }
 
+    let film_changed = refresh_film(mut e, surf, content, fb.clone(), base_view, on_view, backdrop_view)
+
     let changed = true
     let found_idx: Option<u64> = for i in 0u64..e.images.len() {
         if e.images[i].id == surf.id { break .Some(i) }
@@ -1034,10 +1208,9 @@ priv fn render_surface_at(mut e: Engine, surf: oc.core.Surface) -> Option<oc.cor
             on_image_size: on_size,
             states: move states,
         }))
-        .Some(surf.id)
-    } else {
-        .None
     }
+    // A different film with the same image is also a change for the device.
+    if changed || film_changed { .Some(surf.id) } else { .None }
 }
 
 priv fn link_error(mut e: Engine, err: oc.core.DeviceError) {
@@ -1045,6 +1218,68 @@ priv fn link_error(mut e: Engine, err: oc.core.DeviceError) {
     if e.link_problem != .Some(detail.clone()) {
         e.link_problem = .Some(move detail)
         record_notice(mut e, device_problem_text(err))
+    }
+}
+
+/// The film of `surf` in the form that the device needs. `.None`: the surface has no film, or
+/// the device cannot take the film. Then the device gets the image of the surface.
+priv fn encode_film(mut e: Engine, surf: oc.core.Surface) -> Option<SurfaceWrite> {
+    let .Some(support) = e.descriptor.animation else { return .None }
+    let found: Option<u64> = for i in 0u64..e.films.len() {
+        if e.films[i].id == surf.id { break .Some(i) }
+    } else {
+        .None
+    }
+    let .Some(at) = found else { return .None }
+    if e.films[at].refused { return .None }
+    let q = oc.core.jpeg_quality_for(surf)
+    let frames: Vec<Vec<u8>> = []
+    // Each frame has 4 bytes for its length in the transfer.
+    let bytes: u64 = 0u64
+    let failed: Option<str> = for k in 0u64..e.films[at].frames.len() {
+        let res = try { oc.core.encode_for(surf, e.films[at].frames[k], q)? }
+        match move res {
+            .Ok(data) => {
+                bytes += data.len() + 4u64
+                frames.push(move data)
+            },
+            .Err(err) => break .Some("OpenCraft could not make the animation of ${surf.id.label()}: ${err.describe()}"),
+        }
+    } else {
+        .None
+    }
+    let problem: Option<str> = match move failed {
+        .Some(text) => .Some(move text),
+        .None => if bytes > support.max_bytes.to_u64() {
+            .Some("The animation of ${surf.id.label()} is too large for the device. The device shows its first frame.")
+        } else {
+            .None
+        },
+    }
+    if problem is .Some(text) {
+        e.films[at].refused = true
+        record_notice(mut e, text.clone())
+        return .None
+    }
+    .Some(.Animation { frames: move frames, delay_ms: e.films[at].delay_ms })
+}
+
+/// The slot of `surf`, and its film or its image in the form that the device needs.
+priv fn encode_surface(mut e: Engine, surf: oc.core.Surface) -> Option<(u8, SurfaceWrite)> {
+    let .Some(slot) = surf.slot else { return .None }
+    if encode_film(mut e, surf) is .Some(write) {
+        return .Some((slot, move write))
+    }
+    match encode_surface_image(e, surf) {
+        .Some(pair) => .Some((slot, .Image(move pair.1))),
+        .None => .None,
+    }
+}
+
+priv fn send_surface_write(dev: oc.core.Device, slot: u8, write: SurfaceWrite) needs { oc.core.HidTransport } fails { oc.core.DeviceError } {
+    match write {
+        .Image(data) => dev.send_image(slot, data)?,
+        .Animation { frames, delay_ms } => dev.send_animation(slot, frames, delay_ms)?,
     }
 }
 
@@ -1066,10 +1301,10 @@ priv fn encode_surface_image(e: Engine, surf: oc.core.Surface) -> Option<(u8, Ve
 
 priv fn send_surface_batch(mut e: Engine, send_bg: bool, ids: [oc.core.SurfaceId]) needs { oc.core.HidTransport } {
     if e.power.state != .Awake || !e.link.is_connected() || e.needs_draw { return }
-    let encoded: Vec<(u8, Vec<u8>)> = []
+    let encoded: Vec<(u8, SurfaceWrite)> = []
     for id in ids {
         if e.descriptor.surface(id) is .Some(surf) {
-            if encode_surface_image(e, surf) is .Some(pair) {
+            if encode_surface(mut e, surf) is .Some(pair) {
                 encoded.push(move pair)
             }
         }
@@ -1100,7 +1335,7 @@ priv fn send_surface_batch(mut e: Engine, send_bg: bool, ids: [oc.core.SurfaceId
         if bg_data is .Some(bd) { dev.send_background(bd)? }
         else if clear_bg { dev.clear_background()? }
         for pair in encoded {
-            dev.send_image(pair.0, pair.1)?
+            send_surface_write(dev, pair.0, pair.1)?
         }
         dev.commit()?
     }
@@ -1132,9 +1367,10 @@ priv fn draw_all_surfaces(mut e: Engine) needs { oc.core.HidTransport, oc.core.S
     }
     e.power.ready_after_ns = .None
 
-    let encoded: Vec<(u8, Vec<u8>)> = []
-    for surf in e.descriptor.slot_surfaces() {
-        if encode_surface_image(e, surf) is .Some(pair) {
+    let encoded: Vec<(u8, SurfaceWrite)> = []
+    let slot_surfaces = e.descriptor.slot_surfaces()
+    for surf in slot_surfaces {
+        if encode_surface(mut e, surf) is .Some(pair) {
             encoded.push(move pair)
         }
     }
@@ -1167,7 +1403,7 @@ priv fn draw_all_surfaces(mut e: Engine) needs { oc.core.HidTransport, oc.core.S
             dev.clear_background()?
         }
         for pair in encoded {
-            dev.send_image(pair.0, pair.1)?
+            send_surface_write(dev, pair.0, pair.1)?
         }
         dev.commit()?
     }
@@ -1253,6 +1489,7 @@ priv fn load_profile_into_engine(mut e: Engine, id: str) needs { std.sys.Fs } {
     e.store = move store
     e.profile.load(move prof, writable)
     e.decoded_images = []
+    e.animations = []
     e.background_sent = false
     e.background_spec = .None
     e.location = Location.start()
@@ -1284,6 +1521,7 @@ priv fn open_profiles(mut e: Engine) needs { std.sys.Fs } {
             e.profile.load(move prof, true)
             e.list.upsert(ProfileEntry.empty(move id, DEFAULT_PROFILE_NAME.clone()))
             e.decoded_images = []
+            e.animations = []
             e.background_sent = false
             e.background_spec = .None
             e.location = Location.start()
@@ -1302,6 +1540,78 @@ priv fn save_state_active(mut e: Engine) needs { std.sys.Fs } {
     match move r {
         .Ok(()) => {},
         .Err(err) => record_notice(mut e, "OpenCraft could not save state: ${err.describe()}"),
+    }
+}
+
+/// True: `a` and `b` are the same row of the descriptor table.
+priv fn same_descriptor(a: oc.core.Descriptor, b: oc.core.Descriptor) -> bool {
+    a.model == b.model && a.name == b.name && a.vid == b.vid && a.pid == b.pid
+}
+
+/// Use the descriptor of the device that connected. If the model identifier is different,
+/// select the profiles and the device settings of that model, as at the start (decision
+/// 0018). The old profile and the old settings are written first if they changed. The caller
+/// draws all surfaces next.
+priv fn change_model(mut e: Engine, descriptor: oc.core.Descriptor) needs { std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer } {
+    let new_model = descriptor.model != e.descriptor.model
+    let old_profile = e.profile_id.clone()
+    if new_model {
+        cancel_all_gestures(mut e)
+        // The device of the new model must show its own profile, so the change continues
+        // after a failed write.
+        let now = oc.core.SleepClock.now_ns()
+        if e.profile.writable && !e.store.exists() {
+            e.profile.mark()
+        }
+        save_profile_now(mut e, now)
+        save_settings_now(mut e, now)
+        let gone = e.location.bindings(e.profile.value)
+        disappear_bindings(e, gone)
+        e.feedback = []
+        for pair in gone {
+            set_step(mut e, pair.0, .None)
+        }
+        e.steps = []
+    }
+    e.descriptor = descriptor.clone()
+    if new_model {
+        open_profiles(mut e)
+        e.history.switch_profile(move old_profile, e.profile_id)
+        load_settings_for_model(mut e)
+        restart_idle(mut e)
+    }
+    send_model_event(mut e)
+    // The images are for the surfaces of the old descriptor. The full draw of the caller
+    // sends the new images, thus this step sends none.
+    e.images = []
+    e.films = []
+    e.background = .None
+    e.background_sent = false
+    let needs_draw = e.needs_draw
+    e.needs_draw = true
+    redraw_all(mut e, .None)
+    e.needs_draw = needs_draw
+    if new_model {
+        send_profiles_event(mut e)
+        send_pages_and_bindings(mut e)
+        send_history_event(mut e)
+        appear_bindings(e, e.location.bindings(e.profile.value))
+        send_settings_event(mut e)
+    }
+}
+
+/// Record the model of the connected device in `state.toml`, if it is not there yet. The next
+/// start uses it (decision 0039).
+priv fn remember_model(mut e: Engine) needs { std.sys.Fs } {
+    let st = e.profiles.load_state()
+    if st.last_model == .Some(e.descriptor.model.clone()) {
+        return
+    }
+    st.last_model = .Some(e.descriptor.model.clone())
+    let r = try { e.profiles.save_state(st)? }
+    match move r {
+        .Ok(()) => {},
+        .Err(err) => record_notice(mut e, "OpenCraft could not save the device model: ${err.describe()}"),
     }
 }
 
@@ -1512,7 +1822,13 @@ priv fn apply_face_edit_to_face(mut e: Engine, mut face: SurfaceFace, edit: Face
                             return false
                         },
                     }
-                    let imp_res = try { e.store.import_image(bytes, IMAGE_IMPORT_MAX, IMAGE_IMPORT_MAX)? }
+                    // The image copy of a different profile directory keeps its animation.
+                    let imp_res = try {
+                        match kept_animation(src_path) {
+                            .Some(data) => e.store.import_image_animated(bytes, .Some(data), IMAGE_IMPORT_MAX, IMAGE_IMPORT_MAX)?,
+                            .None => e.store.import_image(bytes, IMAGE_IMPORT_MAX, IMAGE_IMPORT_MAX)?,
+                        }
+                    }
                     match move imp_res {
                         .Ok(rel) => {
                             face.icon = .None
@@ -2524,6 +2840,8 @@ pub fn Engine.new(
         icons: move icons,
         images: [],
         decoded_images: [],
+        films: [],
+        animations: [],
         background: .None,
         background_sent: false,
         background_spec: .None,
@@ -2736,6 +3054,16 @@ pub fn Engine.poll(mut e: Engine, timeout_ms: u64) needs { std.sys.Fs, oc.core.H
     match move ev_res {
         .Ok(.Connected) => {
             e.link_problem = .None
+            let connected: Option<oc.core.Descriptor> = match e.link.device {
+                .Some(d) => .Some(d.descriptor.clone()),
+                .None => .None,
+            }
+            if connected is .Some(model) {
+                if !same_descriptor(model, e.descriptor) {
+                    change_model(mut e, model)
+                }
+                remember_model(mut e)
+            }
             restart_idle(mut e)
             draw_all_surfaces(mut e)
             let fw: Option<str> = if e.link.is_connected() {

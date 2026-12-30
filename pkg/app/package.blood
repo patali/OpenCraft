@@ -5,11 +5,13 @@ Package {
     deps: [
         Dep { name: "oc.core" }
         Dep { name: "oc.hid", allow_ffi: true }
+        Dep { name: "oc.stream", allow_ffi: true }
         Dep { name: "oc.engine", caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio] }
         Dep { name: "oc.text", allow_ffi: true, caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio] }
         Dep { name: "oc.actions", caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio] }
         Dep { name: "oc.sys", allow_ffi: true, caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio] }
         Dep { name: "oc.control", caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio, .Net] }
+        Dep { name: "oc.programs", caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Stdio, .Net] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "color", source: .Blood }
         Dep { name: "motion", source: .Blood }

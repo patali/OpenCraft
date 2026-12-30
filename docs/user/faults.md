@@ -25,6 +25,11 @@ gets each message. See [The log file](background.md#the-log-file).
 | "OpenCraft found the device, but cannot open it", "OpenCraft has a problem with the device" | OpenCraft cannot operate the device | See [The device is not found](#the-device-is-not-found) |
 | "OpenCraft could not use the profile file" | The profile file has an error, or a newer version of OpenCraft wrote it | OpenCraft keeps the file with a different name, and starts with an empty profile. The message gives the name of the file. |
 | "OpenCraft could not use the image" | The file is not a PNG or JPEG image | Select a different file |
+| "No program is connected for the key" | You used a control with the action "Key from a program", and no program is connected to the socket of these keys | Start the program that gives the key its text. See [Key from a program](actions.md#key-from-a-program). |
+| "Cannot make the socket for the keys from a program" | OpenCraft cannot make the socket file for the action "Key from a program". The message gives the path and the cause. | Read the cause in the message. If a file that is not a socket is at the path, move it. Then start OpenCraft again. |
+| "The animation of", and then "is too large for the device" | The animated image of a key has more data than the device takes in one transfer. The device shows the first frame. | Use an animated image with less detail in its picture |
+| "OpenCraft could not show the animation of", "OpenCraft could not make the animation of" | OpenCraft cannot read the frames of the animated image, or cannot make the images for the device. The device shows the first frame. | Select the image file again, or use a different file |
+| "Cannot make the socket for the display of the device" | OpenCraft cannot make the socket file for the programs that give facts to the display of a device. The message gives the path and the cause. | Read the cause in the message. If a file that is not a socket is at the path, move it. Then start OpenCraft again. |
 | "OpenCraft could not import the profile" | The file is not a profile file of OpenCraft, it is too large, it has an error, a newer version of OpenCraft made it, or its profile is for a different device model. The message gives the cause. | Export the profile again, or use a newer version of OpenCraft. See [Export and import a profile](controls.md#export-and-import-a-profile). |
 | "OpenCraft could not export the profile" | OpenCraft cannot write the file, for example in a folder that you cannot change | Select a different folder |
 | "OpenCraft did not add the link, because the application has no bundle identifier" | The application file has no bundle identifier, so OpenCraft cannot link it | Select a different application |
@@ -190,6 +195,7 @@ Remove all personal data first. See [The log file](background.md#the-log-file).
 |---|---|
 | VSD StreamDock N4 Pro (VSDinside) | Supported. Tested on the device. |
 | Mirabox StreamDock N4 Pro, Mirabox StreamDock N4 Pro E | OpenCraft knows these models, because they have the same layout. Nobody tested them. |
+| Macrodeck | A pad that its maker built. It is not a product. OpenCraft looks for it only when the environment variable `OPENCRAFT_MACRODECK` has its address at the start of OpenCraft: `serial` for the pad on USB. Tested with the simulator of the pad only. The forms of the address are in [decision 0045](../decisions/0045-device-model-on-a-stream-of-bytes.md#2-the-address). |
 
 The Mac and the macOS version that OpenCraft needs are in
 [What you need](install.md#what-you-need).
@@ -204,8 +210,14 @@ These limits apply to this version of OpenCraft:
   and give the bar panels no fill.
 - A swipe has no position. Thus a swipe does the same action on all of the
   touch bar.
-- Key faces, bar panels, and page backgrounds show still images only.
-  Animation and video are not possible.
+- Key faces, bar panels, and page backgrounds of the N4 Pro show still
+  images only. An animated GIF shows its first frame. Video is not possible.
+  A device that keeps the frames of an animation, for example the macrodeck,
+  shows an animated GIF on a key.
+- Only a GIF is an animated image. An animated PNG and an animated WebP show
+  their first frame on each device.
+- The device picture in the window shows the first frame of an animated
+  image.
 - OpenCraft does not change the start logo of the device.
 - OpenCraft has no plug-ins. It cannot use plug-ins of VSD Craft or of the
   Stream Deck software.

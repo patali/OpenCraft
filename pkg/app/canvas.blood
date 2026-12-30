@@ -157,7 +157,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
         }
         return
     }
-    let t = Stage { rig: deck_rig(mode), z }
+    let t = Stage { rig: deck_rig(mode, rig_shape(layout)), z }
     let rig = t.rig
     let f = z.f
     v.stack("canvas", ui.Box { w: .Fill, h: .Fill }) { mut v =>

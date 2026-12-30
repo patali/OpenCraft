@@ -254,7 +254,7 @@ test "a click on the drawn deck selects the control painted there" {
             let scene = ui.Scene.open<Msg>(256u64, size.0, size.1)
             s.theme_mode = mode
             let layout = oc.engine.DeviceLayout.from_descriptor(oc.core.descriptors()[0u64])
-            let rig = deck_rig(mode)
+            let rig = deck_rig(mode, rig_shape(layout))
             let z = studio_of(s, size.0, size.1)
 
             let clicked = 0u64
@@ -302,7 +302,7 @@ test "a click on a page in the sidebar shows that page" {
 test "drawn keys stay apart and inside the pocket of the deck" {
     let layout = oc.engine.DeviceLayout.from_descriptor(oc.core.descriptors()[0u64])
     for mode in [ThemeMode.Dark, ThemeMode.Light] {
-        let rig = deck_rig(mode)
+        let rig = deck_rig(mode, rig_shape(layout))
         assert rig.key_top.pitch > rig.key_top.w
         assert rig.key_top.y > rig.pocket_top
         assert rig.key_bottom.y >= rig.key_top.y + rig.key_top.h
@@ -313,6 +313,132 @@ test "drawn keys stay apart and inside the pocket of the deck" {
         for sl in layout.surfaces {
             let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
             assert std.f32.abs(slot.u) + slot.row.w * 0.5 < rig.pocket_half_w
+        }
+    }
+}
+
+/// The layout of each model of the descriptor table, one time for each model.
+priv fn model_layouts() -> Vec<oc.engine.DeviceLayout> {
+    let out: Vec<oc.engine.DeviceLayout> = []
+    let seen: Vec<str> = []
+    for d in oc.core.descriptors() {
+        if seen.contains(d.model) { continue }
+        seen.push(d.model.clone())
+        out.push(oc.engine.DeviceLayout.from_descriptor(d))
+    }
+    out
+}
+
+test "the shape of the drawn controller comes from the layout" {
+    let layouts = model_layouts()
+    assert layouts.len() >= 2u64
+    // The first model is the one that the rigs are drawn for: its rig has no change.
+    assert rig_shape(layouts[0]) == RIG_REFERENCE
+    for mode in [ThemeMode.Dark, ThemeMode.Light] {
+        let drawn = deck_rig(mode, RIG_REFERENCE)
+        let rig = deck_rig(mode, rig_shape(layouts[0]))
+        assert rig.half_w == drawn.half_w && rig.front == drawn.front && rig.knob_pitch == drawn.knob_pitch
+        assert rig.shape == RIG_REFERENCE
+    }
+
+    // A model with 2 rows of 3 keys, 3 knobs, no touch bar, and no touch area for swipes.
+    let small = oc.engine.DeviceLayout {
+        name: "Test",
+        display_width: 480u16,
+        display_height: 288u16,
+        surfaces: [],
+        controls: [],
+        settings: layouts[0].settings,
+    }
+    for sl in layouts[0].surfaces {
+        if sl.id.kind == .KeyFace && sl.id.number % 5u8 != 0u8 && sl.id.number % 5u8 != 4u8 { small.surfaces.push(sl.clone()) }
+    }
+    for c in layouts[0].controls {
+        if c.id.kind == .Knob && c.id.number <= 3u8 { small.controls.push(c.clone()) }
+    }
+    assert rig_shape(small) == RigShape { columns: 3u64, rows: 2u64, panels: 0u64, knobs: 3u64, strip: false }
+    // A layout with no key and no knob is one empty place for a key.
+    small.surfaces = []
+    small.controls = []
+    assert rig_shape(small) == RigShape { columns: 1u64, rows: 1u64, panels: 0u64, knobs: 0u64, strip: false }
+}
+
+test "the parts of each model stay inside the body and the picture of the deck" {
+    for layout in model_layouts() {
+        let shape = rig_shape(layout)
+        for mode in [ThemeMode.Dark, ThemeMode.Light] {
+            let rig = deck_rig(mode, shape)
+            let drawn = deck_rig(mode, RIG_REFERENCE)
+            // The body is in its picture, with the space for its shadow that the drawn rig has.
+            assert rig.top >= drawn.top
+            assert rig.base <= drawn.base
+            assert rig.half_w <= drawn.half_w || rig.half_w * rig.scale_at(rig.base) < RIG_W * 0.5
+            // The body stays in the middle of the picture.
+            assert std.f32.abs((rig.top + rig.base) - (drawn.top + drawn.base)) < 0.01
+            // The pocket is in the face, with the edge that the drawn rig has.
+            assert std.f32.abs((rig.half_w - rig.pocket_half_w) - (drawn.half_w - drawn.pocket_half_w)) < 0.01 || rig.half_w - rig.pocket_half_w > drawn.half_w - drawn.pocket_half_w
+            assert rig.pocket_top > rig.top && rig.pocket_bottom < rig.front
+            // Each key and each panel is in the pocket.
+            let faces = 0u64
+            for sl in layout.surfaces {
+                let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
+                faces += 1u64
+                assert std.f32.abs(slot.u) + slot.row.w * 0.5 < rig.pocket_half_w
+                assert slot.row.y > rig.pocket_top
+                assert slot.row.y + slot.row.h < rig.pocket_bottom
+            }
+            assert faces == shape.rows * shape.columns + shape.panels
+            // The knobs are below the pocket and on the face, and their rings do not touch.
+            if shape.knobs > 0u64 {
+                assert rig.knob_y > rig.pocket_bottom
+                assert rig.label_y < rig.front
+                assert rig.knob_pitch >= rig.ring_rx * 2.0
+                let last = row_center(shape.knobs - 1u64, shape.knobs, rig.knob_pitch)
+                assert last + rig.ring_rx < rig.half_w
+            }
+            if shape.strip {
+                assert rig.groove_y + rig.groove_half_h < rig.front
+                assert rig.groove_half_w < rig.half_w
+            }
+        }
+    }
+}
+
+test "a click on the drawn deck of each model selects the control painted there" {
+    for layout in model_layouts() {
+        for mode in [ThemeMode.Dark, ThemeMode.Light] {
+            let s = make_sample_state()
+            s.apply_event(.Layout(layout.clone()), 100u64)
+            let sh = ui.FakeShell {}
+            let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+            s.theme_mode = mode
+            let shape = rig_shape(layout)
+            let rig = deck_rig(mode, shape)
+            let z = studio_of(s, WINDOW_WIDTH, WINDOW_HEIGHT)
+
+            let picked: Vec<oc.core.ControlId> = []
+            for sl in layout.surfaces {
+                let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
+                let y = slot.row.y + slot.row.h * 0.4
+                click(mut scene, mut s, mut sh, z.mid_x + slot.u * rig.scale_at(y) * z.f, z.deck_y + y * z.f)
+                assert s.scope == .Control
+                assert s.selected_control == s.control_of_surface(sl.id)
+                let .Some(cid) = s.selected_control else { assert false; return }
+                // Each place on the deck selects a different control.
+                assert !picked.contains(cid)
+                picked.push(cid)
+            }
+            assert picked.len() == shape.rows * shape.columns + shape.panels
+
+            let index = 0u64
+            for c in layout.controls {
+                if c.id.kind != .Knob { continue }
+                let u = row_center(index, shape.knobs, rig.knob_pitch)
+                click(mut scene, mut s, mut sh, z.mid_x + u * rig.scale_at(rig.knob_y) * z.f, z.deck_y + rig.knob_y * z.f)
+                assert s.selected_control == .Some(c.id)
+                index += 1u64
+            }
+            assert index == shape.knobs
         }
     }
 }
