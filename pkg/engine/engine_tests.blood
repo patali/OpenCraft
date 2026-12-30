@@ -436,3 +436,15 @@ test "run_engine_loop processes commands with EngineSender" {
         }
     }
 }
+
+test "the label of one state does not show in the other state of a key" {
+    let on = Feedback.empty()
+    on.label = .Some("Live")
+    on.state = .Some(.On)
+    let same_label = other_feedback(on)
+    assert same_label.state == .Some(.Off)
+    assert same_label.label == .Some("Live")
+    // A handler that describes the other state gives all its parts.
+    on.other_state = .Some(.Off)
+    assert other_feedback(on).label.is_none()
+}

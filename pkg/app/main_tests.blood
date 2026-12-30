@@ -90,7 +90,7 @@ test "the device and its settings operate while macOS runs its own loop" {
     provide { std.sys.Host, oc.sys.Native, oc.hid.Native, oc.text.Native } {
         let dir = std.r#test.TempDir.with_prefix("oc-app-live-")?
         defer { let _ = try { dir.close()? } }
-        provide { HidTransport.Disabled, oc.hid.SleepClock.Live, oc.text.TextRenderer.CoreText, oc.sys.WallClock.Live } {
+        provide { HidTransport.Disabled, oc.hid.SleepClock.Live, oc.text.TextRenderer.CoreText, oc.sys.WallClock.Live, oc.sys.SystemHost.Live } {
             let requests: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(8u64)
             let port = oc.engine.HandlerPort.new(oc.actions.ActionDispatcher.kinds(), requests.sink())
             let link = oc.core.Link.new()

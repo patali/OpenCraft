@@ -503,6 +503,12 @@ static uint32_t modifier_bits(NSEventModifierFlags flags) {
 
 static BOOL g_recording;
 static uint32_t g_held, g_candidate;
+// The key codes that OpenCraft can send. A push of a different key records nothing.
+static uint8_t g_hotkey_keys[128];
+
+static BOOL is_hotkey_key(unsigned short code) {
+    return code < sizeof(g_hotkey_keys) && g_hotkey_keys[code] != 0;
+}
 
 // Takes one event while the recorder is on. A press of modifiers alone counts at the release.
 static BOOL record_event(NSEvent *e) {
@@ -522,7 +528,7 @@ static BOOL record_event(NSEvent *e) {
     }
     if (e.type == NSEventTypeKeyUp) return YES;
     if (e.type != NSEventTypeKeyDown) return NO;
-    if (e.isARepeat) return YES;
+    if (e.isARepeat || !is_hotkey_key(e.keyCode)) return YES;
     uint32_t bits = modifier_bits(e.modifierFlags);
     // macOS sets the Fn flag for each arrow and function key.
     NSString *chars = e.charactersIgnoringModifiers;
@@ -545,12 +551,16 @@ static NSEvent *next_event_or_record(id self, SEL cmd, NSEventMask mask, NSDate 
     return e;
 }
 
-void oc_sys_hotkey_record(int32_t on) {
+// `keys` has one byte for each key code, 1 for a key that a hotkey can have. No keys stop the recorder.
+void oc_sys_hotkey_record(const uint8_t *keys, size_t len) {
+    BOOL on = len > 0;
+    memset(g_hotkey_keys, 0, sizeof(g_hotkey_keys));
+    if (on) memcpy(g_hotkey_keys, keys, MIN(len, sizeof(g_hotkey_keys)));
     if (on && !g_next_event) {
         Method m = class_getInstanceMethod([NSApp class], @selector(nextEventMatchingMask:untilDate:inMode:dequeue:));
         g_next_event = (NextEventFn)method_setImplementation(m, (IMP)next_event_or_record);
     }
-    g_recording = on != 0;
+    g_recording = on;
     g_held = g_candidate = 0;
 }
 

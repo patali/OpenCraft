@@ -75,6 +75,7 @@ test "arguments keep quotes, escapes, and text that is not ASCII" {
     assert split_arguments("'Übersicht über Käse' 日本") == .Some(["Übersicht über Käse", "日本"])
     assert split_arguments("\"\"") == .Some([""])
     assert split_arguments("\"open").is_none()
+    assert split_arguments("a\u{3000}b\nc\\d e\\") == .Some(["a", "b", "c\\d", "e\\"])
 }
 
 test "all 27 built-in kinds are registered with unique IDs" {
@@ -165,7 +166,7 @@ test "open, key (with accessibility denied), audio, and sound actions" {
         assert saw_prob
 
         // A shell command does not block, and its bad exit code shows when it ends.
-        sys_mu.with { mut s => s.shell_exit_code = .None }
+        sys_mu.with { mut s => s.shell_end = .None }
         let started = d.handle_request(.Invoke {
             binding: b,
             action: oc.engine.Action { kind: KIND_SHELL_COMMAND, settings: [("command", .Text("exit 7"))] },
@@ -173,7 +174,7 @@ test "open, key (with accessibility denied), audio, and sound actions" {
         assert started.is_empty()
         assert d.runs_shell_command()
         assert d.tick(1u64).is_empty()
-        sys_mu.with { mut s => s.shell_exit_code = .Some(7) }
+        sys_mu.with { mut s => s.shell_end = .Some(.Exit { code: 7 }) }
         let ended = d.tick(2u64)
         assert ended.len() == 1u64
         match ended[0] {
@@ -192,7 +193,9 @@ test "open, key (with accessibility denied), audio, and sound actions" {
                 settings: [("hotkey", .Text("cmd+k"))],
             },
         })
-        assert msgs2.len() == 1u64 // Status Ready only, no problem
+        // Status Ready for each of the six key kinds, no problem.
+        assert msgs2.len() == 6u64
+        for m in msgs2 { assert m is .Status { status: .Ready, .. } }
 
         // Volume up + mic mute + sound output cycle.
         let vmsgs = d.handle_request(.Invoke {
@@ -311,6 +314,450 @@ test "flow, toggle, sequence, cycle, knob functions, timer, and clock actions" {
                 false
             }
         }
+    }
+}
+
+/// The messages without the statuses, one text for each.
+priv fn told(msgs: [oc.engine.Message]) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in msgs {
+        match m {
+            .Status { .. } => {},
+            .Problem(text) => out.push(text.clone()),
+            .Choices { options, .. } => out.push("choices ${options.len()}"),
+            .Engine(.Invoke { action, .. }) => out.push("invoke ${action.kind}"),
+            .Engine(req) => out.push("$req"),
+            .Feedback { binding, feedback: .None } => out.push("${binding.gesture.key()} nothing"),
+            .Feedback { binding, feedback: .Some(fb) } => {
+                let t = binding.gesture.key()
+                if fb.label is .Some(l) { t.push(" \"${l}\"") }
+                if fb.level is .Some(n) { t.push(" ${n}%") }
+                if fb.state is .Some(st) { t.push(if st == .On { " On" } else { " Off" }) }
+                if fb.other_state is .Some(st) { t.push(if st == .On { " other On" } else { " other Off" }) }
+                if fb.other_label is .Some(l) { t.push(" \"${l}\"") }
+                if fb.step is .Some(n) { t.push(" step ${n}") }
+                out.push(move t)
+            },
+        }
+    }
+    out
+}
+
+priv fn statuses(msgs: [oc.engine.Message]) -> (u64, u64) {
+    let ready = 0u64
+    let missing = 0u64
+    for m in msgs {
+        match m {
+            .Status { status: .Ready, .. } => ready += 1u64,
+            .Status { status: .NeedsUser { text, button }, .. } => {
+                if text == "OpenCraft needs the Accessibility permission to send keys and mouse events." && button == "Give the permission" {
+                    missing += 1u64
+                }
+            },
+            _ => {},
+        }
+    }
+    (ready, missing)
+}
+
+priv fn key_binding(index: u8) -> oc.engine.BindingId {
+    oc.engine.BindingId { page: 0u64, folder: .None, control: oc.core.ControlId.new(.Key, index), gesture: .Press }
+}
+
+priv fn act(kind: str, move settings: Vec<(str, oc.engine.Value)>) -> oc.engine.Action {
+    oc.engine.Action.with_settings(kind.clone(), move settings)
+}
+
+/// A dispatcher after its first check of the permission.
+priv fn started() -> ActionDispatcher needs { SystemHost, WallClock } {
+    let d = ActionDispatcher.new()
+    let _ = d.tick(0u64)
+    d
+}
+
+priv fn take_calls(sys_mu: std.sync.Mutex<FakeSystemState>) -> Vec<str> {
+    sys_mu.with { mut s => std.mem.replace(mut s.calls, []) }
+}
+
+test "the kinds have the order of the library, and each problem names the field and the solution" {
+    let order: Vec<str> = []
+    let groups: Vec<str> = []
+    for d in all_kind_descriptions() {
+        order.push(d.kind[10u64..d.kind.len()].clone())
+        let is_known = for g in groups { if g == d.group { break true } } else { false }
+        if !is_known { groups.push(d.group.clone()) }
+    }
+    assert std.text.join(order, " ") == "open-application quit-application open-url shell-command hotkey hold-hotkey type-text media-key mouse mac-function volume screen-off device-brightness microphone-mute sound-output play-sound stop-sound page profile open-folder close-folder toggle sequence cycle knob-functions timer clock"
+    assert groups == ["System", "Media", "Device", "Navigation", "Logic"]
+
+    assert setting_problem(KIND_VOLUME, "step") == "Sound volume: set the field \"Step\" to a number from 1 to 25."
+    assert setting_problem(KIND_MOUSE, "button") == "Mouse event: select a value in the field \"Button\"."
+    assert setting_problem(KIND_SOUND_OUTPUT, "devices") == "Sound output: select a value in the field \"Cycle list\"."
+    assert setting_problem(KIND_OPEN_FOLDER, "folder") == "Open a folder: select a value in the field \"Folder\"."
+    assert setting_problem(KIND_TYPE_TEXT, "paste") == "Type text: set the field \"Paste with clipboard\" to On or Off."
+    assert setting_problem(KIND_HOTKEY, "hotkey") == "Send a hotkey: record a hotkey in the field \"Hotkey\"."
+    assert setting_problem(KIND_KNOB_FUNCTIONS, "functions") == "Multi-function knob: select the functions in the field \"Functions\" again."
+    assert setting_problem(KIND_TOGGLE, "on") == "Toggle: select the action in the field \"From Off to On\" again."
+    assert setting_problem(KIND_OPEN_APPLICATION, "application") == "Open an application: type a value in the field \"Application, file or folder\"."
+    assert setting_problem(KIND_CLOCK, "none") == "Clock and date: correct the settings."
+    assert setting_problem("none", "none") == "This action: correct the settings."
+
+    let bad_step = read_sequence_steps([
+        ("actions", .List([
+            .Table([("kind", .Text(KIND_CLOSE_FOLDER))]),
+            .Table([("kind", .Text(KIND_CLOSE_FOLDER)), ("settings", .Table([("delay_before_ms", .Integer(10_001))]))]),
+        ])),
+    ])
+    match bad_step {
+        .Err(e) => assert e == "Sequence of actions: set the field \"Delay before, in milliseconds\" of step 2 to a number from 0 to 10000.",
+        .Ok(_) => assert false,
+    }
+}
+
+test "a hold ends at each way out, and other keys wait for its end" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = started()
+        let b = key_binding(1u8)
+        let hold = act(KIND_HOLD_HOTKEY, [("hotkey", .Text("cmd+a"))])
+        assert told(d.handle_request(.Appear { binding: b, action: hold.clone() })) == ["press Off"]
+        assert told(d.handle_request(.HoldStart { binding: b, action: hold.clone() })) == ["press On"]
+        assert d.handle_request(.Invoke { binding: b, action: hold.clone() }).is_empty()
+        assert told(d.handle_request(.HoldEnd { binding: b })) == ["press Off"]
+        assert d.handle_request(.HoldEnd { binding: b }).is_empty()
+        assert take_calls(sys_mu) == ["hotkey_down:cmd+a", "hotkey_up:cmd+a"]
+
+        // The key goes away while the user holds it.
+        let _ = d.handle_request(.HoldStart { binding: b, action: hold.clone() })
+        assert told(d.handle_request(.Disappear { binding: b })) == ["press Off"]
+        assert take_calls(sys_mu) == ["hotkey_down:cmd+a", "hotkey_up:cmd+a"]
+
+        // A second start releases the first hotkey.
+        let _ = d.handle_request(.HoldStart { binding: b, action: hold })
+        let other = act(KIND_HOLD_HOTKEY, [("hotkey", .Text("f5"))])
+        assert told(d.handle_request(.HoldStart { binding: b, action: other })) == ["press Off", "press On"]
+        d.finish()
+        assert take_calls(sys_mu) == ["hotkey_down:cmd+a", "hotkey_up:cmd+a", "hotkey_down:f5", "hotkey_up:f5", "finish_input"]
+    }
+}
+
+test "the status of the permission comes at the start and after a change, for each key kind" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = ActionDispatcher.new()
+        sys_mu.with { mut s => s.can_keys = false }
+        assert statuses(d.tick(0u64)) == (0u64, 6u64)
+        sys_mu.with { mut s => s.can_keys = true }
+        assert d.tick(4_999_000_000u64).is_empty()
+        assert statuses(d.tick(5_000_000_000u64)) == (6u64, 0u64)
+        assert d.tick(10_000_000_000u64).is_empty()
+
+        // Each push without the permission repeats the status and the problem.
+        sys_mu.with { mut s => s.can_keys = false }
+        let text = act(KIND_TYPE_TEXT, [("text", .Text("hello"))])
+        for _ in 0u64..2u64 {
+            let msgs = d.handle_request(.Invoke { binding: key_binding(1u8), action: text.clone() })
+            assert statuses(msgs) == (0u64, 6u64)
+            assert told(msgs) == ["OpenCraft did not send the keys or mouse events, because it does not have the Accessibility permission. Select the control, and click \"Give the permission\" below the action."]
+        }
+        // A bad setting is not a problem of the permission, and Mission Control needs no permission.
+        let bad = act(KIND_MOUSE, [("operation", .Text("fly"))])
+        assert told(d.handle_request(.Invoke { binding: key_binding(1u8), action: bad })) == ["Mouse event: select a value in the field \"Operation\"."]
+        assert take_calls(sys_mu).is_empty()
+        assert told(d.handle_request(.Invoke { binding: key_binding(1u8), action: act(KIND_MAC_FUNCTION, []) })).is_empty()
+        assert take_calls(sys_mu) == ["mac_function:mission-control"]
+
+        assert d.handle_request(.Resolve { kind: KIND_VOLUME.clone() }).is_empty()
+        assert statuses(d.handle_request(.Resolve { kind: KIND_MOUSE.clone() })) == (0u64, 6u64)
+        assert take_calls(sys_mu) == ["ask_to_send_keys"]
+    }
+}
+
+test "text can be only spaces, and a mouse operation reads only its own fields" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    provide { SystemHost.Fake(sys_mu) } {
+        assert invoke_type_text([("text", .Text("  ")), ("return_after", .Boolean(true))], true) == .Ok(())
+        assert invoke_type_text([("text", .Text(""))], true) == .Err("Type text: type a value in the field \"Text\".")
+        assert take_calls(sys_mu) == ["type_text:  |true"]
+    }
+    assert read_mouse_event([("button", .Text("none")), ("operation", .Text("scroll-up"))]) == .Ok(.Scroll { x: 0, y: 3 })
+    assert read_mouse_event([("x", .Text("none"))]) == .Ok(.Click { button: .Left, count: 1u8 })
+    assert read_mouse_event([("operation", .Text("drag")), ("x", .Integer(100_001))]) == .Err("Mouse event: set the field \"X\" to a number from -100000 to 100000.")
+}
+
+test "a failure after the call has the text of its action" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = started()
+        let gone: SysError = .Io { message: "nothing exists at this path" }
+        sys_mu.with { mut s =>
+            s.late_failures = [
+                LateFailure { work: .OpenFile, error: gone.clone() },
+                LateFailure { work: .OpenApplication, error: .System { code: 1 } },
+                LateFailure { work: .OpenUrl, error: .System { code: 1 } },
+                LateFailure { work: .Quit, error: .NotRunning },
+                LateFailure { work: .MacFunction, error: .SleepNotAllowed },
+                LateFailure { work: .Input, error: .System { code: 0 } },
+            ]
+        }
+        assert told(d.tick(1u64)) == [
+            "Cannot open the file or folder: nothing exists at this path.",
+            "Cannot open the application: the system refused the operation (code 1).",
+            "Cannot open the URL: the system refused the operation (code 1).",
+            "Cannot quit the application: it does not run.",
+            "Cannot do the Mac system function: macOS does not allow sleep now. A setting turns off all sleep, for example \"pmset disablesleep\" from an application that keeps the Mac awake. The Apple menu cannot put the Mac to sleep either.",
+            "Cannot send keys or mouse events: the system refused the operation (code 0).",
+        ]
+        // The user took the permission away before the keys went out.
+        sys_mu.with { mut s =>
+            s.can_keys = false
+            s.late_failures = [LateFailure { work: .Input, error: .System { code: 0 } }]
+        }
+        let msgs = d.tick(2u64)
+        assert statuses(msgs) == (0u64, 6u64)
+        assert told(msgs) == [no_permission_text()]
+
+        let command = act(KIND_SHELL_COMMAND, [("command", .Text("x"))])
+        for pair in [
+            (ShellEnd.Signal, "A signal stops the shell command (no exit code)."),
+            (.NotStarted { error: gone.clone() }, "Cannot start the shell command: nothing exists at this path."),
+            (.Lost { error: gone }, "Cannot wait for the shell command: nothing exists at this path."),
+        ] {
+            let _ = d.handle_request(.Invoke { binding: key_binding(1u8), action: command.clone() })
+            sys_mu.with { mut s => s.shell_end = .Some(pair.0.clone()) }
+            assert told(d.tick(3u64)) == [pair.1.clone()]
+        }
+    }
+}
+
+test "open application selects the copy of the user, and gives arguments only to an application" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    provide { std.sys.Host, SystemHost.Fake(sys_mu) } {
+        let bundle: (str, oc.engine.Value) = ("bundle_id", .Text("com.test.app"))
+        sys_mu.with { mut s => s.app_copies = [("com.test.app", ["/A/One.app", "/B/One.app"])] }
+        assert invoke_open_application([("application", .Text("/b/one.app/")), bundle.clone()]) == .Ok(())
+        assert invoke_open_application([("application", .Text("/C/One.app")), bundle.clone()]) == .Ok(())
+        sys_mu.with { mut s => s.app_copies = [("com.test.app", ["/A/One.app", " "])] }
+        assert invoke_open_application([("application", .Text("/C/One.app")), bundle, ("arguments", .Text(" a 'b c'"))]) == .Ok(())
+        assert invoke_open_application([("application", .Text("Safari")), ("bundle_id", .Integer(1))]) == .Ok(())
+        assert invoke_open_application([("application", .Text("/C/notes.txt")), ("arguments", .Text(" "))]) == .Ok(())
+        assert take_calls(sys_mu) == ["open_app:/B/One.app|", "open_app:/C/One.app|", "open_app:/A/One.app|a b c", "open_app:Safari|", "open_file:/C/notes.txt"]
+        assert invoke_open_application([("application", .Text("/C/notes.txt")), ("arguments", .Text("a"))])
+            == .Err("Open an application: arguments work only with an application. Clear the field \"Arguments\", or select an application.")
+        assert invoke_open_application([("application", .Text("Safari")), ("arguments", .Text("'a"))])
+            == .Err("Open an application: close each quote in the field \"Arguments\".")
+        assert take_calls(sys_mu).is_empty()
+    }
+}
+
+test "keys follow the sound of the computer while they are visible" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = started()
+        let volume = act(KIND_VOLUME, [])
+        let output = act(KIND_SOUND_OUTPUT, [("operation", .Text("next"))])
+        assert told(d.handle_request(.Appear { binding: key_binding(1u8), action: volume.clone() })) == ["press 50%"]
+        assert told(d.handle_request(.Appear { binding: key_binding(2u8), action: act(KIND_MICROPHONE_MUTE, []) })) == ["press \"Microphone on\" Off"]
+        assert told(d.handle_request(.Appear { binding: key_binding(3u8), action: output.clone() })) == ["press \"Built-in Speakers\""]
+        assert d.tick(2_000_000_000u64).is_empty()
+
+        // Another application changes the sound.
+        sys_mu.with { mut s =>
+            s.volume = Volume { level: 70u8, muted: true }
+            s.mic_muted = .None
+            s.default_output_id = "headphones"
+        }
+        assert d.tick(3_999_000_000u64).is_empty()
+        assert told(d.tick(4_000_000_000u64)) == ["press \"Muted\" 0%", "press \"Not supported\"", "press \"Headphones\""]
+
+        // Up clears mute. A volume key that is not visible gets its feedback too.
+        assert told(d.handle_request(.Invoke { binding: key_binding(9u8), action: volume.clone() })) == ["press 75%", "press 75%"]
+        assert take_calls(sys_mu) == ["set_volume:75", "set_muted:false"]
+
+        // A problem of the read comes one time.
+        sys_mu.with { mut s => s.default_output_id = "gone" }
+        assert told(d.tick(6_000_000_000u64)) == [
+            "Cannot read the sound output: the computer has no sound output with a volume control.",
+            "press \"Not available\"",
+        ]
+        assert d.tick(8_000_000_000u64).is_empty()
+        assert told(d.handle_request(.Invoke { binding: key_binding(3u8), action: output })) == [
+            "Cannot read the sound output: the computer has no sound output with a volume control.",
+            "press \"Not available\"",
+        ]
+
+        for i in 1u8..4u8 { assert d.handle_request(.Disappear { binding: key_binding(i) }).is_empty() }
+        sys_mu.with { mut s => s.volume.level = 10u8 }
+        assert d.tick(20_000_000_000u64).is_empty()
+    }
+}
+
+test "sound problems name the operation that did not go well" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    provide { std.sys.Host, SystemHost.Fake(sys_mu) } {
+        sys_mu.with { mut s => s.next_error = .Some(.NoVolume) }
+        assert invoke_volume([]) == .Err("Cannot read the sound volume: the computer has no sound output with a volume control.")
+        assert invoke_volume([("operation", .Text("mute")), ("step", .Integer(99))]) == .Ok(())
+        assert invoke_volume([("step", .Integer(26))]) == .Err("Sound volume: set the field \"Step\" to a number from 1 to 25.")
+        assert invoke_sound_output([("device", .Text("gone"))]) == .Err("The selected sound output is not available.")
+        assert invoke_sound_output([("operation", .Text("next")), ("devices", .List([.Text("gone")]))]) == .Err("No selected sound output is available.")
+        // The cycle skips an output that is not connected.
+        assert invoke_sound_output([("operation", .Text("next")), ("devices", .List([.Text("built-in"), .Text("gone"), .Text("headphones")]))]) == .Ok(())
+        assert sys_mu.with { s => s.default_output_id.clone() } == "headphones"
+        assert invoke_play_sound([("file", .Text("/a.wav")), ("device", .Text("gone"))]) == .Err("The selected sound output is not available.")
+        sys_mu.with { mut s => s.next_error = .Some(.Io { message: "the path is not a file" }) }
+        assert invoke_play_sound([("file", .Text("/a.wav")), ("device", .Text(""))]) == .Err("Cannot play the sound file: the path is not a file.")
+        sys_mu.with { mut s => s.next_error = .Some(.System { code: 5 }) }
+        let c = output_choices(KIND_PLAY_SOUND, "device")
+        assert c is .Some(OutputChoices { problem: .Some("Cannot list the sound outputs: the system refused the operation (code 5)."), .. })
+        if c is .Some(list) { assert list.options.len() == 1u64 }
+        assert output_choices(KIND_SOUND_OUTPUT, "operation").is_none()
+    }
+}
+
+test "toggles, cycles and knobs inside of an action keep their own state" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = started()
+        let b = key_binding(1u8)
+        let first = act(KIND_TOGGLE, [("on_label", .Text("One"))])
+        let second = act(KIND_TOGGLE, [("on_label", .Text("Two"))])
+        let outer = act(KIND_CYCLE, [("steps", .List([first.to_value(), second.to_value()]))])
+        assert told(d.handle_request(.Appear { binding: b, action: outer.clone() })) == ["press step 0"]
+        assert told(d.handle_request(.Invoke { binding: b, action: outer.clone() })) == ["invoke opencraft.toggle", "press step 1"]
+        assert told(d.handle_request(.Invoke { binding: b, action: first.clone() })) == ["press \"One\" On other Off"]
+        assert told(d.handle_request(.Invoke { binding: b, action: second.clone() })) == ["press \"Two\" On other Off"]
+        assert told(d.handle_request(.Invoke { binding: b, action: first.clone() })) == ["press Off other On \"One\""]
+
+        // The state stays for the actions that the control contains, and not after a change of them.
+        assert told(d.handle_request(.Appear { binding: b, action: outer })) == ["press step 1"]
+        assert told(d.handle_request(.Appear { binding: b, action: second.clone() })) == ["press \"Two\" On other Off"]
+        assert told(d.handle_request(.Appear { binding: b, action: first })) == ["press Off other On \"One\""]
+        assert told(d.handle_request(.Appear { binding: b, action: second })) == ["press Off other On \"Two\""]
+        assert told(d.handle_request(.Appear { binding: b, action: act(KIND_CYCLE, []) })) == ["press nothing"]
+    }
+}
+
+priv fn turn_function(label: str, left: str) -> oc.engine.Value {
+    oc.engine.TurnFunction { label: .Some(label.clone()), left: act(left, []), right: act(KIND_SCREEN_OFF, []) }.to_value()
+}
+
+test "a push of a knob group gives its function to the push and the two turns" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = started()
+        let push = oc.engine.BindingId { page: 0u64, folder: .None, control: oc.core.ControlId.new(.Knob, 1u8), gesture: .Push }
+        let left = push
+        left.gesture = .TurnLeft
+        let group = act(KIND_KNOB_FUNCTIONS, [("functions", .List([turn_function(" Zoom ", KIND_VOLUME), turn_function("  ", KIND_MOUSE)]))])
+        assert told(d.handle_request(.Appear { binding: push, action: group.clone() })) == ["push \"Zoom\" step 0"]
+        assert told(d.handle_request(.Appear { binding: left, action: group.clone() })) == ["turn-left step 0"]
+        assert told(d.handle_request(.Invoke { binding: push, action: group.clone() })) == ["push \"Function 2\" step 1", "turn-left step 1", "turn-right step 1"]
+        assert told(d.handle_request(.Invoke { binding: left, action: group })) == ["invoke opencraft.mouse"]
+        assert told(d.handle_request(.Appear { binding: push, action: act(KIND_KNOB_FUNCTIONS, []) })) == ["push nothing"]
+    }
+}
+
+test "a timer keeps its time without its key, and starts again after a change of its settings" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = started()
+        let b = key_binding(1u8)
+        let ten = act(KIND_TIMER, [("seconds", .Integer(10)), ("bell", .Text("file")), ("file", .Text(" "))])
+        assert told(d.handle_request(.Appear { binding: b, action: ten.clone() })) == ["press \"00:10\" Off"]
+        assert told(d.handle_request(.Invoke { binding: b, action: ten.clone() })) == ["press \"00:10\" On"]
+        assert told(d.tick(3_000_000_000u64)) == ["press \"00:07\" On"]
+        assert d.tick(3_500_000_000u64).is_empty()
+
+        // The countdown rings the system bell also on another page.
+        let _ = d.handle_request(.Disappear { binding: b })
+        assert d.tick(9_000_000_000u64).is_empty()
+        assert d.tick(10_000_000_000u64).is_empty()
+        assert take_calls(sys_mu) == ["play_bell"]
+        assert told(d.handle_request(.Appear { binding: b, action: ten.clone() })) == ["press \"00:00\" Off"]
+        assert told(d.handle_request(.LongPress { binding: b, action: ten.clone() })) == ["press \"00:10\" Off"]
+
+        let _ = d.handle_request(.Invoke { binding: b, action: ten })
+        let twenty = act(KIND_TIMER, [("seconds", .Integer(20))])
+        assert told(d.handle_request(.Appear { binding: b, action: twenty })) == ["press \"00:20\" Off"]
+        let bad = act(KIND_TIMER, [("seconds", .Integer(0))])
+        assert told(d.handle_request(.Appear { binding: b, action: bad })) == ["Timer: set the field \"Duration (s)\" to a number from 1 to 86400."]
+
+        // A stopwatch does not use the fields of a countdown.
+        let watch = act(KIND_TIMER, [("mode", .Text("stopwatch")), ("seconds", .Integer(0)), ("bell", .Integer(1))])
+        assert told(d.handle_request(.Appear { binding: b, action: watch.clone() })) == ["press \"00:00\" Off"]
+        assert told(d.handle_request(.Invoke { binding: b, action: watch })) == ["press \"00:00\" On"]
+        assert told(d.tick(3_661_000_000_000u64)) == ["press \"1:01:01\" On"]
+    }
+}
+
+test "a clock follows the time, and a clock inside of an action shows nothing" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        let d = started()
+        let b = key_binding(1u8)
+        let clock = act(KIND_CLOCK, [])
+        assert d.handle_request(.Invoke { binding: b, action: clock.clone() }).is_empty()
+        assert told(d.handle_request(.Appear { binding: b, action: clock.clone() })) == ["press \"14:05\""]
+        assert d.tick(1u64).is_empty()
+        assert told(d.handle_request(.Invoke { binding: b, action: clock })) == ["press \"14:05\""]
+        wall_mu.with { mut t => t.minute = 6u8 }
+        assert told(d.tick(2u64)) == ["press \"14:06\""]
+        let bad = act(KIND_CLOCK, [("format", .Text("x"))])
+        assert told(d.handle_request(.Appear { binding: b, action: bad })) == ["Clock and date: select a value in the field \"Format\"."]
+        wall_mu.with { mut t => t.minute = 7u8 }
+        assert d.tick(3u64).is_empty()
     }
 }
 

@@ -124,7 +124,7 @@ pub fn desc_mac_function() -> oc.engine.KindDescription {
 }
 
 priv fn read_hotkey_setting(kind: str, settings: [(str, oc.engine.Value)]) -> Result<Hotkey, str> {
-    let raw = match read_nonblank(kind, settings, "hotkey") {
+    let raw = match read_required_text(kind, settings, "hotkey") {
         .Ok(s) => s,
         .Err(e) => return .Err(move e),
     }
@@ -136,11 +136,8 @@ priv fn read_hotkey_setting(kind: str, settings: [(str, oc.engine.Value)]) -> Re
 }
 
 priv fn input_error(e: SysError) -> str needs { SystemHost } {
-    if !SystemHost.can_send_keys() {
-        NO_PERMISSION_TEXT.clone()
-    } else {
-        "Cannot send keys or mouse events: ${e.describe()}."
-    }
+    if !SystemHost.can_send_keys() { return no_permission_text() }
+    "Cannot send keys or mouse events: ${e.describe()}."
 }
 
 pub fn invoke_hotkey(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
@@ -148,7 +145,7 @@ pub fn invoke_hotkey(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> 
         .Ok(h) => h,
         .Err(e) => return .Err(move e),
     }
-    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    if !keys_allowed { return .Err(no_permission_text()) }
     let r = try { SystemHost.send_hotkey(hk)? }
     match move r {
         .Ok(()) => .Ok(()),
@@ -161,7 +158,7 @@ pub fn invoke_hold_hotkey_tap(settings: [(str, oc.engine.Value)], keys_allowed: 
         .Ok(h) => h,
         .Err(e) => return .Err(move e),
     }
-    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    if !keys_allowed { return .Err(no_permission_text()) }
     let d_res = try { SystemHost.hotkey_down(hk.clone())? }
     if d_res is .Err(e) { return .Err(input_error(e)) }
     let u_res = try { SystemHost.hotkey_up(hk)? }
@@ -176,7 +173,7 @@ pub fn invoke_hold_hotkey_down(settings: [(str, oc.engine.Value)], keys_allowed:
         .Ok(h) => h,
         .Err(e) => return .Err(move e),
     }
-    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    if !keys_allowed { return .Err(no_permission_text()) }
     let d_res = try { SystemHost.hotkey_down(hk.clone())? }
     match move d_res {
         .Ok(()) => .Ok(move hk),
@@ -185,7 +182,7 @@ pub fn invoke_hold_hotkey_down(settings: [(str, oc.engine.Value)], keys_allowed:
 }
 
 pub fn invoke_type_text(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
-    let text = match read_nonblank(KIND_TYPE_TEXT, settings, "text") {
+    let text = match read_required_text(KIND_TYPE_TEXT, settings, "text") {
         .Ok(s) => s,
         .Err(e) => return .Err(move e),
     }
@@ -197,20 +194,16 @@ pub fn invoke_type_text(settings: [(str, oc.engine.Value)], keys_allowed: bool) 
         .Ok(b) => b,
         .Err(e) => return .Err(move e),
     }
-    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    if !keys_allowed { return .Err(no_permission_text()) }
     let r = if paste {
-        try { SystemHost.paste_text(text)? }
+        try { SystemHost.paste_text(text, return_after)? }
     } else {
-        try { SystemHost.type_text(text)? }
+        try { SystemHost.type_text(text, return_after)? }
     }
-    if r is .Err(e) { return .Err(input_error(e)) }
-    if return_after {
-        let ret_hk = Hotkey.empty()
-        ret_hk.key = "return"
-        let rr = try { SystemHost.send_hotkey(ret_hk)? }
-        if rr is .Err(e) { return .Err(input_error(e)) }
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err(input_error(e)),
     }
-    .Ok(())
 }
 
 pub fn parse_media_key_name(name: str) -> Option<MediaKey> {
@@ -228,14 +221,14 @@ pub fn parse_media_key_name(name: str) -> Option<MediaKey> {
 }
 
 pub fn invoke_media_key(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
-    let name = match read_nonblank(KIND_MEDIA_KEY, settings, "key") {
+    let name = match read_required_text(KIND_MEDIA_KEY, settings, "key") {
         .Ok(s) => s,
         .Err(e) => return .Err(move e),
     }
     let .Some(key) = parse_media_key_name(name) else {
         return .Err(setting_problem(KIND_MEDIA_KEY, "key"))
     }
-    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+    if !keys_allowed { return .Err(no_permission_text()) }
     let r = try { SystemHost.media_key(key)? }
     match move r {
         .Ok(()) => .Ok(()),
@@ -252,45 +245,61 @@ priv fn parse_mouse_button(s: str) -> Option<MouseButton> {
     }
 }
 
-pub fn invoke_mouse(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
+priv fn read_mouse_button(settings: [(str, oc.engine.Value)]) -> Result<MouseButton, str> {
+    let name: str = match setting_get(settings, "button") {
+        .None => "left",
+        .Some(.Text(s)) => s.clone(),
+        _ => return .Err(setting_problem(KIND_MOUSE, "button")),
+    }
+    match parse_mouse_button(name) {
+        .Some(b) => .Ok(b),
+        .None => .Err(setting_problem(KIND_MOUSE, "button")),
+    }
+}
+
+priv fn read_mouse_point(settings: [(str, oc.engine.Value)]) -> Result<(i32, i32), str> {
+    let x = read_int_range(KIND_MOUSE, settings, "x", 0, -100_000, 100_000)?
+    let y = read_int_range(KIND_MOUSE, settings, "y", 0, -100_000, 100_000)?
+    .Ok((x.to_i32(), y.to_i32()))
+}
+
+/// Read only the fields that the operation uses, because the editor shows only these fields.
+pub fn read_mouse_event(settings: [(str, oc.engine.Value)]) -> Result<MouseEvent, str> {
     let op: str = match setting_get(settings, "operation") {
         .None => "click",
         .Some(.Text(s)) => s.clone(),
         _ => return .Err(setting_problem(KIND_MOUSE, "operation")),
     }
-    let btn_str: str = match setting_get(settings, "button") {
-        .None => "left",
-        .Some(.Text(s)) => s.clone(),
-        _ => return .Err(setting_problem(KIND_MOUSE, "button")),
+    match op {
+        "click" | "double-click" => {
+            let button = read_mouse_button(settings)?
+            .Ok(.Click { button, count: if op == "click" { 1u8 } else { 2u8 } })
+        },
+        "move" | "move-relative" => {
+            let (x, y) = read_mouse_point(settings)?
+            .Ok(.Move { x, y, relative: op == "move-relative" })
+        },
+        "drag" => {
+            let (x, y) = read_mouse_point(settings)?
+            let button = read_mouse_button(settings)?
+            .Ok(.Drag { button, x, y })
+        },
+        "scroll-up" | "scroll-down" | "scroll-left" | "scroll-right" => {
+            let step = read_int_range(KIND_MOUSE, settings, "step", 3, 1, 1000)?.to_i32()
+            .Ok(match op {
+                "scroll-up" => .Scroll { x: 0, y: step },
+                "scroll-down" => .Scroll { x: 0, y: -step },
+                "scroll-left" => .Scroll { x: step, y: 0 },
+                _ => .Scroll { x: -step, y: 0 },
+            })
+        },
+        _ => .Err(setting_problem(KIND_MOUSE, "operation")),
     }
-    let .Some(button) = parse_mouse_button(btn_str) else {
-        return .Err(setting_problem(KIND_MOUSE, "button"))
-    }
-    let x = match read_int_range(KIND_MOUSE, settings, "x", 0, -100_000, 100_000) {
-        .Ok(v) => v.to_i32(),
-        .Err(e) => return .Err(move e),
-    }
-    let y = match read_int_range(KIND_MOUSE, settings, "y", 0, -100_000, 100_000) {
-        .Ok(v) => v.to_i32(),
-        .Err(e) => return .Err(move e),
-    }
-    let step = match read_int_range(KIND_MOUSE, settings, "step", 3, 1, 1000) {
-        .Ok(v) => v.to_i32(),
-        .Err(e) => return .Err(move e),
-    }
-    let ev: MouseEvent = match op {
-        "click" => .Click { button, count: 1u8 },
-        "double-click" => .Click { button, count: 2u8 },
-        "move" => .Move { x, y, relative: false },
-        "move-relative" => .Move { x, y, relative: true },
-        "scroll-up" => .Scroll { x: 0, y: step },
-        "scroll-down" => .Scroll { x: 0, y: -step },
-        "scroll-left" => .Scroll { x: step, y: 0 },
-        "scroll-right" => .Scroll { x: -step, y: 0 },
-        "drag" => .Drag { button, x, y },
-        _ => return .Err(setting_problem(KIND_MOUSE, "operation")),
-    }
-    if !keys_allowed { return .Err(NO_PERMISSION_TEXT.clone()) }
+}
+
+pub fn invoke_mouse(settings: [(str, oc.engine.Value)], keys_allowed: bool) -> Result<(), str> needs { SystemHost } {
+    let ev = read_mouse_event(settings)?
+    if !keys_allowed { return .Err(no_permission_text()) }
     let r = try { SystemHost.mouse_event(ev)? }
     match move r {
         .Ok(()) => .Ok(()),
@@ -308,11 +317,27 @@ pub fn invoke_mac_function(settings: [(str, oc.engine.Value)], keys_allowed: boo
         return .Err(setting_problem(KIND_MAC_FUNCTION, "function"))
     }
     if mac_function_needs_permission(func) && !keys_allowed {
-        return .Err(NO_PERMISSION_TEXT.clone())
+        return .Err(no_permission_text())
     }
     let r = try { SystemHost.mac_function(func)? }
     match move r {
         .Ok(()) => .Ok(()),
-        .Err(e) => .Err("Cannot do the Mac system function: ${e.describe()}."),
+        .Err(e) => .Err(late_failure_text(LateFailure { work: .MacFunction, error: move e })),
+    }
+}
+
+/// The problem of work that did not go well after its call.
+pub fn late_failure_text(f: LateFailure) -> str needs { SystemHost } {
+    match f.work {
+        .Input => input_error(f.error),
+        .MacFunction => "Cannot do the Mac system function: ${f.error.describe()}.",
+        .OpenApplication => "Cannot open the application: ${f.error.describe()}.",
+        .OpenFile => "Cannot open the file or folder: ${f.error.describe()}.",
+        .OpenUrl => "Cannot open the URL: ${f.error.describe()}.",
+        .Quit => if f.error is .NotRunning {
+            "Cannot quit the application: it does not run."
+        } else {
+            "Cannot quit the application: ${f.error.describe()}."
+        },
     }
 }

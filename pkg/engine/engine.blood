@@ -393,13 +393,15 @@ priv fn other_feedback(fb: Feedback) -> Feedback {
         .Some(.Off) => .Some(.On),
         .None => .None,
     }
+    // With an other state, the feedback describes all of it, and a missing part is empty.
+    let is_complete = fb.other_state.is_some()
     let next_label: Option<str> = match fb.other_label {
         .Some(s) => .Some(s.clone()),
-        .None => fb.label.clone(),
+        .None => if is_complete { .None } else { fb.label.clone() },
     }
     let next_level: Option<u8> = match fb.other_level {
         .Some(lv) => .Some(lv),
-        .None => fb.level,
+        .None => if is_complete { .None } else { fb.level },
     }
     let next_state: Option<FeedbackState> = match fb.other_state {
         .Some(st) => .Some(st),

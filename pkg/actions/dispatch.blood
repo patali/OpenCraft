@@ -1,24 +1,16 @@
 namespace oc.actions
 
-priv struct ToggleState {
+/// macOS gives no notice of a change of the Accessibility permission.
+priv const PERMISSION_CHECK_NS: u64 = 5_000_000_000u64
+/// The user or another application can change the sound at any time.
+priv const AUDIO_CHECK_NS: u64 = 2_000_000_000u64
+priv const SECOND_NS: u64 = 1_000_000_000u64
+
+/// The state of one toggle, or the position in one cycle or knob group. An action inside of another
+/// action has the binding of the outer action. Thus the settings are part of the identity.
+priv struct Remembered {
     binding: oc.engine.BindingId,
-    on: bool,
-}
-
-priv struct IndexState {
-    binding: oc.engine.BindingId,
-    index: u64,
-}
-
-@derive(Copy, Eq, Show)
-priv struct KnobControlKey {
-    page: u64,
-    folder: Option<u64>,
-    control: oc.core.ControlId,
-}
-
-priv struct KnobState {
-    key: KnobControlKey,
+    settings: Vec<(str, oc.engine.Value)>,
     index: u64,
 }
 
@@ -27,20 +19,40 @@ priv struct HeldHotkey {
     hotkey: Hotkey,
 }
 
+@derive(Copy, Eq, Show)
+priv enum TimerPhase {
+    Idle,
+    Running { started_ns: u64, before_ns: u64 },
+    Paused { elapsed_ns: u64 },
+    Finished,
+}
+
 priv struct TimerState {
     binding: oc.engine.BindingId,
     cfg: TimerConfig,
-    running: bool,
-    started_ns: u64,
-    accumulated_ns: u64,
-    last_displayed_s: u64,
-    rang: bool,
+    phase: TimerPhase,
+    is_visible: bool,
+    /// The seconds and the state that the key shows. `None` makes the next turn send them.
+    shown: Option<(u64, oc.engine.FeedbackState)>,
 }
 
 priv struct ClockBinding {
     binding: oc.engine.BindingId,
     fmt: ClockFormat,
-    last_text: str,
+    last_text: Option<str>,
+}
+
+priv struct AudioKey {
+    binding: oc.engine.BindingId,
+    shown: Option<oc.engine.Feedback>,
+}
+
+/// The visible keys of one kind that shows a state of the sound of the computer.
+priv struct AudioGroup {
+    kind: str,
+    keys: Vec<AudioKey>,
+    /// The last problem, so that a check does not repeat it.
+    problem: Option<str>,
 }
 
 priv struct DueStep {
@@ -52,17 +64,21 @@ priv struct DueStep {
 /// Stateful dispatcher implementing all 27 built-in OpenCraft action kinds.
 /// Zero FFI: calls `SystemHost`, `WallClock`, and `oc.core.SleepClock`.
 pub struct ActionDispatcher {
-    toggles: Vec<ToggleState>,
-    cycles: Vec<IndexState>,
-    knobs: Vec<KnobState>,
+    toggles: Vec<Remembered>,
+    cycles: Vec<Remembered>,
+    knobs: Vec<Remembered>,
     held_hotkeys: Vec<HeldHotkey>,
+    audio: Vec<AudioGroup>,
     timers: Vec<TimerState>,
     clocks: Vec<ClockBinding>,
     /// Steps of sequences that wait for their delay.
     steps: Vec<DueStep>,
-    /// Process numbers of the shell commands that run.
+    /// Numbers of the shell commands that run.
     shells: Vec<i32>,
-    last_can_keys: Option<bool>,
+    /// `None` before the first check.
+    can_send_keys: Option<bool>,
+    permission_checked_ns: u64,
+    audio_checked_ns: u64,
 }
 
 pub fn ActionDispatcher.new() -> ActionDispatcher {
@@ -71,11 +87,18 @@ pub fn ActionDispatcher.new() -> ActionDispatcher {
         cycles: [],
         knobs: [],
         held_hotkeys: [],
+        audio: [
+            AudioGroup { kind: KIND_VOLUME.clone(), keys: [], problem: .None },
+            AudioGroup { kind: KIND_MICROPHONE_MUTE.clone(), keys: [], problem: .None },
+            AudioGroup { kind: KIND_SOUND_OUTPUT.clone(), keys: [], problem: .None },
+        ],
         timers: [],
         clocks: [],
         steps: [],
         shells: [],
-        last_can_keys: .None,
+        can_send_keys: .None,
+        permission_checked_ns: 0u64,
+        audio_checked_ns: 0u64,
     }
 }
 
@@ -83,91 +106,101 @@ pub fn ActionDispatcher.kinds() -> Vec<oc.engine.KindDescription> {
     all_kind_descriptions()
 }
 
-priv fn toggle_get(d: ActionDispatcher, b: oc.engine.BindingId) -> bool {
-    for t in d.toggles {
-        if t.binding == b { return t.on }
+priv fn remembered_index(list: [Remembered], b: oc.engine.BindingId, settings: [(str, oc.engine.Value)]) -> u64 {
+    for r in list {
+        if r.binding == b && r.settings.view_of() == settings { return r.index }
+    }
+    0u64
+}
+
+priv fn remember_index(mut list: Vec<Remembered>, b: oc.engine.BindingId, settings: [(str, oc.engine.Value)], index: u64) {
+    for i in 0u64..list.len() {
+        if list[i].binding == b && list[i].settings.view_of() == settings {
+            list[i].index = index
+            return
+        }
+    }
+    list.push(Remembered { binding: b, settings: settings.to_vec(), index })
+}
+
+/// Forget the states of settings that the binding had before. A state of an action inside of the new
+/// settings stays.
+priv fn forget_old(mut list: Vec<Remembered>, b: oc.engine.BindingId, settings: [(str, oc.engine.Value)]) {
+    let i = 0u64
+    while i < list.len() {
+        if list[i].binding == b && list[i].settings.view_of() != settings && !has_settings_inside(settings, list[i].settings) {
+            let _ = oc.engine.vec_drop(mut list, i)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+priv fn has_settings_inside(settings: [(str, oc.engine.Value)], inner: [(str, oc.engine.Value)]) -> bool {
+    for pair in settings {
+        if value_has_settings(pair.1, inner) { return true }
     }
     false
 }
 
-priv fn toggle_set(mut d: ActionDispatcher, b: oc.engine.BindingId, on: bool) {
-    for i in 0u64..d.toggles.len() {
-        if d.toggles[i].binding == b {
-            d.toggles[i].on = on
-            return
-        }
-    }
-    d.toggles.push(ToggleState { binding: b, on })
-}
-
-priv fn cycle_get(d: ActionDispatcher, b: oc.engine.BindingId) -> u64 {
-    for c in d.cycles {
-        if c.binding == b { return c.index }
-    }
-    0u64
-}
-
-priv fn cycle_set(mut d: ActionDispatcher, b: oc.engine.BindingId, idx: u64) {
-    for i in 0u64..d.cycles.len() {
-        if d.cycles[i].binding == b {
-            d.cycles[i].index = idx
-            return
-        }
-    }
-    d.cycles.push(IndexState { binding: b, index: idx })
-}
-
-priv fn knob_key(b: oc.engine.BindingId) -> KnobControlKey {
-    KnobControlKey { page: b.page, folder: b.folder, control: b.control }
-}
-
-priv fn knob_get(d: ActionDispatcher, k: KnobControlKey) -> u64 {
-    for item in d.knobs {
-        if item.key == k { return item.index }
-    }
-    0u64
-}
-
-priv fn knob_set(mut d: ActionDispatcher, k: KnobControlKey, idx: u64) {
-    for i in 0u64..d.knobs.len() {
-        if d.knobs[i].key == k {
-            d.knobs[i].index = idx
-            return
-        }
-    }
-    d.knobs.push(KnobState { key: k, index: idx })
-}
-
-priv fn key_status_msg(allowed: bool) -> oc.engine.Message {
-    .Status {
-        kind: KIND_HOTKEY,
-        status: if allowed {
-            .Ready
-        } else {
-            .NeedsUser { text: NO_PERMISSION_TEXT.clone(), button: "Open Settings" }
+priv fn value_has_settings(v: oc.engine.Value, inner: [(str, oc.engine.Value)]) -> bool {
+    match v {
+        .Table(table) => table.view_of() == inner || has_settings_inside(table, inner),
+        .List(items) => {
+            for item in items {
+                if value_has_settings(item, inner) { return true }
+            }
+            false
         },
+        _ => false,
     }
 }
 
-priv fn timer_feedback(t: TimerState, now_ns: u64) -> oc.engine.Feedback {
-    let elapsed_ns = if t.running && now_ns >= t.started_ns {
-        t.accumulated_ns + (now_ns - t.started_ns)
-    } else {
-        t.accumulated_ns
+/// The three gestures of a knob share the active function.
+priv fn knob_id(b: oc.engine.BindingId) -> oc.engine.BindingId {
+    oc.engine.BindingId { page: b.page, control: b.control, gesture: .Push, folder: b.folder }
+}
+
+priv fn is_key_kind(kind: str) -> bool {
+    for k in key_kinds() {
+        if k == kind { return true }
     }
-    let elapsed_s = elapsed_ns / 1_000_000_000u64
-    let display_s = match t.cfg.mode {
-        .Countdown => if t.cfg.seconds > elapsed_s { t.cfg.seconds - elapsed_s } else { 0u64 },
-        .Stopwatch => elapsed_s,
+    false
+}
+
+/// The kinds that send keys or mouse events, always or with some settings.
+priv fn key_kinds() -> [str; 6] {
+    [KIND_HOTKEY, KIND_HOLD_HOTKEY, KIND_TYPE_TEXT, KIND_MEDIA_KEY, KIND_MOUSE, KIND_MAC_FUNCTION]
+}
+
+priv fn push_key_status(mut out: Vec<oc.engine.Message>, allowed: bool) {
+    for kind in key_kinds() {
+        out.push(.Status {
+            kind: kind.clone(),
+            status: if allowed {
+                .Ready
+            } else {
+                .NeedsUser { text: PERMISSION_STATUS_TEXT.clone(), button: PERMISSION_BUTTON.clone() }
+            },
+        })
     }
-    let fb = oc.engine.Feedback.empty()
-    fb.label = .Some(format_duration_seconds(display_s))
-    fb.state = .Some(if t.running { .On } else { .Off })
-    if t.cfg.mode == .Countdown && t.cfg.seconds > 0u64 {
-        let pct = std.num.min(100u64, display_s * 100u64 / t.cfg.seconds)
-        fb.level = .Some(pct.to_u8())
-    }
-    fb
+}
+
+/// Send the status of the key kinds at the first call, before the user does an action.
+priv fn start_permission(mut d: ActionDispatcher, now_ns: u64, mut out: Vec<oc.engine.Message>) needs { SystemHost } {
+    if d.can_send_keys.is_some() { return }
+    let allowed = SystemHost.can_send_keys()
+    d.can_send_keys = .Some(allowed)
+    d.permission_checked_ns = now_ns
+    push_key_status(mut out, allowed)
+}
+
+/// Read the permission for an action. An action without the permission repeats the status.
+priv fn check_permission(mut d: ActionDispatcher, mut out: Vec<oc.engine.Message>) -> bool needs { SystemHost } {
+    let allowed = SystemHost.can_send_keys()
+    if !allowed || d.can_send_keys != .Some(true) { push_key_status(mut out, allowed) }
+    d.can_send_keys = .Some(allowed)
+    allowed
 }
 
 priv fn push_problem(mut out: Vec<oc.engine.Message>, move res: Result<(), str>) {
@@ -177,399 +210,554 @@ priv fn push_problem(mut out: Vec<oc.engine.Message>, move res: Result<(), str>)
     }
 }
 
+priv fn push_feedback(mut out: Vec<oc.engine.Message>, binding: oc.engine.BindingId, move fb: oc.engine.Feedback) {
+    out.push(.Feedback { binding, feedback: .Some(move fb) })
+}
+
+priv fn push_label(mut out: Vec<oc.engine.Message>, binding: oc.engine.BindingId, move label: str) {
+    let fb = oc.engine.Feedback.empty()
+    fb.label = .Some(move label)
+    push_feedback(mut out, binding, move fb)
+}
+
+// --- Held hotkeys ---------------------------------------------------------------
+
+priv fn push_hold_state(mut out: Vec<oc.engine.Message>, binding: oc.engine.BindingId, state: oc.engine.FeedbackState) {
+    let fb = oc.engine.Feedback.empty()
+    fb.state = .Some(state)
+    push_feedback(mut out, binding, move fb)
+}
+
+priv fn is_held(d: ActionDispatcher, binding: oc.engine.BindingId) -> bool {
+    for h in d.held_hotkeys {
+        if h.binding == binding { return true }
+    }
+    false
+}
+
+priv fn start_hold(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    action: oc.engine.Action,
+    mut out: Vec<oc.engine.Message>,
+) needs { SystemHost } {
+    // Another hotkey can start to hold before the end of the last hold arrives.
+    end_hold(mut d, binding, mut out)
+    if action.kind != KIND_HOLD_HOTKEY { return }
+    let allowed = check_permission(mut d, mut out)
+    match invoke_hold_hotkey_down(action.settings, allowed) {
+        .Ok(hk) => {
+            d.held_hotkeys.push(HeldHotkey { binding, hotkey: hk.clone() })
+            push_hold_state(mut out, binding, .On)
+        },
+        .Err(e) => out.push(.Problem(e.clone())),
+    }
+}
+
+priv fn end_hold(mut d: ActionDispatcher, binding: oc.engine.BindingId, mut out: Vec<oc.engine.Message>) needs { SystemHost } {
+    for i in 0u64..d.held_hotkeys.len() {
+        if d.held_hotkeys[i].binding != binding { continue }
+        if oc.engine.vec_take(mut d.held_hotkeys, i) is .Some(held) {
+            let r = try { SystemHost.hotkey_up(held.hotkey)? }
+            push_hold_state(mut out, binding, .Off)
+            if r is .Err(e) { out.push(.Problem(input_error(e))) }
+        }
+        return
+    }
+}
+
+// --- Keys that show the sound of the computer -------------------------------------
+
+priv fn audio_group(d: ActionDispatcher, kind: str) -> Option<u64> {
+    for i in 0u64..d.audio.len() {
+        if d.audio[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+/// What the keys of `kind` must show, and the problem of the read.
+priv fn read_audio(kind: str) -> (Option<oc.engine.Feedback>, Option<str>) needs { SystemHost } {
+    if kind == KIND_VOLUME {
+        return match (try { SystemHost.volume()? }) {
+            .Ok(v) => (.Some(volume_feedback(v)), .None),
+            .Err(e) => (.None, .Some("Cannot read the sound volume: ${e.describe()}.")),
+        }
+    }
+    if kind == KIND_MICROPHONE_MUTE {
+        return match (try { SystemHost.microphone_muted()? }) {
+            .Ok(m) => (.Some(mic_feedback(m)), .None),
+            .Err(e) => (.Some(mic_feedback(.None)), .Some("Cannot read the microphone mute: ${e.describe()}.")),
+        }
+    }
+    let fb = oc.engine.Feedback.empty()
+    let problem: Option<str> = .None
+    match (try { SystemHost.default_output()? }) {
+        .Ok(dev) => fb.label = .Some(dev.name.clone()),
+        .Err(e) => {
+            fb.label = .Some("Not available")
+            problem = .Some(output_read_problem(e))
+        },
+    }
+    (.Some(move fb), move problem)
+}
+
+/// Bring the keys of a group to the state of the computer. `forced` always gets its feedback, also
+/// if it is not a visible key.
+priv fn refresh_audio(
+    mut g: AudioGroup,
+    forced: Option<oc.engine.BindingId>,
+    mut out: Vec<oc.engine.Message>,
+) needs { SystemHost } {
+    let (next, problem) = read_audio(g.kind)
+    if problem is .Some(text) && g.problem != problem { out.push(.Problem(text.clone())) }
+    g.problem = move problem
+    let .Some(fb) = next else { return }
+    let is_visible = false
+    for i in 0u64..g.keys.len() {
+        let is_forced = forced == .Some(g.keys[i].binding)
+        if is_forced { is_visible = true }
+        if is_forced || g.keys[i].shown != .Some(fb.clone()) {
+            push_feedback(mut out, g.keys[i].binding, fb.clone())
+            g.keys[i].shown = .Some(fb.clone())
+        }
+    }
+    if forced is .Some(b) && !is_visible { push_feedback(mut out, b, move fb) }
+}
+
+priv fn invoke_audio(
+    mut g: AudioGroup,
+    binding: oc.engine.BindingId,
+    settings: [(str, oc.engine.Value)],
+    mut out: Vec<oc.engine.Message>,
+) needs { SystemHost } {
+    let r = if g.kind == KIND_VOLUME {
+        invoke_volume(settings)
+    } else if g.kind == KIND_MICROPHONE_MUTE {
+        invoke_microphone_mute()
+    } else {
+        invoke_sound_output(settings)
+    }
+    if r is .Err(e) {
+        // The refresh below reads the volume again and must not repeat the same text.
+        if g.kind == KIND_VOLUME { g.problem = .Some(e.clone()) }
+        out.push(.Problem(e.clone()))
+    }
+    refresh_audio(mut g, .Some(binding), mut out)
+}
+
+// --- Timers -----------------------------------------------------------------------
+
+priv fn TimerPhase.elapsed_s(p: TimerPhase, now_ns: u64) -> u64 {
+    let ns = match p {
+        .Running { started_ns, before_ns } => before_ns + (if now_ns > started_ns { now_ns - started_ns } else { 0u64 }),
+        .Paused { elapsed_ns } => elapsed_ns,
+        .Idle | .Finished => 0u64,
+    }
+    ns / SECOND_NS
+}
+
+/// End a countdown that is at zero, and ring its bell.
+priv fn complete_timer(mut t: TimerState, now_ns: u64, mut out: Vec<oc.engine.Message>) -> bool needs { SystemHost } {
+    if !(t.phase is .Running { .. }) || t.cfg.mode != .Countdown || t.phase.elapsed_s(now_ns) < t.cfg.seconds { return false }
+    t.phase = .Finished
+    push_problem(mut out, ring_timer_bell(t.cfg.bell))
+    true
+}
+
+priv fn advance_timers(mut d: ActionDispatcher, now_ns: u64, mut out: Vec<oc.engine.Message>) needs { SystemHost } {
+    for i in 0u64..d.timers.len() {
+        let _ = complete_timer(mut d.timers[i], now_ns, mut out)
+        if !d.timers[i].is_visible { continue }
+        let elapsed = d.timers[i].phase.elapsed_s(now_ns)
+        let total = d.timers[i].cfg.seconds
+        let seconds = match d.timers[i].cfg.mode {
+            .Stopwatch => elapsed,
+            .Countdown => if d.timers[i].phase is .Finished || elapsed >= total { 0u64 } else { total - elapsed },
+        }
+        let state: oc.engine.FeedbackState = if d.timers[i].phase is .Running { .. } { .On } else { .Off }
+        if d.timers[i].shown == .Some((seconds, state)) { continue }
+        d.timers[i].shown = .Some((seconds, state))
+        let fb = oc.engine.Feedback.empty()
+        fb.label = .Some(format_duration_seconds(seconds))
+        fb.state = .Some(state)
+        push_feedback(mut out, d.timers[i].binding, move fb)
+    }
+}
+
+priv fn timer_at(d: ActionDispatcher, binding: oc.engine.BindingId) -> Option<u64> {
+    for i in 0u64..d.timers.len() {
+        if d.timers[i].binding == binding { return .Some(i) }
+    }
+    .None
+}
+
+priv enum TimerRequest { Appear, Push, Reset }
+
+priv fn handle_timer(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    settings: [(str, oc.engine.Value)],
+    request: TimerRequest,
+    now_ns: u64,
+    mut out: Vec<oc.engine.Message>,
+) needs { SystemHost, std.sys.Env } {
+    let cfg = match read_timer_config(settings) {
+        .Ok(c) => c.clone(),
+        .Err(e) => {
+            if timer_at(d, binding) is .Some(i) { let _ = oc.engine.vec_drop(mut d.timers, i) }
+            out.push(.Problem(e.clone()))
+            return
+        },
+    }
+    if timer_at(d, binding).is_none() {
+        d.timers.push(TimerState { binding, cfg: cfg.clone(), phase: .Idle, is_visible: false, shown: .None })
+    }
+    let i = timer_at(d, binding) ?? 0u64
+    if d.timers[i].cfg != cfg {
+        d.timers[i].cfg = move cfg
+        d.timers[i].phase = .Idle
+    }
+    match request {
+        .Appear => {
+            d.timers[i].is_visible = true
+            d.timers[i].shown = .None
+        },
+        .Reset => {
+            d.timers[i].phase = .Idle
+            if !d.timers[i].is_visible { let _ = oc.engine.vec_drop(mut d.timers, i) }
+        },
+        .Push => if !complete_timer(mut d.timers[i], now_ns, mut out) {
+            d.timers[i].phase = match d.timers[i].phase {
+                .Running { started_ns, before_ns } => .Paused {
+                    elapsed_ns: before_ns + (if now_ns > started_ns { now_ns - started_ns } else { 0u64 }),
+                },
+                .Paused { elapsed_ns } => .Running { started_ns: now_ns, before_ns: elapsed_ns },
+                .Idle | .Finished => .Running { started_ns: now_ns, before_ns: 0u64 },
+            }
+        },
+    }
+    advance_timers(mut d, now_ns, mut out)
+}
+
+/// A timer that runs continues without its key, because its bell must ring on each page.
+priv fn hide_timer(mut d: ActionDispatcher, binding: oc.engine.BindingId) {
+    let .Some(i) = timer_at(d, binding) else { return }
+    if d.timers[i].phase is .Idle {
+        let _ = oc.engine.vec_drop(mut d.timers, i)
+        return
+    }
+    d.timers[i].is_visible = false
+    d.timers[i].shown = .None
+}
+
+// --- Clocks -----------------------------------------------------------------------
+
+priv fn drop_clock(mut d: ActionDispatcher, binding: oc.engine.BindingId) {
+    for i in 0u64..d.clocks.len() {
+        if d.clocks[i].binding == binding {
+            let _ = oc.engine.vec_drop(mut d.clocks, i)
+            return
+        }
+    }
+}
+
+/// Send the text of each clock that changed.
+priv fn advance_clocks(mut d: ActionDispatcher, mut out: Vec<oc.engine.Message>) needs { WallClock } {
+    if d.clocks.is_empty() { return }
+    let now = WallClock.local_now()
+    for i in 0u64..d.clocks.len() {
+        let text = d.clocks[i].fmt.format_time(now)
+        if d.clocks[i].last_text == .Some(text.clone()) { continue }
+        d.clocks[i].last_text = .Some(text.clone())
+        push_label(mut out, d.clocks[i].binding, move text)
+    }
+}
+
+/// `appears` is false for a push. A push shows the text again, but only on a key that is a clock.
+priv fn handle_clock(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    settings: [(str, oc.engine.Value)],
+    appears: bool,
+    mut out: Vec<oc.engine.Message>,
+) needs { WallClock } {
+    let fmt = match read_clock_format(settings) {
+        .Ok(f) => f,
+        .Err(e) => {
+            drop_clock(mut d, binding)
+            out.push(.Problem(e.clone()))
+            return
+        },
+    }
+    let is_known = for c in d.clocks { if c.binding == binding { break true } } else { false }
+    if !is_known && !appears { return }
+    drop_clock(mut d, binding)
+    d.clocks.push(ClockBinding { binding, fmt, last_text: .None })
+    advance_clocks(mut d, mut out)
+}
+
+// --- Requests ---------------------------------------------------------------------
+
+priv fn handle_appear(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    action: oc.engine.Action,
+    now_ns: u64,
+    mut out: Vec<oc.engine.Message>,
+) needs { SystemHost, WallClock, std.sys.Env } {
+    if audio_group(d, action.kind) is .Some(g) {
+        drop_audio_key(mut d.audio[g], binding)
+        d.audio[g].keys.push(AudioKey { binding, shown: .None })
+        refresh_audio(mut d.audio[g], .Some(binding), mut out)
+        return
+    }
+    match action.kind {
+        k if k == KIND_HOLD_HOTKEY => push_hold_state(mut out, binding, .Off),
+        k if k == KIND_PAGE => if setting_get(action.settings, "show_number") is .Some(.Boolean(true)) {
+            push_label(mut out, binding, "${binding.page + 1u64}")
+        },
+        k if k == KIND_TOGGLE => {
+            forget_old(mut d.toggles, binding, action.settings)
+            let on = remembered_index(d.toggles, binding, action.settings) == 1u64
+            let label: Option<str> = match read_toggle_settings(action.settings) {
+                .Ok(t) => t.on_label.clone(),
+                .Err(_) => .None,
+            }
+            push_feedback(mut out, binding, toggle_feedback(on, label))
+        },
+        k if k == KIND_CYCLE => {
+            forget_old(mut d.cycles, binding, action.settings)
+            let count: u64 = match read_cycle_steps(action.settings) { .Ok(s) => s.len(), .Err(_) => 0u64 }
+            let fb = oc.engine.Feedback.empty()
+            if count > 0u64 { fb.step = .Some(remembered_index(d.cycles, binding, action.settings) % count) }
+            out.push(.Feedback { binding, feedback: if count > 0u64 { .Some(move fb) } else { .None } })
+        },
+        k if k == KIND_KNOB_FUNCTIONS => {
+            forget_old(mut d.knobs, knob_id(binding), action.settings)
+            let functions: Vec<oc.engine.TurnFunction> = match read_knob_functions(action.settings) { .Ok(v) => v.clone(), .Err(_) => [] }
+            if functions.is_empty() {
+                out.push(.Feedback { binding, feedback: .None })
+            } else {
+                let index = remembered_index(d.knobs, knob_id(binding), action.settings) % functions.len()
+                push_feedback(mut out, binding, knob_feedback(binding.gesture, functions, index))
+            }
+        },
+        k if k == KIND_TIMER => handle_timer(mut d, binding, action.settings, .Appear, now_ns, mut out),
+        k if k == KIND_CLOCK => handle_clock(mut d, binding, action.settings, true, mut out),
+        _ => {},
+    }
+}
+
+priv fn drop_audio_key(mut g: AudioGroup, binding: oc.engine.BindingId) {
+    for i in 0u64..g.keys.len() {
+        if g.keys[i].binding == binding {
+            let _ = oc.engine.vec_drop(mut g.keys, i)
+            return
+        }
+    }
+}
+
+priv fn invoke_toggle(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    settings: [(str, oc.engine.Value)],
+    mut out: Vec<oc.engine.Message>,
+) -> Result<(), str> {
+    let t = read_toggle_settings(settings)?
+    let on = remembered_index(d.toggles, binding, settings) == 0u64
+    remember_index(mut d.toggles, binding, settings, if on { 1u64 } else { 0u64 })
+    if (if on { t.on.clone() } else { t.off.clone() }) is .Some(a) {
+        out.push(.Engine(.Invoke { binding, action: a.clone() }))
+    }
+    push_feedback(mut out, binding, toggle_feedback(on, t.on_label))
+    .Ok(())
+}
+
+priv fn invoke_sequence(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    settings: [(str, oc.engine.Value)],
+    now_ns: u64,
+    mut out: Vec<oc.engine.Message>,
+) -> Result<(), str> {
+    let due_ns = now_ns
+    for pair in read_sequence_steps(settings)? {
+        due_ns += pair.1 * 1_000_000u64
+        if due_ns == now_ns {
+            out.push(.Engine(.Invoke { binding, action: pair.0.clone() }))
+        } else {
+            d.steps.push(DueStep { binding, action: pair.0.clone(), due_ns })
+        }
+    }
+    .Ok(())
+}
+
+priv fn invoke_cycle(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    settings: [(str, oc.engine.Value)],
+    mut out: Vec<oc.engine.Message>,
+) -> Result<(), str> {
+    let steps = read_cycle_steps(settings)?
+    if steps.is_empty() { return .Ok(()) }
+    let current = remembered_index(d.cycles, binding, settings) % steps.len()
+    let next = (current + 1u64) % steps.len()
+    remember_index(mut d.cycles, binding, settings, next)
+    out.push(.Engine(.Invoke { binding, action: steps[current].clone() }))
+    let fb = oc.engine.Feedback.empty()
+    fb.step = .Some(next)
+    push_feedback(mut out, binding, move fb)
+    .Ok(())
+}
+
+priv fn invoke_knob_functions(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    settings: [(str, oc.engine.Value)],
+    mut out: Vec<oc.engine.Message>,
+) -> Result<(), str> {
+    let functions = read_knob_functions(settings)?
+    if functions.is_empty() { return .Ok(()) }
+    let current = remembered_index(d.knobs, knob_id(binding), settings) % functions.len()
+    match binding.gesture {
+        .Push => {
+            let next = (current + 1u64) % functions.len()
+            remember_index(mut d.knobs, knob_id(binding), settings, next)
+            for gesture in [oc.engine.GestureKind.Push, .TurnLeft, .TurnRight] {
+                let b = binding
+                b.gesture = gesture
+                push_feedback(mut out, b, knob_feedback(gesture, functions, next))
+            }
+        },
+        .TurnLeft => out.push(.Engine(.Invoke { binding, action: functions[current].left.clone() })),
+        .TurnRight => out.push(.Engine(.Invoke { binding, action: functions[current].right.clone() })),
+        _ => {},
+    }
+    .Ok(())
+}
+
+priv fn ask_engine(mut out: Vec<oc.engine.Message>, move r: Result<oc.engine.EngineRequest, str>) {
+    match move r {
+        .Ok(req) => out.push(.Engine(move req)),
+        .Err(e) => out.push(.Problem(move e)),
+    }
+}
+
+priv fn page_request(settings: [(str, oc.engine.Value)]) -> Result<oc.engine.EngineRequest, str> {
+    .Ok(.SelectPage(read_page_target(settings)?))
+}
+
+priv fn profile_request(settings: [(str, oc.engine.Value)]) -> Result<oc.engine.EngineRequest, str> {
+    let (target, page) = read_profile_selection(settings)?
+    .Ok(.SelectProfile { target: move target, page })
+}
+
+priv fn folder_request(settings: [(str, oc.engine.Value)]) -> Result<oc.engine.EngineRequest, str> {
+    .Ok(.OpenFolder(read_open_folder_id(settings)?))
+}
+
+priv fn brightness_request(settings: [(str, oc.engine.Value)]) -> Result<oc.engine.EngineRequest, str> {
+    .Ok(.DeviceBrightness(read_brightness_change(settings)?))
+}
+
+priv fn invoke_key_kind(kind: str, settings: [(str, oc.engine.Value)], allowed: bool) -> Result<(), str> needs { SystemHost } {
+    match kind {
+        k if k == KIND_HOTKEY => invoke_hotkey(settings, allowed),
+        k if k == KIND_HOLD_HOTKEY => invoke_hold_hotkey_tap(settings, allowed),
+        k if k == KIND_TYPE_TEXT => invoke_type_text(settings, allowed),
+        k if k == KIND_MEDIA_KEY => invoke_media_key(settings, allowed),
+        k if k == KIND_MOUSE => invoke_mouse(settings, allowed),
+        _ => invoke_mac_function(settings, allowed),
+    }
+}
+
+priv fn handle_invoke(
+    mut d: ActionDispatcher,
+    binding: oc.engine.BindingId,
+    action: oc.engine.Action,
+    now_ns: u64,
+    mut out: Vec<oc.engine.Message>,
+) needs { SystemHost, WallClock, std.sys.Env } {
+    let settings = action.settings.view_of()
+    if is_key_kind(action.kind) {
+        // The keys of the hold are down, and other keys would mix with them.
+        if is_held(d, binding) { return }
+        let allowed = check_permission(mut d, mut out)
+        push_problem(mut out, invoke_key_kind(action.kind, settings, allowed))
+        return
+    }
+    if audio_group(d, action.kind) is .Some(g) {
+        invoke_audio(mut d.audio[g], binding, settings, mut out)
+        return
+    }
+    match action.kind {
+        k if k == KIND_OPEN_APPLICATION => push_problem(mut out, invoke_open_application(settings)),
+        k if k == KIND_QUIT_APPLICATION => push_problem(mut out, invoke_quit_application(settings)),
+        k if k == KIND_OPEN_URL => push_problem(mut out, invoke_open_url(settings)),
+        k if k == KIND_SHELL_COMMAND => match invoke_shell_command(settings) {
+            .Ok(id) => d.shells.push(id),
+            .Err(e) => out.push(.Problem(e.clone())),
+        },
+        k if k == KIND_PLAY_SOUND => push_problem(mut out, invoke_play_sound(settings)),
+        k if k == KIND_STOP_SOUND => push_problem(mut out, invoke_stop_sound()),
+        k if k == KIND_PAGE => ask_engine(mut out, page_request(settings)),
+        k if k == KIND_PROFILE => ask_engine(mut out, profile_request(settings)),
+        k if k == KIND_OPEN_FOLDER => ask_engine(mut out, folder_request(settings)),
+        k if k == KIND_CLOSE_FOLDER => out.push(.Engine(.CloseFolder)),
+        k if k == KIND_TOGGLE => {
+            let r = invoke_toggle(mut d, binding, settings, mut out)
+            push_problem(mut out, move r)
+        },
+        k if k == KIND_SEQUENCE => {
+            let r = invoke_sequence(mut d, binding, settings, now_ns, mut out)
+            push_problem(mut out, move r)
+        },
+        k if k == KIND_CYCLE => {
+            let r = invoke_cycle(mut d, binding, settings, mut out)
+            push_problem(mut out, move r)
+        },
+        k if k == KIND_KNOB_FUNCTIONS => {
+            let r = invoke_knob_functions(mut d, binding, settings, mut out)
+            push_problem(mut out, move r)
+        },
+        k if k == KIND_SCREEN_OFF => out.push(.Engine(.DeviceDisplay(.ScreenOff))),
+        k if k == KIND_DEVICE_BRIGHTNESS => ask_engine(mut out, brightness_request(settings)),
+        k if k == KIND_TIMER => handle_timer(mut d, binding, settings, .Push, now_ns, mut out),
+        k if k == KIND_CLOCK => handle_clock(mut d, binding, settings, false, mut out),
+        _ => {},
+    }
+}
+
 /// Handle one engine request and return outbound messages for the engine.
 pub fn ActionDispatcher.handle_request(
     mut d: ActionDispatcher,
     req: oc.engine.Request,
 ) -> Vec<oc.engine.Message> needs { SystemHost, WallClock, oc.core.SleepClock, std.sys.Env } {
     let out: Vec<oc.engine.Message> = []
-    let keys_allowed = SystemHost.can_send_keys()
     let now_ns = oc.core.SleepClock.now_ns()
-
-    if d.last_can_keys != .Some(keys_allowed) {
-        d.last_can_keys = .Some(keys_allowed)
-        out.push(key_status_msg(keys_allowed))
-    }
-
+    start_permission(mut d, now_ns, mut out)
     match req {
-        .Resolve { .. } => {
-            if !keys_allowed { SystemHost.ask_to_send_keys() }
-            let now_allowed = SystemHost.can_send_keys()
-            d.last_can_keys = .Some(now_allowed)
-            out.push(key_status_msg(now_allowed))
+        .Resolve { kind } => if is_key_kind(kind) {
+            SystemHost.ask_to_send_keys()
+            let _ = check_permission(mut d, mut out)
         },
-        .Choices { id, action, field } => {
-            let opts: Vec<oc.engine.ChoiceOption> = if action.kind == KIND_SOUND_OUTPUT {
-                choices_sound_output(field) ?? []
-            } else if action.kind == KIND_PLAY_SOUND {
-                choices_play_sound(field) ?? []
-            } else {
-                []
-            }
-            out.push(.Choices { id, options: move opts })
+        .Choices { id, action, field } => if output_choices(action.kind, field) is .Some(c) {
+            if c.problem is .Some(text) { out.push(.Problem(text.clone())) }
+            out.push(.Choices { id, options: c.options.clone() })
         },
-        .Appear { binding, action } => {
-            if action.kind == KIND_PAGE {
-                if setting_get(action.settings, "show_number") is .Some(.Boolean(true)) {
-                    let fb = oc.engine.Feedback.empty()
-                    fb.label = .Some("${binding.page + 1u64}")
-                    out.push(.Feedback { binding, feedback: .Some(move fb) })
-                }
-            } else if action.kind == KIND_VOLUME {
-                if (try { SystemHost.volume()? }) is .Ok(v) {
-                    out.push(.Feedback { binding, feedback: .Some(volume_feedback(v)) })
-                }
-            } else if action.kind == KIND_MICROPHONE_MUTE {
-                if (try { SystemHost.microphone_muted()? }) is .Ok(m) {
-                    out.push(.Feedback { binding, feedback: .Some(mic_feedback(m)) })
-                }
-            } else if action.kind == KIND_SOUND_OUTPUT {
-                if (try { SystemHost.default_output()? }) is .Ok(dev) {
-                    let fb = oc.engine.Feedback.empty()
-                    fb.label = .Some(dev.name)
-                    out.push(.Feedback { binding, feedback: .Some(move fb) })
-                }
-            } else if action.kind == KIND_TOGGLE {
-                let on_label: Option<str> = match read_optional_text(KIND_TOGGLE, action.settings, "on_label") {
-                    .Ok(o) => move o,
-                    .Err(_) => .None,
-                }
-                let on = toggle_get(d, binding)
-                out.push(.Feedback { binding, feedback: .Some(toggle_feedback(on, on_label)) })
-            } else if action.kind == KIND_CYCLE {
-                let count: u64 = match read_cycle_steps(action.settings) {
-                    .Ok(s) => s.len(),
-                    .Err(_) => 0u64,
-                }
-                let fb: Option<oc.engine.Feedback> = if count > 0u64 {
-                    let f = oc.engine.Feedback.empty()
-                    f.step = .Some(cycle_get(d, binding) % count)
-                    .Some(move f)
-                } else {
-                    .None
-                }
-                out.push(.Feedback { binding, feedback: move fb })
-            } else if action.kind == KIND_KNOB_FUNCTIONS {
-                let fns: Vec<oc.engine.TurnFunction> = match read_knob_functions(action.settings) {
-                    .Ok(v) => move v,
-                    .Err(_) => [],
-                }
-                if !fns.is_empty() {
-                    let idx = knob_get(d, knob_key(binding)) % fns.len()
-                    let f = oc.engine.Feedback.empty()
-                    f.step = .Some(idx)
-                    f.label = fns[idx].label.clone()
-                    out.push(.Feedback { binding, feedback: .Some(move f) })
-                }
-            } else if action.kind == KIND_TIMER {
-                if read_timer_config(action.settings) is .Ok(cfg) {
-                    let existing: Option<u64> = for i in 0u64..d.timers.len() {
-                        if d.timers[i].binding == binding { break .Some(i) }
-                    } else {
-                        .None
-                    }
-                    let idx: u64 = match existing {
-                        .Some(i) => {
-                            d.timers[i].cfg = move cfg
-                            i
-                        },
-                        .None => {
-                            d.timers.push(TimerState {
-                                binding,
-                                cfg: move cfg,
-                                running: false,
-                                started_ns: now_ns,
-                                accumulated_ns: 0u64,
-                                last_displayed_s: 0u64,
-                                rang: false,
-                            })
-                            d.timers.len() - 1u64
-                        },
-                    }
-                    out.push(.Feedback { binding, feedback: .Some(timer_feedback(d.timers[idx], now_ns)) })
-                }
-            } else if action.kind == KIND_CLOCK {
-                if read_clock_format(action.settings) is .Ok(fmt) {
-                    let text = fmt.format_time(WallClock.local_now())
-                    let idx: Option<u64> = for i in 0u64..d.clocks.len() {
-                        if d.clocks[i].binding == binding { break .Some(i) }
-                    } else {
-                        .None
-                    }
-                    match idx {
-                        .Some(i) => {
-                            d.clocks[i].fmt = fmt
-                            d.clocks[i].last_text = text.clone()
-                        },
-                        .None => {
-                            d.clocks.push(ClockBinding { binding, fmt, last_text: text.clone() })
-                        },
-                    }
-                    let fb = oc.engine.Feedback.empty()
-                    fb.label = .Some(move text)
-                    out.push(.Feedback { binding, feedback: .Some(move fb) })
-                }
-            }
-        },
+        .Appear { binding, action } => handle_appear(mut d, binding, action, now_ns, mut out),
         .Disappear { binding } => {
-            for i in 0u64..d.clocks.len() {
-                if d.clocks[i].binding == binding {
-                    let _ = oc.engine.vec_drop(mut d.clocks, i)
-                    break
-                }
-            }
+            end_hold(mut d, binding, mut out)
+            for g in 0u64..d.audio.len() { drop_audio_key(mut d.audio[g], binding) }
+            hide_timer(mut d, binding)
+            drop_clock(mut d, binding)
         },
-        .HoldStart { binding, action } => {
-            if action.kind == KIND_HOLD_HOTKEY {
-                match invoke_hold_hotkey_down(action.settings, keys_allowed) {
-                    .Ok(hk) => {
-                        d.held_hotkeys.push(HeldHotkey { binding, hotkey: move hk })
-                        let fb = oc.engine.Feedback.empty()
-                        fb.state = .Some(.On)
-                        out.push(.Feedback { binding, feedback: .Some(move fb) })
-                    },
-                    .Err(msg) => out.push(.Problem(move msg)),
-                }
-            }
+        .HoldStart { binding, action } => start_hold(mut d, binding, action, mut out),
+        .HoldEnd { binding } => end_hold(mut d, binding, mut out),
+        .LongPress { binding, action } => if action.kind == KIND_TIMER {
+            handle_timer(mut d, binding, action.settings, .Reset, now_ns, mut out)
         },
-        .HoldEnd { binding } => {
-            let pos: Option<u64> = for i in 0u64..d.held_hotkeys.len() {
-                if d.held_hotkeys[i].binding == binding { break .Some(i) }
-            } else {
-                .None
-            }
-            if pos is .Some(i) {
-                if oc.engine.vec_take(mut d.held_hotkeys, i) is .Some(hh) {
-                    let r = try { SystemHost.hotkey_up(hh.hotkey)? }
-                    if r is .Err(e) { out.push(.Problem(input_error(e))) }
-                }
-                let fb = oc.engine.Feedback.empty()
-                fb.state = .Some(.Off)
-                out.push(.Feedback { binding, feedback: .Some(move fb) })
-            }
-        },
-        .LongPress { binding, action } => {
-            if action.kind == KIND_TIMER {
-                // Long press resets the timer to 0 / full duration.
-                for i in 0u64..d.timers.len() {
-                    if d.timers[i].binding == binding {
-                        d.timers[i].running = false
-                        d.timers[i].accumulated_ns = 0u64
-                        d.timers[i].started_ns = now_ns
-                        d.timers[i].rang = false
-                        out.push(.Feedback { binding, feedback: .Some(timer_feedback(d.timers[i], now_ns)) })
-                        break
-                    }
-                }
-            }
-        },
-        .Invoke { binding, action } => {
-            let k = action.kind
-            if k == KIND_OPEN_APPLICATION {
-                push_problem(mut out, invoke_open_application(action.settings))
-            } else if k == KIND_QUIT_APPLICATION {
-                push_problem(mut out, invoke_quit_application(action.settings))
-            } else if k == KIND_OPEN_URL {
-                push_problem(mut out, invoke_open_url(action.settings))
-            } else if k == KIND_SHELL_COMMAND {
-                match invoke_shell_command(action.settings) {
-                    .Ok(pid) => d.shells.push(pid),
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_HOTKEY {
-                push_problem(mut out, invoke_hotkey(action.settings, keys_allowed))
-            } else if k == KIND_HOLD_HOTKEY {
-                push_problem(mut out, invoke_hold_hotkey_tap(action.settings, keys_allowed))
-            } else if k == KIND_TYPE_TEXT {
-                push_problem(mut out, invoke_type_text(action.settings, keys_allowed))
-            } else if k == KIND_MEDIA_KEY {
-                push_problem(mut out, invoke_media_key(action.settings, keys_allowed))
-            } else if k == KIND_MOUSE {
-                push_problem(mut out, invoke_mouse(action.settings, keys_allowed))
-            } else if k == KIND_MAC_FUNCTION {
-                push_problem(mut out, invoke_mac_function(action.settings, keys_allowed))
-            } else if k == KIND_VOLUME {
-                match invoke_volume(action.settings) {
-                    .Ok(v) => out.push(.Feedback { binding, feedback: .Some(volume_feedback(v)) }),
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_MICROPHONE_MUTE {
-                match invoke_microphone_mute() {
-                    .Ok(m) => out.push(.Feedback { binding, feedback: .Some(mic_feedback(.Some(m))) }),
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_SOUND_OUTPUT {
-                match invoke_sound_output(action.settings) {
-                    .Ok(dev) => {
-                        let fb = oc.engine.Feedback.empty()
-                        fb.label = .Some(dev.name)
-                        out.push(.Feedback { binding, feedback: .Some(move fb) })
-                    },
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_PLAY_SOUND {
-                push_problem(mut out, invoke_play_sound(action.settings))
-            } else if k == KIND_STOP_SOUND {
-                push_problem(mut out, invoke_stop_sound())
-            } else if k == KIND_PAGE {
-                match read_page_target(action.settings) {
-                    .Ok(t) => out.push(.Engine(.SelectPage(t))),
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_PROFILE {
-                match read_profile_selection(action.settings) {
-                    .Ok((target, page)) => out.push(.Engine(.SelectProfile { target, page })),
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_OPEN_FOLDER {
-                match read_open_folder_id(action.settings) {
-                    .Ok(fid) => out.push(.Engine(.OpenFolder(fid))),
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_CLOSE_FOLDER {
-                out.push(.Engine(.CloseFolder))
-            } else if k == KIND_TOGGLE {
-                let on_act = read_nested_action(KIND_TOGGLE, action.settings, "on")
-                let off_act = read_nested_action(KIND_TOGGLE, action.settings, "off")
-                let on_lbl = read_optional_text(KIND_TOGGLE, action.settings, "on_label")
-                if on_act is .Err(e) {
-                    out.push(.Problem(e.clone()))
-                } else if off_act is .Err(e) {
-                    out.push(.Problem(e.clone()))
-                } else if on_lbl is .Err(e) {
-                    out.push(.Problem(e.clone()))
-                } else {
-                    let next_on = !toggle_get(d, binding)
-                    toggle_set(mut d, binding, next_on)
-                    let chosen: Option<oc.engine.Action> = if next_on {
-                        match on_act { .Ok(a) => a.clone(), .Err(_) => .None }
-                    } else {
-                        match off_act { .Ok(a) => a.clone(), .Err(_) => .None }
-                    }
-                    let lbl: Option<str> = match on_lbl { .Ok(l) => l.clone(), .Err(_) => .None }
-                    if chosen is .Some(sub_act) {
-                        out.push(.Engine(.Invoke { binding, action: sub_act.clone() }))
-                    }
-                    out.push(.Feedback { binding, feedback: .Some(toggle_feedback(next_on, lbl)) })
-                }
-            } else if k == KIND_SEQUENCE {
-                match read_sequence_steps(action.settings) {
-                    .Ok(steps) => {
-                        let due_ns = now_ns
-                        for pair in steps {
-                            due_ns += pair.1 * 1_000_000u64
-                            if due_ns == now_ns {
-                                out.push(.Engine(.Invoke { binding, action: pair.0.clone() }))
-                            } else {
-                                d.steps.push(DueStep { binding, action: pair.0.clone(), due_ns })
-                            }
-                        }
-                    },
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_CYCLE {
-                match read_cycle_steps(action.settings) {
-                    .Ok(steps) => {
-                        if !steps.is_empty() {
-                            let cur = cycle_get(d, binding) % steps.len()
-                            let next = (cur + 1u64) % steps.len()
-                            cycle_set(mut d, binding, next)
-                            out.push(.Engine(.Invoke { binding, action: steps[cur].clone() }))
-                            let fb = oc.engine.Feedback.empty()
-                            fb.step = .Some(next)
-                            out.push(.Feedback { binding, feedback: .Some(move fb) })
-                        }
-                    },
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_KNOB_FUNCTIONS {
-                match read_knob_functions(action.settings) {
-                    .Ok(fns) => {
-                        if !fns.is_empty() {
-                            let kk = knob_key(binding)
-                            let cur = knob_get(d, kk) % fns.len()
-                            match binding.gesture {
-                                .Push => {
-                                    let next = (cur + 1u64) % fns.len()
-                                    knob_set(mut d, kk, next)
-                                    let f = oc.engine.Feedback.empty()
-                                    f.step = .Some(next)
-                                    f.label = fns[next].label.clone()
-                                    out.push(.Feedback { binding, feedback: .Some(move f) })
-                                },
-                                .TurnLeft => {
-                                    out.push(.Engine(.Invoke { binding, action: fns[cur].left.clone() }))
-                                },
-                                .TurnRight => {
-                                    out.push(.Engine(.Invoke { binding, action: fns[cur].right.clone() }))
-                                },
-                                _ => {},
-                            }
-                        }
-                    },
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_SCREEN_OFF {
-                out.push(.Engine(.DeviceDisplay(.ScreenOff)))
-            } else if k == KIND_DEVICE_BRIGHTNESS {
-                match read_brightness_change(action.settings) {
-                    .Ok(ch) => out.push(.Engine(.DeviceBrightness(ch))),
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_TIMER {
-                match read_timer_config(action.settings) {
-                    .Ok(cfg) => {
-                        let existing: Option<u64> = for i in 0u64..d.timers.len() {
-                            if d.timers[i].binding == binding { break .Some(i) }
-                        } else {
-                            .None
-                        }
-                        let idx: u64 = match existing {
-                            .Some(i) => i,
-                            .None => {
-                                d.timers.push(TimerState {
-                                    binding,
-                                    cfg: move cfg,
-                                    running: false,
-                                    started_ns: now_ns,
-                                    accumulated_ns: 0u64,
-                                    last_displayed_s: 0u64,
-                                    rang: false,
-                                })
-                                d.timers.len() - 1u64
-                            },
-                        }
-                        if d.timers[idx].running {
-                            d.timers[idx].accumulated_ns += if now_ns >= d.timers[idx].started_ns {
-                                now_ns - d.timers[idx].started_ns
-                            } else {
-                                0u64
-                            }
-                            d.timers[idx].running = false
-                        } else {
-                            if d.timers[idx].rang {
-                                d.timers[idx].accumulated_ns = 0u64
-                                d.timers[idx].rang = false
-                            }
-                            d.timers[idx].started_ns = now_ns
-                            d.timers[idx].running = true
-                        }
-                        out.push(.Feedback { binding, feedback: .Some(timer_feedback(d.timers[idx], now_ns)) })
-                    },
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            } else if k == KIND_CLOCK {
-                match read_clock_format(action.settings) {
-                    .Ok(fmt) => {
-                        let text = fmt.format_time(WallClock.local_now())
-                        let fb = oc.engine.Feedback.empty()
-                        fb.label = .Some(move text)
-                        out.push(.Feedback { binding, feedback: .Some(move fb) })
-                    },
-                    .Err(e) => out.push(.Problem(move e)),
-                }
-            }
-        },
+        .Invoke { binding, action } => handle_invoke(mut d, binding, action, now_ns, mut out),
     }
     out
 }
@@ -588,13 +776,14 @@ pub fn ActionDispatcher.runs_shell_command(d: ActionDispatcher) -> bool {
     !d.shells.is_empty()
 }
 
-/// Periodic tick: due sequence steps, ends of shell commands, timers (and the bell of a countdown),
-/// and clocks.
+/// Periodic tick: due sequence steps, ends of shell commands, failures of work that continued after
+/// its call, changes of the permission and of the sound, timers, and clocks.
 pub fn ActionDispatcher.tick(
     mut d: ActionDispatcher,
     now_ns: u64,
 ) -> Vec<oc.engine.Message> needs { SystemHost, WallClock } {
     let out: Vec<oc.engine.Message> = []
+    start_permission(mut d, now_ns, mut out)
     let i = 0u64
     while i < d.steps.len() {
         if d.steps[i].due_ns > now_ns {
@@ -607,41 +796,46 @@ pub fn ActionDispatcher.tick(
     while i < d.shells.len() {
         match SystemHost.shell_command_end(d.shells[i]) {
             .None => i += 1u64,
-            .Some(code) => {
+            .Some(end) => {
                 let _ = oc.engine.vec_drop(mut d.shells, i)
-                if code != 0 { out.push(.Problem("The shell command ends with code ${code}.")) }
+                if shell_end_problem(end) is .Some(text) { out.push(.Problem(text.clone())) }
             },
         }
     }
-    for i in 0u64..d.timers.len() {
-        if d.timers[i].running {
-            let elapsed_ns = d.timers[i].accumulated_ns + (if now_ns >= d.timers[i].started_ns { now_ns - d.timers[i].started_ns } else { 0u64 })
-            let elapsed_s = elapsed_ns / 1_000_000_000u64
-            if d.timers[i].cfg.mode == .Countdown && elapsed_s >= d.timers[i].cfg.seconds && !d.timers[i].rang {
-                d.timers[i].running = false
-                d.timers[i].accumulated_ns = d.timers[i].cfg.seconds * 1_000_000_000u64
-                d.timers[i].rang = true
-                push_problem(mut out, ring_timer_bell(d.timers[i].cfg.bell.clone()))
-                out.push(.Feedback { binding: d.timers[i].binding, feedback: .Some(timer_feedback(d.timers[i], now_ns)) })
-            } else if elapsed_s != d.timers[i].last_displayed_s {
-                d.timers[i].last_displayed_s = elapsed_s
-                out.push(.Feedback { binding: d.timers[i].binding, feedback: .Some(timer_feedback(d.timers[i], now_ns)) })
-            }
+    loop {
+        let .Some(f) = SystemHost.next_failure() else { break }
+        // The user can take the permission away between the check and the event.
+        if f.work == .Input { let _ = check_permission(mut d, mut out) }
+        out.push(.Problem(late_failure_text(f)))
+    }
+    if now_ns >= d.permission_checked_ns + PERMISSION_CHECK_NS {
+        d.permission_checked_ns = now_ns
+        let allowed = SystemHost.can_send_keys()
+        if d.can_send_keys != .Some(allowed) {
+            d.can_send_keys = .Some(allowed)
+            push_key_status(mut out, allowed)
         }
     }
-    if !d.clocks.is_empty() {
-        let now_t = WallClock.local_now()
-        for i in 0u64..d.clocks.len() {
-            let text = d.clocks[i].fmt.format_time(now_t)
-            if text != d.clocks[i].last_text {
-                d.clocks[i].last_text = text.clone()
-                let fb = oc.engine.Feedback.empty()
-                fb.label = .Some(move text)
-                out.push(.Feedback { binding: d.clocks[i].binding, feedback: .Some(move fb) })
-            }
+    if now_ns >= d.audio_checked_ns + AUDIO_CHECK_NS {
+        d.audio_checked_ns = now_ns
+        for g in 0u64..d.audio.len() {
+            if !d.audio[g].keys.is_empty() { refresh_audio(mut d.audio[g], .None, mut out) }
         }
     }
+    advance_timers(mut d, now_ns, mut out)
+    advance_clocks(mut d, mut out)
     out
+}
+
+/// Release the hotkeys that a control holds. Without this, they stay pressed after the end of
+/// OpenCraft.
+pub fn ActionDispatcher.finish(mut d: ActionDispatcher) needs { SystemHost } {
+    for h in d.held_hotkeys {
+        // The application stops, and nobody can read a problem.
+        let _ = try { SystemHost.hotkey_up(h.hotkey)? }
+    }
+    d.held_hotkeys.clear()
+    SystemHost.finish_input()
 }
 
 /// Drain pending requests from `requests` and deliver resulting messages to `messages`.

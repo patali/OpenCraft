@@ -44,102 +44,104 @@ pub fn desc_shell_command() -> oc.engine.KindDescription {
     d
 }
 
-pub fn is_application_target(target: str) -> bool {
-    let t = target.trim().clone()
+priv fn without_end_slashes(path: str) -> str {
+    let t = path.trim().clone()
     while t.ends_with("/") {
         t = t[0u64..t.len() - 1u64].clone()
     }
+    t
+}
+
+pub fn is_application_target(target: str) -> bool {
+    let t = without_end_slashes(target)
     !t.contains("/") || t.ends_with(".app")
 }
 
-/// Split shell-style arguments honoring quotes and backslash escapes.
+/// Split shell-style arguments honoring quotes and backslash escapes. `None` for an open quote.
 pub fn split_arguments(text: str) -> Option<Vec<str>> {
     let out: Vec<str> = []
-    let cur: Vec<u8> = []
+    let cur = ""
     let started = false
-    let quote: u8 = 0u8
-    let bs = std.bytes.of_str(text)
-    let i: u64 = 0u64
-    while i < bs.len() {
-        let c = bs[i]
-        if quote != 0u8 && c == quote {
-            quote = 0u8
-        } else if quote == 0u8 && (c == 34u8 || c == 39u8) {
-            quote = c
-            started = true
-        } else if c == 92u8 && i + 1u64 < bs.len() {
-            let next = bs[i + 1u64]
-            if next == 34u8 || next == 39u8 || next == 92u8 || next == 32u8 {
-                cur.push(next)
+    // The character of the open quote, or 0.
+    let quote: u32 = 0u32
+    let is_escaped = false
+    for c in text.chars() {
+        if is_escaped {
+            is_escaped = false
+            if c == 34u32 || c == 39u32 || c == 92u32 || c == 32u32 {
+                std.text.push_char(mut cur, c)
                 started = true
-                i += 1u64
-            } else {
-                cur.push(c)
+                continue
             }
-        } else if quote == 0u8 && (c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8) {
+            cur.push("\\")
+        }
+        if quote != 0u32 && c == quote {
+            quote = 0u32
+        } else if quote == 0u32 && (c == 34u32 || c == 39u32) {
+            quote = if c == 34u32 { 34u32 } else { 39u32 }
+            started = true
+        } else if c == 92u32 {
+            is_escaped = true
+        } else if quote == 0u32 && std.text.is_whitespace(c) {
             if started || !cur.is_empty() {
-                out.push(std.text.from_utf8_lossy(cur.view_of()))
-                cur.clear()
+                out.push(std.mem.replace(mut cur, ""))
                 started = false
             }
         } else {
-            cur.push(c)
-            started = true
+            std.text.push_char(mut cur, c)
         }
-        i += 1u64
     }
-    if quote != 0u8 { return .None }
-    if started || !cur.is_empty() {
-        out.push(std.text.from_utf8_lossy(cur.view_of()))
-    }
+    if is_escaped { cur.push("\\") }
+    if quote != 0u32 { return .None }
+    if started || !cur.is_empty() { out.push(move cur) }
     .Some(move out)
 }
 
+/// The copy of an application to open. With several copies, only the copy at the stored path can
+/// replace that path, because the user selected it.
+pub fn choose_copy(stored: str, copies: [str]) -> str needs { std.sys.Env } {
+    let known: Vec<str> = []
+    for c in copies {
+        if !c.trim().is_empty() { known.push(c.clone()) }
+    }
+    if known.len() == 1u64 { return known[0].clone() }
+    let want = without_end_slashes(expand_home_setting(stored.trim()))
+    if want.is_empty() { return stored.clone() }
+    for c in known {
+        if std.text.eq_ignore_ascii_case(want, without_end_slashes(expand_home_setting(c.trim()))) { return c.clone() }
+    }
+    stored.clone()
+}
+
+priv fn late_result(move r: Result<(), SysError>, work: LateWork) -> Result<(), str> needs { SystemHost } {
+    match move r {
+        .Ok(()) => .Ok(()),
+        .Err(e) => .Err(late_failure_text(LateFailure { work, error: move e })),
+    }
+}
+
 pub fn invoke_open_application(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost, std.sys.Env } {
-    let raw_target = match read_nonblank(KIND_OPEN_APPLICATION, settings, "application") {
-        .Ok(s) => s,
-        .Err(e) => return .Err(move e),
-    }
-    let target = expand_home_setting(raw_target.trim())
-    let bundle_id = match read_optional_text(KIND_OPEN_APPLICATION, settings, "bundle_id") {
-        .Ok(b) => b,
-        .Err(e) => return .Err(move e),
-    }
-    let args_str = match read_optional_text(KIND_OPEN_APPLICATION, settings, "arguments") {
-        .Ok(a) => a,
-        .Err(e) => return .Err(move e),
-    }
-    let args: Vec<str> = match args_str {
+    let raw_target = read_nonblank(KIND_OPEN_APPLICATION, settings, "application")?
+    let target = expand_home_setting(raw_target).trim().clone()
+    let args: Vec<str> = match setting_get(settings, "arguments") {
         .None => [],
-        .Some(a) => match split_arguments(a) {
+        .Some(.Text(a)) => match split_arguments(a) {
             .Some(v) => move v,
-            .None => return .Err(setting_problem(KIND_OPEN_APPLICATION, "arguments")),
+            .None => return .Err("Open an application: close each quote in the field \"Arguments\"."),
         },
+        _ => return .Err(setting_problem(KIND_OPEN_APPLICATION, "arguments")),
     }
-    if is_application_target(target) {
-        let chosen = match bundle_id {
-            .Some(bid) => {
-                let copies = SystemHost.application_copies(bid)
-                if copies.len() == 1u64 {
-                    copies[0].clone()
-                } else {
-                    target.clone()
-                }
-            },
-            .None => target.clone(),
+    if !is_application_target(target) {
+        if !args.is_empty() {
+            return .Err("Open an application: arguments work only with an application. Clear the field \"Arguments\", or select an application.")
         }
-        let r = try { SystemHost.open_application(chosen, args)? }
-        match move r {
-            .Ok(()) => .Ok(()),
-            .Err(e) => .Err("Cannot open the application: ${e.describe()}."),
-        }
-    } else {
-        let r = try { SystemHost.open_file(target)? }
-        match move r {
-            .Ok(()) => .Ok(()),
-            .Err(e) => .Err("Cannot open the file: ${e.describe()}."),
-        }
+        return late_result(try { SystemHost.open_file(target)? }, .OpenFile)
     }
+    let copies: Vec<str> = match setting_get(settings, "bundle_id") {
+        .Some(.Text(id)) if oc.engine.valid_bundle_id(id.trim()) => SystemHost.application_copies(id.trim()),
+        _ => [],
+    }
+    late_result(try { SystemHost.open_application(choose_copy(target, copies), args)? }, .OpenApplication)
 }
 
 pub fn invoke_quit_application(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost, std.sys.Env } {
@@ -152,12 +154,7 @@ pub fn invoke_quit_application(settings: [(str, oc.engine.Value)]) -> Result<(),
         .Ok(b) => b,
         .Err(e) => return .Err(move e),
     }
-    let r = try { SystemHost.quit_application(app, force)? }
-    match move r {
-        .Ok(()) => .Ok(()),
-        .Err(.NotRunning) => .Err("Cannot quit the application: it does not run."),
-        .Err(e) => .Err("Cannot quit the application: ${e.describe()}."),
-    }
+    late_result(try { SystemHost.quit_application(app, force)? }, .Quit)
 }
 
 pub fn invoke_open_url(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost, std.sys.Env } {
@@ -173,14 +170,10 @@ pub fn invoke_open_url(settings: [(str, oc.engine.Value)]) -> Result<(), str> ne
         },
         .Err(e) => return .Err(move e),
     }
-    let r = try { SystemHost.open_url(url, browser)? }
-    match move r {
-        .Ok(()) => .Ok(()),
-        .Err(e) => .Err("Cannot open the URL: ${e.describe()}."),
-    }
+    late_result(try { SystemHost.open_url(url, browser)? }, .OpenUrl)
 }
 
-/// Start the command and return its process number.
+/// Start the command and return its number.
 pub fn invoke_shell_command(settings: [(str, oc.engine.Value)]) -> Result<i32, str> needs { SystemHost } {
     let cmd = match read_nonblank(KIND_SHELL_COMMAND, settings, "command") {
         .Ok(s) => s,
@@ -190,5 +183,16 @@ pub fn invoke_shell_command(settings: [(str, oc.engine.Value)]) -> Result<i32, s
     match move r {
         .Ok(pid) => .Ok(pid),
         .Err(e) => .Err("Cannot start the shell command: ${e.describe()}."),
+    }
+}
+
+/// The problem of an end of a shell command that did not go well.
+pub fn shell_end_problem(end: ShellEnd) -> Option<str> {
+    match end {
+        .Exit { code: 0 } => .None,
+        .Exit { code } => .Some("The shell command ends with code ${code}."),
+        .Signal => .Some("A signal stops the shell command (no exit code)."),
+        .NotStarted { error } => .Some("Cannot start the shell command: ${error.describe()}."),
+        .Lost { error } => .Some("Cannot wait for the shell command: ${error.describe()}."),
     }
 }

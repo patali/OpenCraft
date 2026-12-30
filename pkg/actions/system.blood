@@ -19,10 +19,39 @@ pub fn SysError.describe(e: SysError) -> str {
         .NoInputMute => "the default sound input has no writable master mute",
         .NotRunning => "the application does not run",
         .SleepNotAllowed =>
-            "macOS does not allow sleep now. A setting turns off all sleep, for example \"pmset disablesleep\"",
+            "macOS does not allow sleep now. A setting turns off all sleep, for example \"pmset disablesleep\" from an application that keeps the Mac awake. The Apple menu cannot put the Mac to sleep either",
         .System { code } => "the system refused the operation (code ${code})",
         .Io { message } => message.clone(),
     }
+}
+
+/// How a shell command came to its end.
+@derive(Eq, Show)
+pub enum ShellEnd {
+    Exit { code: i32 },
+    Signal,
+    NotStarted { error: SysError },
+    /// The system does not give the end of the command.
+    Lost { error: SysError },
+}
+
+/// Work that continues after its call returns, because it can take longer than one turn of the
+/// device.
+@derive(Copy, Eq, Show)
+pub enum LateWork {
+    /// Keys, text and mouse events.
+    Input,
+    MacFunction,
+    OpenApplication,
+    OpenFile,
+    OpenUrl,
+    Quit,
+}
+
+@derive(Eq, Show)
+pub struct LateFailure {
+    pub work: LateWork,
+    pub error: SysError,
 }
 
 /// Hardware media key identifiers.
@@ -160,6 +189,9 @@ pub layer WallClock.Fake(state: view std.sync.Mutex<LocalTime>): WallClock {
 }
 
 /// Platform system operations for all 27 built-in action kinds.
+///
+/// No operation waits for an application, a clipboard or a drag. The operations of `LateWork` keep
+/// their order, and an error that comes after the call goes to `next_failure`.
 pub service SystemHost {
     fn can_send_keys() -> bool
     fn ask_to_send_keys() -> ()
@@ -168,8 +200,9 @@ pub service SystemHost {
     fn hotkey_up(hotkey: Hotkey) -> () fails { SysError }
     fn mouse_event(event: MouseEvent) -> () fails { SysError }
     fn mac_function(func: MacFunction) -> () fails { SysError }
-    fn type_text(text: str) -> () fails { SysError }
-    fn paste_text(text: str) -> () fails { SysError }
+    /// With `return_after`, push Return after the text.
+    fn type_text(text: str, return_after: bool) -> () fails { SysError }
+    fn paste_text(text: str, return_after: bool) -> () fails { SysError }
     fn media_key(key: MediaKey) -> () fails { SysError }
     fn volume() -> Volume fails { SysError }
     fn set_volume_level(level: u8) -> () fails { SysError }
@@ -187,10 +220,14 @@ pub service SystemHost {
     fn open_file(path: str) -> () fails { SysError }
     fn quit_application(application: str, force: bool) -> () fails { SysError }
     fn open_url(url: str, application: Option<str>) -> () fails { SysError }
-    /// Start a shell command and return its process number. It does not wait for the command.
+    /// Start a shell command and return its number. It does not wait for the command.
     fn start_shell_command(command: str) -> i32 fails { SysError }
-    /// The exit code of a started command, or `None` while it runs. Ask only one time after the end.
-    fn shell_command_end(pid: i32) -> Option<i32>
+    /// The end of a started command, or `None` while it runs. Ask only one time after the end.
+    fn shell_command_end(id: i32) -> Option<ShellEnd>
+    /// The oldest failure of `LateWork` that nobody read.
+    fn next_failure() -> Option<LateFailure>
+    /// Wait until all keys, text and mouse events are sent.
+    fn finish_input() -> ()
 }
 
 /// Recorded calls in `FakeSystemState` for deterministic action handler testing.
@@ -203,8 +240,9 @@ pub struct FakeSystemState {
     pub outputs: Vec<OutputDevice>,
     pub default_output_id: str,
     pub calls: Vec<str>,
-    /// The exit code of the started shell commands. `None` while they run.
-    pub shell_exit_code: Option<i32>,
+    /// The end of the started shell commands. `None` while they run.
+    pub shell_end: Option<ShellEnd>,
+    pub late_failures: Vec<LateFailure>,
     pub next_error: Option<SysError>,
     pub app_copies: Vec<(str, Vec<str>)>,
 }
@@ -221,7 +259,8 @@ pub fn FakeSystemState.new() -> FakeSystemState {
         ],
         default_output_id: "built-in",
         calls: [],
-        shell_exit_code: .Some(0),
+        shell_end: .Some(.Exit { code: 0 }),
+        late_failures: [],
         next_error: .None,
         app_copies: [],
     }
@@ -284,17 +323,17 @@ pub layer SystemHost.Fake(state: view std.sync.Mutex<FakeSystemState>): SystemHo
         if err is .Some(e) { fail e }
     }
 
-    fn type_text(text: str) -> () fails { SysError } {
+    fn type_text(text: str, return_after: bool) -> () fails { SysError } {
         let err = state.with { mut s =>
-            s.calls.push("type_text:${text}")
+            s.calls.push("type_text:${text}|${return_after}")
             take_fake_err(mut s)
         }
         if err is .Some(e) { fail e }
     }
 
-    fn paste_text(text: str) -> () fails { SysError } {
+    fn paste_text(text: str, return_after: bool) -> () fails { SysError } {
         let err = state.with { mut s =>
-            s.calls.push("paste_text:${text}")
+            s.calls.push("paste_text:${text}|${return_after}")
             take_fake_err(mut s)
         }
         if err is .Some(e) { fail e }
@@ -456,8 +495,18 @@ pub layer SystemHost.Fake(state: view std.sync.Mutex<FakeSystemState>): SystemHo
         1
     }
 
-    fn shell_command_end(pid: i32) -> Option<i32> {
-        let _ = pid
-        state.with { s => s.shell_exit_code }
+    fn shell_command_end(id: i32) -> Option<ShellEnd> {
+        let _ = id
+        state.with { s => s.shell_end.clone() }
+    }
+
+    fn next_failure() -> Option<LateFailure> {
+        state.with { mut s =>
+            if s.late_failures.is_empty() { .None } else { oc.engine.vec_take(mut s.late_failures, 0u64) }
+        }
+    }
+
+    fn finish_input() -> () {
+        state.with { mut s => s.calls.push("finish_input") }
     }
 }

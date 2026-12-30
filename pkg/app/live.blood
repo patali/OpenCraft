@@ -214,9 +214,11 @@ fn LiveApp.finish(move a: LiveApp) needs {
     oc.core.HidTransport,
     oc.core.SleepClock,
     oc.engine.TextRenderer,
+    oc.actions.SystemHost,
 } {
     let sock_path = a.state.control_socket_path.clone()
-    let LiveApp { eng, requests, listener, .. } = move a
+    let LiveApp { eng, requests, listener, dispatcher, .. } = move a
+    dispatcher.finish()
     close_listener(move listener, sock_path)
     eng.finish()
     std.sync.Channel.release(move requests)

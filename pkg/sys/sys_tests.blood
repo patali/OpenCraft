@@ -29,15 +29,17 @@ test "macos system host safe read-only queries and shell exit codes" {
             let def_res = try { oc.actions.SystemHost.default_output()? }
             assert def_res is .Ok(_) | .Err(_)
 
-            // Non-existent app returns NotRunning cleanly without touching any real app.
-            let q = try { oc.actions.SystemHost.quit_application("OpenCraft Test App That Does Not Exist", false)? }
-            assert q is .Err(.NotRunning)
+            // Non-existent app gives NotRunning cleanly without touching any real app.
+            oc.actions.SystemHost.quit_application("OpenCraft Test App That Does Not Exist", false)?
+            assert late_failure() == .Some(oc.actions.LateFailure { work: .Quit, error: .NotRunning })
 
             // Shell commands run without a wait, and give their exit code one time.
             let long = oc.actions.SystemHost.start_shell_command("sleep 0.2; exit 7")?
             assert oc.actions.SystemHost.shell_command_end(long).is_none()
-            assert wait_for_end(long) == 7
-            assert wait_for_end(oc.actions.SystemHost.start_shell_command("true")?) == 0
+            assert wait_for_end(long) == .Some(.Exit { code: 7 })
+            assert wait_for_end(oc.actions.SystemHost.start_shell_command("true")?) == .Some(.Exit { code: 0 })
+            assert wait_for_end(oc.actions.SystemHost.start_shell_command("kill -9 $$$$")?) == .Some(.Signal)
+            assert wait_for_end(long) is .Some(.Lost { .. })
 
             // Each Mac has the Finder one time.
             let finder = oc.actions.SystemHost.application_copies("com.apple.finder")
@@ -48,12 +50,76 @@ test "macos system host safe read-only queries and shell exit codes" {
     }
 }
 
-priv fn wait_for_end(pid: i32) -> i32 needs { oc.actions.SystemHost, std.sys.Clock } {
+priv fn wait_for_end(id: i32) -> Option<oc.actions.ShellEnd> needs { oc.actions.SystemHost, std.sys.Clock } {
     for _ in 0u64..500u64 {
-        if oc.actions.SystemHost.shell_command_end(pid) is .Some(code) { return code }
+        if oc.actions.SystemHost.shell_command_end(id) is .Some(end) { return .Some(end.clone()) }
         std.sys.Clock.sleep(std.time.millis(10))
     }
-    -99
+    .None
+}
+
+priv fn late_failure() -> Option<oc.actions.LateFailure> needs { oc.actions.SystemHost, std.sys.Clock } {
+    for _ in 0u64..500u64 {
+        if oc.actions.SystemHost.next_failure() is .Some(f) { return .Some(f.clone()) }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    .None
+}
+
+test "an application, a file or a browser that does not exist gives its error later, in order" {
+    provide { Native, std.sys.Host } {
+        provide { SystemHost.Live } {
+            let gone = "/tmp/opencraft test/none.app"
+            oc.actions.SystemHost.open_file(gone)?
+            oc.actions.SystemHost.open_application(gone, ["--tab\tand\nline"])?
+            oc.actions.SystemHost.open_url("https://localhost", .Some(gone.clone()))?
+            for expected in [oc.actions.LateWork.OpenFile, .OpenApplication, .OpenUrl] {
+                let f = late_failure()
+                assert f == .Some(oc.actions.LateFailure {
+                    work: expected,
+                    error: .Io { message: "nothing exists at this path" },
+                })
+            }
+            assert oc.actions.SystemHost.next_failure().is_none()
+
+            let sound = try { oc.actions.SystemHost.play_sound(gone, 10u8, .None)? }
+            assert sound == .Err(.Io { message: "No such file or directory (os error 2)" })
+        }
+    }
+}
+
+priv fn hotkey_events(text: str, edges: i32) -> str needs { Native } fails { oc.actions.HotkeyError, oc.actions.SysError } {
+    let hk = oc.actions.parse_hotkey(text)?
+    let kc = hotkey_keycode(hk)?
+    native_text(4096u64) { mut buf => Native.hotkey_outline(hotkey_mod_mask(hk), kc, edges, mut buf) } ?? ""
+}
+
+priv fn mouse_events(event: oc.actions.MouseEvent) -> str needs { Native } {
+    let (work, button, x, y) = mouse_work(event)
+    native_text(4096u64) { mut buf => Native.mouse_outline(work, button, x, y, mut buf) } ?? ""
+}
+
+// A line is the type of the event, the key code or x, y, and the flags.
+test "a usual hotkey moves no modifier key, and a hotkey with a side or with a hold moves each key" {
+    provide { Native } {
+        assert hotkey_events("shift+cmd+4", HOTKEY_DOWN_UP)? == "10 21 0 120000\n11 21 0 120000\n"
+        assert hotkey_events("rightcmd+a", HOTKEY_DOWN_UP)? == "12 54 0 100010\n10 0 0 100010\n11 0 0 100010\n12 54 0 0\n"
+        assert hotkey_events("cmd+a", HOTKEY_DOWN)? == "12 55 0 100008\n10 0 0 100008\n"
+        assert hotkey_events("cmd+a", HOTKEY_UP)? == "11 0 0 100008\n12 55 0 0\n"
+    }
+}
+
+test "mouse events do not have the modifier keys that the user holds" {
+    provide { Native } {
+        assert mouse_events(.Click { button: .Left, count: 2u8 }) == "1 20 30 0\n2 20 30 0\n1 20 30 0\n2 20 30 0\n"
+        assert mouse_events(.Move { x: 5, y: -10, relative: true }) == "5 25 20 0\n"
+        assert mouse_events(.Move { x: 5, y: 10, relative: false }) == "5 5 10 0\n"
+        assert mouse_events(.Scroll { x: 0, y: -3 }) == "22 -3 0 0\n"
+        let drag = mouse_events(.Drag { button: .Right, x: 140, y: 30 })
+        assert drag.starts_with("3 20 30 0\n7 30 30 0\n")
+        assert drag.ends_with("7 140 30 0\n4 140 30 0\n")
+        assert drag.lines().len() == 14u64
+    }
 }
 
 priv fn read_lock_pid(path: str) -> Option<str> needs { std.sys.Fs } {

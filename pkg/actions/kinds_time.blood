@@ -154,20 +154,15 @@ pub fn desc_clock() -> oc.engine.KindDescription {
 }
 
 pub fn read_timer_config(settings: [(str, oc.engine.Value)]) -> Result<TimerConfig, str> needs { std.sys.Env } {
-    let mode_str: str = match setting_get(settings, "mode") {
+    let mode: str = match setting_get(settings, "mode") {
         .None => "countdown",
         .Some(.Text(s)) => s.clone(),
         _ => return .Err(setting_problem(KIND_TIMER, "mode")),
     }
-    let mode: TimerMode = match mode_str {
-        "countdown" => .Countdown,
-        "stopwatch" => .Stopwatch,
-        _ => return .Err(setting_problem(KIND_TIMER, "mode")),
-    }
-    let seconds = match read_int_range(KIND_TIMER, settings, "seconds", TIMER_DEFAULT_SECONDS, 1, TIMER_MAX_SECONDS) {
-        .Ok(n) => n.to_u64(),
-        .Err(e) => return .Err(move e),
-    }
+    // The editor does not show the other fields for a stopwatch.
+    if mode == "stopwatch" { return .Ok(TimerConfig { mode: .Stopwatch, seconds: 0u64, bell: .None }) }
+    if mode != "countdown" { return .Err(setting_problem(KIND_TIMER, "mode")) }
+    let seconds = read_int_range(KIND_TIMER, settings, "seconds", TIMER_DEFAULT_SECONDS, 1, TIMER_MAX_SECONDS)?.to_u64()
     let bell_str: str = match setting_get(settings, "bell") {
         .None => "system",
         .Some(.Text(s)) => s.clone(),
@@ -177,19 +172,16 @@ pub fn read_timer_config(settings: [(str, oc.engine.Value)]) -> Result<TimerConf
         "system" => .System,
         "none" => .None,
         "file" => {
-            let raw_f = match read_nonblank(KIND_TIMER, settings, "file") {
-                .Ok(s) => s,
-                .Err(e) => return .Err(move e),
+            let volume = read_int_range(KIND_TIMER, settings, "volume", 100, 0, 100)?.to_u8()
+            let file = read_optional_text(KIND_TIMER, settings, "file")?
+            match file {
+                .Some(f) => .File { path: expand_home_setting(f), volume },
+                .None => .System,
             }
-            let vol = match read_int_range(KIND_TIMER, settings, "volume", 100, 0, 100) {
-                .Ok(v) => v.to_u8(),
-                .Err(e) => return .Err(move e),
-            }
-            .File { path: expand_home_setting(raw_f), volume: vol }
         },
         _ => return .Err(setting_problem(KIND_TIMER, "bell")),
     }
-    .Ok(TimerConfig { mode, seconds, bell: move bell })
+    .Ok(TimerConfig { mode: .Countdown, seconds, bell: move bell })
 }
 
 pub fn read_clock_format(settings: [(str, oc.engine.Value)]) -> Result<ClockFormat, str> {
@@ -216,7 +208,7 @@ pub fn ring_timer_bell(bell: TimerBell) -> Result<(), str> needs { SystemHost } 
             let r = try { SystemHost.play_sound(path, volume, .None)? }
             match move r {
                 .Ok(()) => .Ok(()),
-                .Err(e) => .Err("Cannot play the timer sound: ${e.describe()}."),
+                .Err(e) => .Err("Cannot play the timer sound file: ${e.describe()}."),
             }
         },
         .None => .Ok(()),
