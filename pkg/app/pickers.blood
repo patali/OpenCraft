@@ -334,6 +334,7 @@ pub fn draw_font_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: The
     draw_picker_sheet(mut v, p, mode, "font_picker", WIDTH_PICKER, "Choose a font") { mut v =>
         v.col("body", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10 }) { mut v =>
             oc_field(mut v, p, "search", "Search fonts", s.font_query, |move t| Msg.SetFontQuery { text: move t })
+            oc_list_keys(mut v, .PickerMove { delta: -1 }, .PickerMove { delta: 1 })
             if s.font_is_missing(current) { oc_note(mut v, p, "missing", "“${current ?? ""}”. ${MISSING_FONT}") }
             v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PICKER } }) { mut v =>
                 let shown = 0u64
@@ -364,6 +365,7 @@ pub fn draw_app_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Them
     draw_picker_sheet(mut v, p, mode, "app_picker", WIDTH_PICKER + SPACE_20, "Choose an application") { mut v =>
         v.col("body", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10 }) { mut v =>
             oc_field(mut v, p, "search", "Search applications", s.app_query, |move t| Msg.SetAppQuery { text: move t })
+            oc_list_keys(mut v, .PickerMove { delta: -1 }, .PickerMove { delta: 1 })
             v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PICKER } }) { mut v =>
                 let shown = 0u64
                 for i in 0u64..s.installed_apps.len() {

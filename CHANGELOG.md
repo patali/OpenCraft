@@ -4,6 +4,22 @@ This file lists the changes for each version. Its form follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.2] - 2026-12-30
+
+### Added
+
+- **Right-click menus** also on the body of the device, the groove, the empty
+  parts of the window, and the profile, the pages, and the folders in the
+  toolbar.
+- The menu of a control also chooses, edits, tests, and removes its action,
+  opens its folder, and changes its icon, its image, and its appearance.
+
+### Fixed
+
+- Escape closes the search and each sheet. The arrow keys and Return operate
+  in the search, the list of fonts, the list of applications, and the first
+  start.
+
 ## [0.8.1] - 2026-12-30
 
 This version gives the new window and the Blood engine the functions of

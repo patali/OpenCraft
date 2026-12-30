@@ -761,45 +761,6 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         if s.rig_textures.backdrop != 0u32 {
             v.image("backdrop", ui.Size { w: vw, h: vh }, ui.ImageId { raw: s.rig_textures.backdrop })
         }
-        v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)
-        v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings { pane: s.shell.settings_pane })
-        v.key(.Char { ch: 's' }, ui.Mods { cmd: true, ctrl: true }, .ToggleSidebar)
-        v.key(.Char { ch: 'i' }, ui.Mods { cmd: true, opt: true }, .ToggleInspector)
-        if s.active_profile is .Some(id) {
-            v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, ctrl: true }, .OpenProfileSheet { id: id.clone() })
-        }
-        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
-        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
-        if s.modal == .None {
-            // These keys change the selected control, so they must not work behind a sheet.
-            v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyControl)
-            v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .PasteControl)
-            v.key(.Left, ui.Mods { opt: true }, .MoveSelectedKey { drow: 0, dcol: -1 })
-            v.key(.Right, ui.Mods { opt: true }, .MoveSelectedKey { drow: 0, dcol: 1 })
-            v.key(.Up, ui.Mods { opt: true }, .MoveSelectedKey { drow: -1, dcol: 0 })
-            v.key(.Down, ui.Mods { opt: true }, .MoveSelectedKey { drow: 1, dcol: 0 })
-            if s.scope == .Control {
-                v.key(.Backspace, ui.Mods {}, .ClearControl)
-                v.key(.Delete, ui.Mods {}, .ClearControl)
-            }
-        }
-        if s.modal == .Palette {
-            v.key(.Up, ui.Mods {}, .PaletteMove { delta: -1 })
-            v.key(.Down, ui.Mods {}, .PaletteMove { delta: 1 })
-            v.key(.Char { ch: 'p' }, ui.Mods { ctrl: true }, .PaletteMove { delta: -1 })
-            v.key(.Char { ch: 'n' }, ui.Mods { ctrl: true }, .PaletteMove { delta: 1 })
-            v.key(.Enter, ui.Mods {}, .PaletteAccept)
-            v.key(.Enter, ui.Mods { cmd: true }, .PaletteOpen)
-        }
-        if s.modal == .FontPicker || s.modal == .ApplicationPicker {
-            v.key(.Up, ui.Mods {}, .PickerMove { delta: -1 })
-            v.key(.Down, ui.Mods {}, .PickerMove { delta: 1 })
-            v.key(.Enter, ui.Mods {}, .PickerAccept)
-        }
-        // The next letter then starts a new step of the history.
-        if s.typed_field is .Some(_) && s.modal != .ProfileSheet { v.key(.Enter, ui.Mods {}, .EndTyping) }
-        v.key(.Escape, ui.Mods {}, .CloseModal)
-
         draw_canvas(mut v, s, p, mode, z)
 
         v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -842,5 +803,49 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         draw_action_chip(mut v, s, p, mode)
         draw_key_chip(mut v, s, p, mode)
         draw_tooltip(mut v, s, p, mode)
+        // A sheet stops the keys of all that is below it, so the keys are in a layer above it.
+        let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.row("keys", ui.Box { w: .Fixed { pt: HAIRLINE }, h: .Fixed { pt: HAIRLINE }, style: layer }) { mut v => bind_keys(mut v, s) }
+    }
+}
+
+/// The keys of the window and of the open sheet. A sheet can have more keys of its own.
+priv fn bind_keys(mut v: ui.View<Msg>, s: ViewState) {
+    v.key(.Escape, ui.Mods {}, .CloseModal)
+    if s.modal == .Palette {
+        v.key(.Up, ui.Mods {}, .PaletteMove { delta: -1 })
+        v.key(.Down, ui.Mods {}, .PaletteMove { delta: 1 })
+        v.key(.Char { ch: 'p' }, ui.Mods { ctrl: true }, .PaletteMove { delta: -1 })
+        v.key(.Char { ch: 'n' }, ui.Mods { ctrl: true }, .PaletteMove { delta: 1 })
+        v.key(.Enter, ui.Mods {}, .PaletteAccept)
+        v.key(.Enter, ui.Mods { cmd: true }, .PaletteOpen)
+    }
+    if s.modal == .FontPicker || s.modal == .ApplicationPicker {
+        v.key(.Up, ui.Mods {}, .PickerMove { delta: -1 })
+        v.key(.Down, ui.Mods {}, .PickerMove { delta: 1 })
+        v.key(.Enter, ui.Mods {}, .PickerAccept)
+    }
+    // The next letter then starts a new step of the history.
+    if s.typed_field is .Some(_) && s.modal != .ProfileSheet { v.key(.Enter, ui.Mods {}, .EndTyping) }
+    if s.modal != .None { return }
+
+    v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)
+    v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings { pane: s.shell.settings_pane })
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true, ctrl: true }, .ToggleSidebar)
+    v.key(.Char { ch: 'i' }, ui.Mods { cmd: true, opt: true }, .ToggleInspector)
+    if s.active_profile is .Some(id) {
+        v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, ctrl: true }, .OpenProfileSheet { id: id.clone() })
+    }
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyControl)
+    v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .PasteControl)
+    v.key(.Left, ui.Mods { opt: true }, .MoveSelectedKey { drow: 0, dcol: -1 })
+    v.key(.Right, ui.Mods { opt: true }, .MoveSelectedKey { drow: 0, dcol: 1 })
+    v.key(.Up, ui.Mods { opt: true }, .MoveSelectedKey { drow: -1, dcol: 0 })
+    v.key(.Down, ui.Mods { opt: true }, .MoveSelectedKey { drow: 1, dcol: 0 })
+    if s.scope == .Control {
+        v.key(.Backspace, ui.Mods {}, .ClearControl)
+        v.key(.Delete, ui.Mods {}, .ClearControl)
     }
 }

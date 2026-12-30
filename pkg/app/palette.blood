@@ -177,6 +177,7 @@ pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                 v.row("search_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
                     oc_symbol(mut v, "mag", "magnifyingglass", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.text_tertiary.to_ui())
                     oc_field(mut v, p, "q", PALETTE_LABEL, s.palette_query, |move t| Msg.SetPaletteQuery { text: move t })
+                    oc_list_keys(mut v, .PaletteMove { delta: -1 }, .PaletteMove { delta: 1 })
                     if s.palette_control() is .Some(cid) { oc_badge(mut v, p, "context", "${display_control_label(cid)} selected") }
                 }
                 oc_divider_h(mut v, p, "div")

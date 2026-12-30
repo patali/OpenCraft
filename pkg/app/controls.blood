@@ -413,6 +413,15 @@ pub fn oc_field(
     v.field(key, label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, style: st }, send)
 }
 
+/// The arrow keys in the search field of a list select a row. A text field takes these keys before
+/// the window gets them.
+pub fn oc_list_keys(mut v: ui.View<Msg>, move up: Msg, move down: Msg) {
+    v.on_key(.Char { ch: 'p' }, ui.Mods { ctrl: true }, up.clone())
+    v.on_key(.Char { ch: 'n' }, ui.Mods { ctrl: true }, down.clone())
+    v.on_key(.Up, ui.Mods {}, move up)
+    v.on_key(.Down, ui.Mods {}, move down)
+}
+
 /// Value that looks like a field. A click starts its edit.
 pub fn oc_value_box(mut v: ui.View<Msg>, p: Palette, key: str, value: str, move msg: Msg) {
     let st = v.style(ui.Style {

@@ -239,13 +239,18 @@ priv fn draw_deck_outline(mut v: ui.View<Msg>, p: Palette, t: Stage) {
 }
 
 /// Area that a click selects. It is not a stop of the Tab key.
-priv fn draw_ground(mut v: ui.View<Msg>, p: Palette, key: str, x: f32, y: f32, w: ui.Sizing, h: ui.Sizing, move msg: Msg) {
+priv fn draw_ground(mut v: ui.View<Msg>, p: Palette, key: str, x: f32, y: f32, w: ui.Sizing, h: ui.Sizing, menu: MenuTarget, move msg: Msg) {
     let st = v.style(ui.Style { bg: .Some(p.transparent.to_ui()) })
     let sent = move msg
+    let at = menu.clone()
     placed(mut v, key, x, y) { mut v =>
         v.row("area", ui.Box { w, h, style: st }) { _ => }
         v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
-            match e.kind { .Down { button: .Left, clicks: _ } => .Send(sent.clone()), _ => .Pass }
+            match e.kind {
+                .Down { button: .Left, clicks: _ } => .Send(sent.clone()),
+                .Down { button: .Right, clicks: _ } => .Send(.OpenMenu { target: at.clone() }),
+                _ => .Pass,
+            }
         })
     }
 }
@@ -297,11 +302,11 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
     let f = z.f
     v.stack("canvas", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // The space around the deck and its display stand for the page. The body stands for the device.
-        draw_ground(mut v, p, "ground", 0.0, 0.0, .Fill, .Fill, .SelectPage)
+        draw_ground(mut v, p, "ground", 0.0, 0.0, .Fill, .Fill, s.place_menu(), .SelectPage)
         let body_w = rig.half_w * 2.0 * f
-        draw_ground(mut v, p, "body", z.mid_x - body_w * 0.5, t.y(rig.top), .Fixed { pt: body_w }, .Fixed { pt: (rig.base - rig.top) * f }, .SelectDevice)
+        draw_ground(mut v, p, "body", z.mid_x - body_w * 0.5, t.y(rig.top), .Fixed { pt: body_w }, .Fixed { pt: (rig.base - rig.top) * f }, .Device, .SelectDevice)
         let pocket_w = rig.pocket_half_w * 2.0 * f
-        draw_ground(mut v, p, "display", z.mid_x - pocket_w * 0.5, t.y(rig.pocket_top), .Fixed { pt: pocket_w }, .Fixed { pt: (rig.pocket_bottom - rig.pocket_top) * f }, .SelectPage)
+        draw_ground(mut v, p, "display", z.mid_x - pocket_w * 0.5, t.y(rig.pocket_top), .Fixed { pt: pocket_w }, .Fixed { pt: (rig.pocket_bottom - rig.pocket_top) * f }, s.place_menu(), .SelectPage)
         if s.rig_textures.deck != 0u32 {
             placed(mut v, "deck", z.mid_x - RIG_W * 0.5 * f, z.deck_y) { mut v =>
                 v.image("i", ui.Size { w: RIG_W * f, h: RIG_H * f }, ui.ImageId { raw: s.rig_textures.deck })
@@ -337,6 +342,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
                     v.on_click(.SelectPage)
                     oc_name(mut v, "Touch bar: swipe gestures")
                 }
+                on_context_menu(mut v, s.place_menu())
             }
         }
     }

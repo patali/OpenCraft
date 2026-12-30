@@ -232,13 +232,12 @@ pub fn draw_first_start(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: The
     let right = v.style(ui.Style { pad: ui.Insets.all(SPACE_28) })
     let title = text_style(mut v, p.text_primary.to_ui(), font_display())
     let quiet = text_style(mut v, p.text_secondary.to_ui(), font_help())
-    v.key(.Left, ui.Mods {}, .MoveStarter { dx: -1, dy: 0 })
-    v.key(.Right, ui.Mods {}, .MoveStarter { dx: 1, dy: 0 })
-    v.key(.Up, ui.Mods {}, .MoveStarter { dx: 0, dy: -1 })
-    v.key(.Down, ui.Mods {}, .MoveStarter { dx: 0, dy: 1 })
-    if !s.ready_open { v.key(.Enter, ui.Mods {}, .ApplyStarter) }
-
     v.col("first_start", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: ground }) { mut v =>
+        v.key(.Left, ui.Mods {}, .MoveStarter { dx: -1, dy: 0 })
+        v.key(.Right, ui.Mods {}, .MoveStarter { dx: 1, dy: 0 })
+        v.key(.Up, ui.Mods {}, .MoveStarter { dx: 0, dy: -1 })
+        v.key(.Down, ui.Mods {}, .MoveStarter { dx: 0, dy: 1 })
+        if !s.ready_open { v.key(.Enter, ui.Mods {}, .ApplyStarter) }
         v.stack("sheet", ui.Box { w: .Fixed { pt: WIDTH_FIRST_START }, h: .Fixed { pt: HEIGHT_FIRST_START }, style: sheet }) { mut v =>
             v.row("columns", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("device", ui.Box { w: .Fixed { pt: WIDTH_FIRST_START_LEFT }, h: .Fill, gap: SPACE_24, align: .Center, justify: .Center, style: left }) { mut v =>

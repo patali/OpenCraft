@@ -30,6 +30,50 @@ test "the menu of a control has only the commands that it can do" {
     assert !can_click(in_folder, "Copy to All Pages")
 }
 
+test "the menu of a control edits its action and its appearance" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    let empty = popup_menu_of(s, .Control { id: TEST_KEY }, false)
+    assert can_click(empty, "Choose Action…") && row_of(empty, "Edit Action…") is .None
+    assert !can_click(empty, "Remove Action")
+
+    let action = oc.engine.Action.new(oc.actions.KIND_OPEN_FOLDER.clone())
+    oc.engine.settings_set(mut action.settings, "folder", .Text(oc.engine.format_hex_id(10u64)))
+    bind(mut s, TEST_KEY, .Press, action)
+    let full = popup_menu_of(s, .Control { id: TEST_KEY }, false)
+    assert can_click(full, "Edit Action…") && can_click(full, "Test Action") && can_click(full, "Remove Action")
+    let opened = 0u64
+    for m in full.msgs { if m is .OpenFolder { id } { opened = id } }
+    assert opened == 10u64
+
+    let shown = make_sample_state()
+    let key = oc.core.ControlId.new(.Key, 1u8)
+    shown.apply_event(.Surface(oc.engine.SurfaceState {
+        id: oc.core.SurfaceId.new(.KeyFace, 1u8),
+        content: oc.engine.SurfaceContent.empty(),
+        image: image.Image { w: 1u32, h: 1u32, pixels: [0u8, 0u8, 0u8, 255u8] },
+        image_size: .None,
+        on_image_size: .None,
+        states: .None,
+    }), 100u64)
+    shown.select_control(key)
+    let with_face = popup_menu_of(shown, .Control { id: key }, false)
+    assert can_click(with_face, "Choose Icon…") && can_click(with_face, "Choose Image…") && can_click(with_face, "Edit Appearance…")
+    let knob = oc.core.ControlId.new(.Knob, 1u8)
+    shown.select_control(knob)
+    assert row_of(popup_menu_of(shown, .Control { id: knob }, false), "Choose Icon…") is .None
+}
+
+test "the menu of the device has its brightness, and the shown page has its background" {
+    let s = make_sample_state()
+    let device = popup_menu_of(s, .Device, false)
+    assert can_click(device, "Device Settings…")
+    assert row_of(popup_menu_of(s, .Page { index: s.location.page }, false), "Choose Background Image…") is .Some(_)
+    assert row_of(popup_menu_of(s, .Page { index: s.location.page + 1u64 }, false), "Choose Background Image…") is .None
+    s.location = oc.engine.Location { page: 0u64, open: [10u64] }
+    assert s.place_menu() == .Folder { id: 10u64 }
+}
+
 test "the menus of a page and a profile stop at the ends of the list" {
     let s = make_sample_state()
     let first = popup_menu_of(s, .Page { index: 0u64 }, false)

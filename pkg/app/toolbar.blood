@@ -26,6 +26,7 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
             v.text("n", s.active_profile_name(), name)
             oc_symbol(mut v, "c", "chevron.down", z.pt(GLYPH), GLYPH_SMALL * z.f, 1u8, p.studio_quiet.to_ui())
         }
+        if s.active_profile is .Some(id) { on_context_menu(mut v, .Profile { id: id.clone() }) }
         v.rect("sep", ui.Box { w: .Fixed { pt: HAIRLINE }, h: z.fixed(19.0), style: line })
         v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: z.pt(8.0), align: .Center }) { mut v =>
             if !s.location.open.is_empty() {
@@ -33,11 +34,13 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                 let depth = s.location.open.len()
                 studio_track(mut v, p, z, "track", .Hug) { mut v =>
                     studio_segment(mut v, p, mode, z, "back", "‹ ${s.active_page_name()}", false, false, .SelectPageIndex { index: s.location.page })
+                    on_context_menu(mut v, .Page { index: s.location.page })
                     for i in 0u64..depth {
                         let fid = s.location.open[i]
                         let folder = for fe in s.folders { if fe.id == fid { break fe.name.clone() } } else { "Folder" }
                         let is_last = i + 1u64 == depth
                         studio_segment(mut v, p, mode, z, "folder_${i}", folder, is_last, false, if is_last { .SelectPage } else { .CloseFoldersTo { depth: i + 1u64 } })
+                        on_context_menu(mut v, .Folder { id: fid })
                     }
                 }
             } else {
@@ -47,6 +50,7 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                 studio_track(mut v, p, z, "track", .Hug) { mut v =>
                     for i in first..std.num.min(count, first + PAGES_SHOWN) {
                         studio_segment(mut v, p, mode, z, "pg_${i}", s.page_name(i), s.location.page == i, false, .SelectPageIndex { index: i })
+                        on_context_menu(mut v, .Page { index: i })
                     }
                     if count > PAGES_SHOWN { studio_segment(mut v, p, mode, z, "more", "…", false, false, .ShowAllPages) }
                 }

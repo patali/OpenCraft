@@ -38,9 +38,10 @@ Escape closes a sheet, and shows the sheet that opened it.
 | Different actions for the two directions of a knob | The form of the action **Turn** |
 | Library | The button "⋯" of the card **Quick Actions**. Click an action, or drag it onto a control. |
 | Copy, paste, and clear a control | Right-click the control, or use the menu **Edit** |
+| A menu for the thing below the pointer | [Right-click it](controls.md#right-click-menus) |
 | Profiles, folders, import, ready profiles | Click the name of the profile in the toolbar, or show the sidebar |
 | Colour, linked applications, default title style, copy, export, and removal of a profile | The button "⋯" beside the profile in that sheet, or ⌃⌘P |
-| Name, order, first page, copy, removal, and background of a page or a folder | Select the page, or right-click it in the sidebar |
+| Name, order, first page, copy, removal, and background of a page or a folder | Select the page, or right-click it in the toolbar or in the sidebar |
 | Brightness, screen off, haptic feedback, and knob lights | Select the device |
 | Sidebar | ⌃⌘S, or the button at the left end of the toolbar. The window starts without the sidebar. |
 | Settings | The gear in the toolbar, or ⌘, |

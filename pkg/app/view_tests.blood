@@ -80,6 +80,7 @@ test "interactive flows update state and queue expected engine commands" {
     assert build_palette_items(s).len() > 5u64
     scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, update)
     assert s.modal == .None
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
 
     // Open Settings via Cmd+, and toggle appearance + control socket.
     scene.input_with(mut s, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } }, draw, update)
@@ -359,6 +360,67 @@ test "the pointer drags an action from the library onto a key" {
             assert s.root_action(key, .Press) is .Some(_) || !s.pending_commands.is_empty()
         }
     }
+}
+
+test "Escape closes the search before and after the user types" {
+    for text in ["", "vol"] {
+        let s = make_sample_state()
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, draw, update)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        if !text.is_empty() {
+            scene.input_with(mut s, .Commit { text: text.clone(), composed: false }, draw, update)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+        assert s.palette_query == text
+        scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, update)
+        assert s.modal == .None
+    }
+}
+
+test "Escape closes each sheet, and the arrow keys select in the lists" {
+    let none = ui.Mods {}
+    let sheets: [ActiveModal] = [.Settings, .ProfileSwitcher, .IconPicker, .FontPicker, .ApplicationPicker, .ColourPicker, .KeyDesign, .ActionLibrary, .ReadyProfiles]
+    for sheet in sheets {
+        let s = make_sample_state()
+        s.select_control(oc.core.ControlId.new(.Key, 1u8))
+        s.modal = sheet
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Escape, mods: none }, draw, update)
+        assert s.modal == .None
+    }
+
+    let s = make_sample_state()
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, draw, update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .Down, mods: none }, draw, update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .Down, mods: none }, draw, update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .Up, mods: none }, draw, update)
+    assert s.palette_cursor == 1u64
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .Enter, mods: none }, draw, update)
+    assert s.modal != .Palette
+}
+
+test "the arrow keys select a profile in the first start" {
+    let s = make_sample_state()
+    s.starters = provide { std.sys.Host } { load_starters("assets") }
+    s.modal = .FirstStart
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let before = s.first_start_selected
+    scene.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, draw, update)
+    assert s.first_start_selected == before + 1u64
 }
 
 test "a click on a page in the sidebar shows that page" {

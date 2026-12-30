@@ -8,12 +8,16 @@ pub enum MenuTarget {
     Profile { id: str },
     Page { index: u64 },
     Folder { id: u64 },
+    /// The device, at its body.
+    Device,
     /// Item of a list in the action at a path.
     Step { at: ActionPath, key: str, index: u64, count: u64 },
     /// Ways to get a new profile.
     NewProfile,
     Devices,
 }
+
+priv const BRIGHTNESS_CHOICES: [u8; 4] = [25u8, 50u8, 75u8, 100u8]
 
 /// Rows in the form of `oc.sys.popup_menu`, and what each row does.
 pub struct PopupMenu { rows: Vec<str> = [], msgs: Vec<Msg> = [] }
@@ -25,6 +29,22 @@ priv fn PopupMenu.item(mut m: PopupMenu, title: str, enabled: bool, move msg: Ms
 
 priv fn PopupMenu.separator(mut m: PopupMenu) { m.rows.push("separator") }
 
+/// The folder that an action opens, if the profile has it.
+priv fn ViewState.folder_of_action(s: ViewState, a: oc.engine.Action) -> Option<u64> {
+    if a.kind != oc.actions.KIND_OPEN_FOLDER { return .None }
+    let id: u64 = match oc.engine.settings_get(a.settings, "folder") {
+        .Some(.Text(t)) => oc.engine.parse_hex_id(t)?,
+        _ => return .None,
+    }
+    for f in s.folders { if f.id == id { return .Some(id) } }
+    .None
+}
+
+/// The page or the folder that the window shows.
+pub fn ViewState.place_menu(s: ViewState) -> MenuTarget {
+    match s.location.last_folder() { .Some(id) => .Folder { id }, .None => .Page { index: s.location.page } }
+}
+
 /// The menu for a thing, with only the commands that it has.
 ///
 /// `has_new_image`: the pasteboard has a file or an image that is newer than the copy of a control.
@@ -32,13 +52,32 @@ pub fn popup_menu_of(s: ViewState, target: MenuTarget, has_new_image: bool) -> P
     let m = PopupMenu {}
     match target {
         .Control { id } => {
+            let g = s.edited_gesture(id)
+            let root = ActionPath.root(id, g)
+            let action = s.root_action(id, g)
+            if action is .Some(a) {
+                m.item("Edit Action…", true, .OpenSheet { sheet: .ActionDetails })
+                m.item("Change Action…", true, .ChooseActionFor { at: root.clone() })
+                m.item("Test Action", s.can_test(id, g), .TestAction { control: id, gesture: g })
+                if s.folder_of_action(a) is .Some(folder) { m.item("Open Folder", true, .OpenFolder { id: folder }) }
+            } else {
+                m.item("Choose Action…", true, .ChooseActionFor { at: root.clone() })
+            }
+            if face_of(s) is .Some(_) {
+                m.separator()
+                m.item("Choose Icon…", true, .OpenIconPicker)
+                m.item("Choose Image…", true, .PickSurfaceImage)
+                m.item("Edit Appearance…", true, .OpenSheet { sheet: .KeyDesign })
+            }
+            m.separator()
             m.item("Copy", true, .CopyControl)
             let has_surface = match s.control_layout(id) { .Some(cl) => cl.surface is .Some(_), .None => false }
             m.item("Paste", s.clipboard_kind == .Some(id.kind) || (has_new_image && has_surface), .PasteControl)
-            m.item("Clear", s.has_content(id), .ClearControl)
-            m.separator()
             // A folder is not a page of the cycle, so the copy cannot go to all pages.
             m.item("Copy to All Pages", s.location.open.is_empty(), .CopyToAllPages)
+            m.separator()
+            m.item("Remove Action", action is .Some(_), .RemoveAction { at: root })
+            m.item("Clear", s.has_content(id), .ClearControl)
         },
         .Profile { id } => {
             let name = for pe in s.profiles { if pe.id == id { break pe.name.clone() } } else { "" }
@@ -56,6 +95,14 @@ pub fn popup_menu_of(s: ViewState, target: MenuTarget, has_new_image: bool) -> P
             m.item("Move Up", index > 0u64, .MovePage { from: index, to: index.saturating_sub(1u64) })
             m.item("Move Down", index + 1u64 < s.pages.len(), .MovePage { from: index, to: index + 1u64 })
             m.item("Show First", index != s.first_page, .SetFirstPage { index })
+            if index == s.location.page {
+                m.separator()
+                m.item("Choose Background Image…", true, .PickBackgroundImage)
+                m.item("Remove Background", match s.background { .Some(b) => b.background is .Some(_), .None => false }, .ClearBackground)
+            }
+            m.separator()
+            m.item("Add a Page", true, .AddPage)
+            m.item("Add a Folder", true, .AddFolder)
             m.separator()
             m.item("Remove “${s.page_name(index)}”…", s.pages.len() > 1u64, .AskRemoval { removal: .Page { id } })
         },
@@ -67,6 +114,20 @@ pub fn popup_menu_of(s: ViewState, target: MenuTarget, has_new_image: bool) -> P
             m.item("Move Down", index + 1u64 < s.folders.len(), .MoveFolder { id, to: index + 1u64 })
             m.separator()
             m.item("Remove “${s.folders[index].name}”…", true, .AskRemoval { removal: .Folder { id } })
+        },
+        .Device => {
+            m.item("Device Settings…", true, .ShowDevice)
+            if s.device_settings is .Some(ds) {
+                m.rows.push("submenu\tBrightness")
+                for percent in BRIGHTNESS_CHOICES {
+                    m.rows.push("choice\t${percent} %\t${if ds.brightness == percent { "1" } else { "0" }}\trow ${m.msgs.len()}")
+                    m.msgs.push(.SetBrightness { value: percent })
+                }
+            }
+            if s.active_profile is .Some(id) {
+                m.separator()
+                m.item("Profile Settings…", true, .OpenProfileSheet { id: id.clone() })
+            }
         },
         .Step { at, key, index, count } => {
             m.item("Move Up", index > 0u64, .MoveItem { at: at.clone(), key: key.clone(), from: index, to: index.saturating_sub(1u64) })

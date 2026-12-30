@@ -217,6 +217,22 @@ knobs, the touch bar, and the background are those of the page. If the folder
 has no **Back** key, it also tells you that **Next page** or a different
 profile closes it.
 
+### Right-click menus
+
+Right-click a thing to get its menu. The menu has only the commands that
+the thing can do now.
+
+| Right-click this | The menu has |
+|---|---|
+| A key, a bar panel, or a knob | **Choose Action…**, or **Edit Action…**, **Change Action…**, and **Test Action**. Then the icon, the image, and the appearance, if the control has a display. Then **Copy**, **Paste**, **Copy to All Pages**, **Remove Action**, and **Clear**. |
+| A key that opens a folder | The same, and **Open Folder** |
+| The groove below the knobs, the display between the keys, or the window beside the device | The menu of the page or the folder that the window shows |
+| The body of the device | **Device Settings…**, **Brightness**, and **Profile Settings…** |
+| A page in the toolbar or in the sidebar | The name, the order, and the copy of the page, **Add a Page**, **Add a Folder**, and the removal. The active page also has its background. |
+| A folder or a profile in the toolbar or in the sidebar | The name, the copy, the settings, and the removal |
+
+The action commands are for the gesture that the action card shows.
+
 ### The cards of the page
 
 To see the cards of the active page, click the groove below the knobs, or an

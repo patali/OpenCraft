@@ -5,8 +5,8 @@ namespace oc.app
 /// For this time after an input, the line shows "now". Then it shows the time of the input.
 pub const INPUT_NOW_NS: u64 = 10_000_000_000u64
 
-priv const HELP_NORMAL: str = "Click a control to change it · Drag an action onto a control · Right-click for Copy, Paste and Clear"
-priv const HELP_DEVICE: str = "These settings are for this device. A change of the profile or the page does not change them. You can change them when no device is connected."
+priv const HELP_NORMAL: str = "Click a control to change it · Drag an action onto a control · Right-click a control for its menu"
+priv const HELP_DEVICE: str = "These settings are for all profiles and pages. You can change them with no device connected."
 priv const HELP_BACKGROUND: str = "The background shows around and behind each key face and bar panel."
 priv const HELP_ACTION_DRAG: str = "Drop on a key, a bar panel or a knob. Drop on a key with an action to replace it. ⌘Z undoes it."
 priv const HELP_KEY_DRAG: str = "Drop on a key: it takes the key, or swaps with it. ⌘Z undoes it."
