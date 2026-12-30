@@ -149,6 +149,7 @@ pub struct Palette {
     knob_metal_bottom: TokenColor,
     knob_metal_rim: TokenColor,
     knob_arc_off: TokenColor,
+    knob_arc_glow: TokenColor,
     knob_pip_dark: TokenColor,
     patch_recess: TokenColor,
     hairline_grid: TokenColor,
@@ -283,6 +284,7 @@ pub fn dark_palette() -> Palette {
         knob_metal_bottom: c(0x647890u32),
         knob_metal_rim: ca(0xffffffu32, 0.58),
         knob_arc_off: ca(0xc8dcf0u32, 0.24),
+        knob_arc_glow: ca(0x38d9c0u32, 0.34),
         knob_pip_dark: c(0x141c26u32),
         patch_recess: c(0x18222eu32),
         hairline_grid: ca(0xc8def4u32, 0.045),
@@ -418,6 +420,7 @@ pub fn light_palette() -> Palette {
         knob_metal_bottom: c(0x9ca0a8u32),
         knob_metal_rim: ca(0xffffffu32, 0.78),
         knob_arc_off: ca(0x25282eu32, 0.34),
+        knob_arc_glow: ca(0xd9442bu32, 0.28),
         knob_pip_dark: c(0x25282eu32),
         patch_recess: c(0xf0ede6u32),
         hairline_grid: ca(0x1b1c1fu32, 0.055),
@@ -669,10 +672,12 @@ pub const CANVAS_ROW_STUDIO: f32 = 588.0
 pub const CANVAS_ROW_COMPACT: f32 = 432.0
 pub const CANVAS_ROW_CONSOLE: f32 = 488.0
 pub const CANVAS_ROW_SHOWCASE: f32 = 600.0
-pub const BENTO_DOCK_HEIGHT: f32 = 232.0
+pub const BENTO_DOCK_HEIGHT: f32 = 208.0
+pub const CHASSIS_BASE_W: f32 = 660.0
+pub const CHASSIS_BASE_H: f32 = 564.0
 pub const KNOB_ARC_BOX: f32 = 90.0
 pub const KNOB_ALUMINUM_SIZE: f32 = 70.0
-pub const KEY_BENTO_PREVIEW: f32 = 76.0
+pub const KEY_BENTO_PREVIEW: f32 = 74.0
 pub const DEVICE_PLINTH_LIP: f32 = 16.0
 pub const KEY_PLINTH_LIP: f32 = 5.5
 pub const WIDTH_PROFILE_SWITCHER: f32 = 460.0

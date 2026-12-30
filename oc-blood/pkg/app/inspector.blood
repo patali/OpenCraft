@@ -220,20 +220,18 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
         }
     }
 
-    let skirt_st = v.style(ui.Style {
-        bg: .Some(p.device_key_skirt.to_ui()),
-        border: .Some(p.rim_whisper.to_ui()),
-        border_w: 0.5,
-        radius: RADIUS_GLASS_CARD + SPACE_2,
-        corners: .Squircle,
-        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: KEY_PLINTH_LIP, specified: true },
-        shadow_blur: SPACE_10,
-        shadow_dy: SPACE_4,
-        shadow_alpha: 0.50,
-    })
+    let keycap_tid = if mode == .Dark { s.tex_keycap_dark } else { s.tex_keycap_light }
+    let pad_x = KEY_BENTO_PREVIEW * 0.075
+    let pad_top = KEY_BENTO_PREVIEW * 0.0675
+    let pad_bot = KEY_BENTO_PREVIEW * 0.1225
+    let face_w = KEY_BENTO_PREVIEW - pad_x * 2.0
+    let face_h = KEY_BENTO_PREVIEW - pad_top - pad_bot
+    let face_r = KEY_BENTO_PREVIEW * 0.11
+    let preview_inset = ui.Insets { left: pad_x, top: pad_top, right: pad_x, bottom: pad_bot, specified: true }
+
     let face_st = v.style(ui.Style {
-        bg: .Some(p.device_display.to_ui()),
-        radius: RADIUS_GLASS_CARD,
+        bg: .Some(if keycap_tid == 0u32 { p.device_display.to_ui() } else { p.transparent.to_ui() }),
+        radius: face_r,
         corners: .Squircle,
         clip_children: true,
     })
@@ -248,7 +246,7 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
         pad: ui.Insets.all(SPACE_2),
     })
 
-    v.col("bento_face", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_14), style: card_st }) { mut v =>
+    v.col("bento_face", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("t", "Appearance", hdr_st)
             if s.selected_surface is .Some(_) {
@@ -258,25 +256,30 @@ priv fn draw_bento_face_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
 
         if s.selected_surface is .Some(_) {
             v.row("face_main", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12, align: .Center }) { mut v =>
-                // Raised 3D beveled keycap preview matching the hardware twin
-                v.col("prev_skirt", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW + KEY_PLINTH_LIP }, style: skirt_st }) { mut v =>
+                // Sculpted 3D molded keycap preview matching the hardware twin
+                v.stack("prev_3d", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW } }) { mut v =>
                     v.on_click(.OpenIconPicker)
-                    v.stack("prev_face", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW }, align: .Center, justify: .Center, style: face_st }) { mut v =>
-                        match preview_tex {
-                            .Some(tid) => v.image("pimg", ui.Size { w: KEY_BENTO_PREVIEW, h: KEY_BENTO_PREVIEW }, ui.ImageId { raw: tid }),
-                            .None => oc_symbol(mut v, "psym", "square.grid.2x2", SYMBOL_BOX_XL, SYMBOL_SIZE_XL, 1u8, p.device_key_empty_icon.to_ui()),
-                        }
-                        if s.tex_key_bevel != 0u32 {
-                            v.image("pbevel", ui.Size { w: KEY_BENTO_PREVIEW, h: KEY_BENTO_PREVIEW }, ui.ImageId { raw: s.tex_key_bevel })
-                        } else {
-                            v.rect("psheen", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW * 0.44 }, style: sheen_st })
+                    if keycap_tid != 0u32 {
+                        v.image("pcap3d", ui.Size { w: KEY_BENTO_PREVIEW, h: KEY_BENTO_PREVIEW }, ui.ImageId { raw: keycap_tid })
+                    }
+                    v.col("prev_in", ui.Box { w: .Fixed { pt: KEY_BENTO_PREVIEW }, h: .Fixed { pt: KEY_BENTO_PREVIEW }, pad: preview_inset, align: .Center, justify: .Center }) { mut v =>
+                        v.stack("prev_face", ui.Box { w: .Fixed { pt: face_w }, h: .Fixed { pt: face_h }, align: .Center, justify: .Center, style: face_st }) { mut v =>
+                            match preview_tex {
+                                .Some(tid) => v.image("pimg", ui.Size { w: face_w, h: face_h }, ui.ImageId { raw: tid }),
+                                .None => oc_symbol(mut v, "psym", "square.grid.2x2", SYMBOL_BOX_XL, SYMBOL_SIZE_XL, 1u8, p.device_key_empty_icon.to_ui()),
+                            }
+                            if s.tex_key_bevel != 0u32 {
+                                v.image("pbevel", ui.Size { w: face_w, h: face_h }, ui.ImageId { raw: s.tex_key_bevel })
+                            } else {
+                                v.rect("psheen", ui.Box { w: .Fixed { pt: face_w }, h: .Fixed { pt: face_h * 0.44 }, style: sheen_st })
+                            }
                         }
                     }
                 }
                 // Title + 2x6 crisp rounded-squircle swatch matrix
-                v.col("face_fields", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
+                v.col("face_fields", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
                     oc_field(mut v, p, "face_title", "Key title", cur_title, |move t| Msg.SetFaceTitle { text: move t })
-                    oc_swatch_matrix(mut v, p, "fill_sw", FILL_COLOURS, SWATCH_COLUMNS, 20.0, |hex| Msg.SetFaceFill { hex })
+                    oc_swatch_matrix(mut v, p, "fill_sw", FILL_COLOURS, SWATCH_COLUMNS, 18.0, |hex| Msg.SetFaceFill { hex })
                 }
             }
             v.row("face_tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -332,7 +335,7 @@ priv fn draw_bento_patch_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
         .None => false,
     }
 
-    v.col("bento_patch", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_14), style: card_st }) { mut v =>
+    v.col("bento_patch", ui.Box { w: .Fill, h: .Fill, gap: SPACE_6, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("t", "${display_control_label(cid)} · Action", hdr_st)
             if !gs.is_empty() {
@@ -429,7 +432,7 @@ priv fn draw_bento_library_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
         }
     }
 
-    v.col("bento_library", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_14), style: card_st }) { mut v =>
+    v.col("bento_library", ui.Box { w: .Fill, h: .Fill, gap: SPACE_6, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("t", "Quick Actions", hdr_st)
             v.row("srch", ui.Box { w: .Fixed { pt: 160.0 }, h: .Hug }) { mut v =>
@@ -460,7 +463,7 @@ priv fn draw_bento_library_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
                                 radius: RADIUS_SEGMENT,
                                 corners: .Squircle,
                             })
-                            v.row("kp_${pos}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_ROW - SPACE_4 }, gap: SPACE_8, align: .Center, style: pad_st }) { mut v =>
+                            v.row("kp_${pos}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_ROW - SPACE_8 }, gap: SPACE_8, align: .Center, style: pad_st }) { mut v =>
                                 if target_ctl is .Some(cid) {
                                     v.on_click(.AssignAction { control: cid, gesture: target_gesture, kind: kd.kind.clone() })
                                 }
@@ -490,7 +493,7 @@ priv fn draw_bento_page_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
     })
 
     // Card 1: Page identity & order
-    v.col("bento_page", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_14), style: card_st }) { mut v =>
+    v.col("bento_page", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.text("h", "Page", hdr_st)
         v.row("ph", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("name", s.active_page_name(), head_st)
@@ -511,7 +514,7 @@ priv fn draw_bento_page_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
     }
 
     // Card 2: Background swatches & fit
-    v.col("bento_bg", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_14), style: card_st }) { mut v =>
+    v.col("bento_bg", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.row("h", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("t", "Background", hdr_st)
             oc_button(mut v, p, "clr", "Clear", .Ghost, true, .ClearBackground)
@@ -553,7 +556,7 @@ priv fn draw_bento_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
     }
 
     // Card 1: Hardware info & haptics
-    v.col("bento_dev_info", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_14), style: card_st }) { mut v =>
+    v.col("bento_dev_info", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.text("h", "Hardware", hdr_st)
         v.row("dh", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center }) { mut v =>
             oc_symbol(mut v, "ic", "square.grid.3x2.fill", SYMBOL_BOX_LG, SYMBOL_SIZE_LG, 1u8, p.accent_text.to_ui())
@@ -571,7 +574,7 @@ priv fn draw_bento_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
     }
 
     // Card 2: Display brightness & sleep
-    v.col("bento_dev_disp", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_14), style: card_st }) { mut v =>
+    v.col("bento_dev_disp", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.text("h", "Display", hdr_st)
         match s.device_settings {
             .None => oc_empty_state(mut v, p, "no_ds", "No settings loaded."),
@@ -602,7 +605,7 @@ priv fn draw_bento_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, m
     }
 
     // Card 3: Knob ring lights
-    v.col("bento_dev_lights", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10, pad: ui.Insets.all(SPACE_14), style: card_st }) { mut v =>
+    v.col("bento_dev_lights", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8, pad: ui.Insets.all(SPACE_12), style: card_st }) { mut v =>
         v.text("h", "Encoder Rings", hdr_st)
         match s.device_settings {
             .Some(ds) => {
@@ -682,9 +685,10 @@ pub fn draw_bento_dock(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Them
         pad: ui.Insets.all(SPACE_2),
     })
 
-    v.col("bento_dock", ui.Box { w: .Fill, h: .Fixed { pt: BENTO_DOCK_HEIGHT }, gap: SPACE_8 }) { mut v =>
+    let dock_pad = ui.Insets.xy(if s.shell.panes.sidebar_visible { 0.0 } else { SPACE_28 }, 0.0)
+    v.col("bento_dock", ui.Box { w: .Fill, h: .Fixed { pt: BENTO_DOCK_HEIGHT }, gap: SPACE_6, pad: dock_pad }) { mut v =>
         // Compact tray strip above the 3 bento cards
-        v.row("dock_bar", ui.Box { w: .Fill, h: .Fixed { pt: SPACE_28 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("dock_bar", ui.Box { w: .Fill, h: .Fixed { pt: SPACE_24 }, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.row("d_left", ui.Box { w: .Hug, h: .Hug, gap: SPACE_10, align: .Center }) { mut v =>
                 v.row("scopes", ui.Box { w: .Hug, h: .Hug, gap: SPACE_2, style: scope_track }) { mut v =>
                     let ctl_lbl = match s.selected_control {

@@ -713,6 +713,7 @@ priv fn run_gui_app(
             last_mode = state.theme_mode
             let _th = sh.set_theme(ui_theme_of(last_mode))
             let _gl = sh.set_glass(ui.GlassKnobs.off())
+            upload_hardware_textures(mut state, mut sh)
             dirty = true
         }
         if state.expire_highlights(now_ns) {

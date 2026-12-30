@@ -222,6 +222,12 @@ pub struct ViewState {
     tex_touchbar_light: u32 = 0u32,
     tex_backdrop_dark: u32 = 0u32,
     tex_backdrop_light: u32 = 0u32,
+    tex_chassis_dark: u32 = 0u32,
+    tex_chassis_light: u32 = 0u32,
+    tex_keycap_dark: u32 = 0u32,
+    tex_keycap_light: u32 = 0u32,
+    tex_keyglow_dark: u32 = 0u32,
+    tex_keyglow_light: u32 = 0u32,
     // Drag-and-drop state for canvas keys and sidebar pages.
     drag_control: Option<oc.core.ControlId> = .None,
     drag_target_control: Option<oc.core.ControlId> = .None,

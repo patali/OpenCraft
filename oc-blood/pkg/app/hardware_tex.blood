@@ -1,4 +1,4 @@
-/// Procedural 2x Retina PBR hardware textures generated once into Metal GPU memory (~1.0 MB VRAM).
+/// Procedural PBR 3D hardware textures generated once into Metal GPU memory.
 /// Temporary CPU RGBA8 byte buffers are freed immediately after GPU upload.
 namespace oc.app
 
@@ -30,189 +30,27 @@ priv fn dist2(dx: f32, dy: f32) -> f32 {
     std.f64.sqrt((dx * dx + dy * dy).to_f64()).to_f32()
 }
 
-/// Exact `sin(48 * theta)` via repeated angle-doubling from unit `(ux, uy)` with zero branch seams.
-priv fn knurl_sin48(ux: f32, uy: f32) -> f32 {
-    let c2 = ux * ux - uy * uy
-    let s2 = 2.0 * ux * uy
-    let c4 = c2 * c2 - s2 * s2
-    let s4 = 2.0 * c2 * s2
-    let c8 = c4 * c4 - s4 * s4
-    let s8 = 2.0 * c4 * s4
-    let c16 = c8 * c8 - s8 * s8
-    let s16 = 2.0 * c8 * s8
-    let c32 = c16 * c16 - s16 * s16
-    let s32 = 2.0 * c16 * s16
-    s32 * c16 + c32 * s16
+@overflow(wrap)
+priv fn hash_grain(x: u32, y: u32) -> f32 {
+    let h = x * 374761393u32 + y * 668265263u32
+    let h2 = (h ^ (h >> 13u32)) * 1274126177u32
+    let h3 = (h2 ^ (h2 >> 16u32)) & 255u32
+    (h3.to_f32() / 255.0) - 0.5
 }
 
-/// Tall gleaming lathe-turned brushed-aluminum 3D rotary encoder (straight-alpha RGBA8).
-/// Includes directional studio cast shadow, tall cylindrical brushed side wall with parallax,
-/// bright high-shine spun-aluminum top face with butterfly chrome flares, concentric lathe
-/// micro-grooves, crisp chamfered top rim, and milled 12-o'clock indicator dot.
-pub fn build_knob_pbr_rgba(size: u32, dark_deck: bool) -> Vec<u8> {
-    let count = size.to_u64() * size.to_u64()
-    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
-    let half = size.to_f32() * 0.5
-    let inv_half = 1.0 / half
-    // Diagonal overhead anisotropic highlight orientation matching studio mockups
-    let cos2p: f32 = std.f32.cos(1.52)
-    let sin2p: f32 = std.f32.sin(1.52)
-    let aa: f32 = 1.5 * inv_half
-    let shadow_alpha_peak: f32 = if dark_deck { 0.62 } else { 0.32 }
-
-    for yi in 0u32..size {
-        let py = (yi.to_f32() + 0.5 - half) * inv_half
-        let dy_cap = py + 0.085
-        let dy_wall = py - 0.025
-        for xi in 0u32..size {
-            let px = (xi.to_f32() + 0.5 - half) * inv_half
-            let r_cap = dist2(px, dy_cap)
-            let r_wall = dist2(px, dy_wall)
-            // Directional cast shadow offset down-right beneath the tall cylinder
-            let sdx = (px - 0.06) / 0.88
-            let sdy = (py - 0.16) / 0.82
-            let sr = dist2(sdx, sdy)
-
-            if sr > 1.08 && r_wall > 0.84 && r_cap > 0.80 {
-                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
-                continue
-            }
-
-            let out_r: f32 = 0.0
-            let out_g: f32 = 0.0
-            let out_b: f32 = 0.0
-            let out_a: f32 = 0.0
-
-            // Layer 1: Directional studio cast shadow + tight contact AO around base
-            if sr <= 1.08 {
-                let soft = (1.0 - smoothstep(0.62, 1.04, sr)) * shadow_alpha_peak
-                let contact = (1.0 - smoothstep(0.68, 0.86, r_wall)) * (if dark_deck { 0.55 } else { 0.28 })
-                let sa = if soft > contact { soft } else { contact }
-                if sa > 0.001 {
-                    out_r = if dark_deck { 0.02 } else { 0.08 }
-                    out_g = if dark_deck { 0.03 } else { 0.09 }
-                    out_b = if dark_deck { 0.05 } else { 0.11 }
-                    out_a = sa
-                }
-            }
-
-            // Layer 2: Tall exposed gleaming brushed cylindrical side wall
-            let in_cyl_x = if px < 0.0 { -px } else { px } <= 0.77 + aa
-            let in_cyl_y = py >= dy_cap - 0.02 && py <= 0.84 + aa
-            let cyl_bot_cov = 1.0 - smoothstep(0.76 - aa, 0.76 + aa, r_wall)
-            let cyl_side_cov = 1.0 - smoothstep(0.76 - aa, 0.76 + aa, if px < 0.0 { -px } else { px })
-            let cyl_cov = if in_cyl_x && in_cyl_y {
-                if py >= dy_wall { cyl_bot_cov } else { cyl_side_cov }
-            } else {
-                0.0
-            }
-            if cyl_cov > 0.001 {
-                let u_x = px / 0.76
-                let cx_cl = if u_x < -1.0 { -1.0 } else if u_x > 1.0 { 1.0 } else { u_x }
-                // Vertical brushed specular band slightly left of center
-                let diff_l = (cx_cl + 0.28) * 1.45
-                let spec_band = std.f64.pow(2.718281828459045, (-(diff_l * diff_l) * 3.4).to_f64()).to_f32()
-                let diff_r = (cx_cl - 0.58) * 2.1
-                let rim_bounce = std.f64.pow(2.718281828459045, (-(diff_r * diff_r) * 4.5).to_f64()).to_f32() * 0.28
-                let knurl_ang = cx_cl * 42.0
-                let knurl = std.f32.sin(knurl_ang) * 0.032 + std.f32.sin(knurl_ang * 2.0) * 0.012
-                let vert_ao = 1.0 - smoothstep(0.28, 0.80, py) * (if dark_deck { 0.42 } else { 0.26 })
-                let wall_v = clamp01((0.20 + 0.66 * spec_band + rim_bounce + knurl) * vert_ao)
-                let wr = clamp01(wall_v * (if dark_deck { 0.94 } else { 0.98 }))
-                let wg = clamp01(wall_v * (if dark_deck { 0.98 } else { 0.98 }))
-                let wb = clamp01(wall_v * (if dark_deck { 1.05 } else { 0.97 }))
-                let wa = cyl_cov
-                let inv_a = 1.0 - wa
-                let na = wa + out_a * inv_a
-                if na > 0.0001 {
-                    out_r = (wr * wa + out_r * out_a * inv_a) / na
-                    out_g = (wg * wa + out_g * out_a * inv_a) / na
-                    out_b = (wb * wa + out_b * out_a * inv_a) / na
-                    out_a = na
-                }
-            }
-
-            // Layer 3: High-shine spun-aluminum top face (<0.68) + bright chamfered rim (0.68..0.76)
-            let cap_cov = 1.0 - smoothstep(0.76 - aa, 0.76 + aa, r_cap)
-            if cap_cov > 0.001 {
-                let inv_rc = if r_cap > 0.0001 { 1.0 / r_cap } else { 0.0 }
-                let ux = px * inv_rc
-                let uy = dy_cap * inv_rc
-
-                // High-contrast butterfly chrome reflection across spun aluminum
-                let c2t = ux * ux - uy * uy
-                let s2t = 2.0 * ux * uy
-                let c2 = c2t * cos2p - s2t * sin2p
-                let half_c = clamp01(c2 * 0.5 + 0.5)
-                let lobe1 = half_c * half_c
-                let pos_c = clamp01(c2)
-                let p2 = pos_c * pos_c
-                let flare = p2 * p2 * p2 * pos_c
-                let neg_c = clamp01(-c2)
-                let lobe2 = neg_c * neg_c * neg_c * 0.22
-
-                let grooves = std.f32.sin(r_cap * 130.0) * 0.028 + std.f32.sin(r_cap * 260.0) * 0.012
-                let base_face = 0.38 + 0.44 * lobe1 + 0.24 * flare + lobe2 + grooves
-                let dome = 1.06 - 0.12 * dy_cap
-                let face_v = clamp01(base_face * dome)
-
-                // Hairline inner chamfer groove at r_cap = 0.65
-                let gd = r_cap - 0.65
-                let g_abs = if gd < 0.0 { -gd } else { gd }
-                let g_dk = (1.0 - smoothstep(0.0, 0.018, g_abs)) * 0.18
-                face_v = clamp01(face_v - g_dk)
-
-                // Crisp bright chamfered top rim (0.68..0.76)
-                let bevel_mix = smoothstep(0.675, 0.695, r_cap)
-                let top_catch = clamp01(-uy * 0.78 - ux * 0.22 + 0.34)
-                let bevel_v = clamp01(0.56 + 0.42 * top_catch * top_catch + 0.16 * flare - 0.18 * clamp01(uy))
-                let v = face_v * (1.0 - bevel_mix) + bevel_v * bevel_mix
-
-                let cr = clamp01(v * (if dark_deck { 0.95 } else { 0.99 }))
-                let cg = clamp01(v * (if dark_deck { 0.99 } else { 0.99 }))
-                let cb = clamp01(v * (if dark_deck { 1.05 } else { 0.98 }))
-
-                // Layer 4: Precision milled 12-o'clock indicator dimple
-                let dx_dot = px
-                let dy_dot = dy_cap + 0.43
-                let rd = dist2(dx_dot, dy_dot)
-                let dot_r: f32 = 0.056
-                let dot_cov = 1.0 - smoothstep(dot_r - aa * 0.7, dot_r + aa * 0.7, rd)
-                if dot_cov > 0.001 {
-                    let ds = 0.12 + 0.12 * clamp01(dy_dot / dot_r)
-                    let rf = smoothstep(dot_r * 0.6, dot_r * 0.95, rd) * clamp01(dy_dot / dot_r) * 0.55
-                    let dr = clamp01(ds + rf)
-                    let dg = clamp01(ds + rf)
-                    let db = clamp01(ds * 1.04 + rf)
-                    cr = dr * dot_cov + cr * (1.0 - dot_cov)
-                    cg = dg * dot_cov + cg * (1.0 - dot_cov)
-                    cb = db * dot_cov + cb * (1.0 - dot_cov)
-                }
-
-                // Subtle bottom bevel seam separating bright cap from vertical side wall
-                let cap_seam = smoothstep(0.735, 0.76, r_cap) * clamp01(uy * 0.8 + 0.2) * 0.22
-                cr = cr * (1.0 - cap_seam)
-                cg = cg * (1.0 - cap_seam)
-                cb = cb * (1.0 - cap_seam)
-
-                // Keep helper symbol referenced gently for knurling texture on outer rim
-                let _kn = knurl_sin48(ux, uy)
-
-                let wa = cap_cov
-                let inv_a = 1.0 - wa
-                let na = wa + out_a * inv_a
-                if na > 0.0001 {
-                    out_r = (cr * wa + out_r * out_a * inv_a) / na
-                    out_g = (cg * wa + out_g * out_a * inv_a) / na
-                    out_b = (cb * wa + out_b * out_a * inv_a) / na
-                    out_a = na
-                }
-            }
-
-            push_rgba(mut buf, out_r, out_g, out_b, out_a)
-        }
+priv fn blend_over(
+    dr: f32, dg: f32, db: f32, da: f32,
+    sr: f32, sg: f32, sb: f32, sa: f32,
+) -> (f32, f32, f32, f32) {
+    let inv = 1.0 - sa
+    let na = sa + da * inv
+    if na <= 0.0001 {
+        return (0.0, 0.0, 0.0, 0.0)
     }
-    buf
+    let nr = (sr * sa + dr * da * inv) / na
+    let ng = (sg * sa + dg * da * inv) / na
+    let nb = (sb * sa + db * da * inv) / na
+    (nr, ng, nb, na)
 }
 
 priv fn squircle_sdf(px: f32, py: f32, hx: f32, hy: f32, rad: f32) -> f32 {
@@ -233,7 +71,589 @@ priv fn squircle_sdf(px: f32, py: f32, hx: f32, hy: f32, rad: f32) -> f32 {
     outer + inside - rad
 }
 
-/// Smooth convex optical pillow shading for physical keycaps (zero inner lines).
+/// Fast rounded-box SDF with exact circular corners for smooth analytic 3D fillet normals.
+priv fn rbox_sdf(px: f32, py: f32, hx: f32, hy: f32, rad: f32) -> f32 {
+    let qx = (if px < 0.0 { -px } else { px }) - (hx - rad)
+    let qy = (if py < 0.0 { -py } else { py }) - (hy - rad)
+    let ox = if qx > 0.0 { qx } else { 0.0 }
+    let oy = if qy > 0.0 { qy } else { 0.0 }
+    let inside_max = if qx > qy { qx } else { qy }
+    let inside = if inside_max < 0.0 { inside_max } else { 0.0 }
+    dist2(ox, oy) + inside - rad
+}
+
+/// Perspective-tapered rounded-trapezoid SDF for the StreamDock top aluminum deck.
+priv fn chassis_deck_sdf(lx: f32, ly: f32) -> f32 {
+    let t_y = clamp01((ly - 20.0) / 470.0)
+    let hw = 276.0 + 18.0 * t_y
+    rbox_sdf(lx - 330.0, ly - 255.0, hw, 235.0, 28.0)
+}
+
+/// Perspective-tapered SDF for the lower base of the 30pt extruded 3D front slab wall.
+priv fn chassis_foot_sdf(lx: f32, ly: f32) -> f32 {
+    let t_y = clamp01((ly - 20.0) / 470.0)
+    let deck_hw = 276.0 + 18.0 * t_y
+    let foot_hw = if ly > 490.0 {
+        let bt = clamp01((ly - 490.0) / 30.0)
+        294.0 - 2.0 * bt * bt
+    } else {
+        deck_hw
+    }
+    rbox_sdf(lx - 330.0, ly - 284.0, foot_hw, 236.0, 28.0)
+}
+
+/// Seamless 3D perspective-tilted CNC-machined StreamDock chassis matching Scheme A & Scheme B.
+/// Renders studio floor drop shadow, 30pt solid metallic front slab wall, tapered top deck
+/// with broad curved specular fillets, deeply carved recessed key + Touch Bar pocket,
+/// and milled lower capacitive Touch Bar gesture slot in one pass (logical 660 x 564).
+pub fn build_chassis_3d_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
+    let count = w.to_u64() * h.to_u64()
+    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
+    let sx = 660.0 / w.to_f32()
+    let sy = 564.0 / h.to_f32()
+    let e_base: f64 = 2.718281828459045
+    let aa: f32 = 0.75
+
+    // Palette calibration: Scheme B (Nordic Blue-Slate titanium) vs Scheme A (Natural Silver aluminum).
+    let sh_r: f32 = if dark { 0.015 } else { 0.11 }
+    let sh_g: f32 = if dark { 0.025 } else { 0.10 }
+    let sh_b: f32 = if dark { 0.045 } else { 0.09 }
+    let sh_diff_peak: f32 = if dark { 0.56 } else { 0.22 }
+    let sh_cont_peak: f32 = if dark { 0.80 } else { 0.36 }
+
+    for yi in 0u32..h {
+        let ly = (yi.to_f32() + 0.5) * sy
+        let deck_t = clamp01((ly - 20.0) / 470.0)
+        for xi in 0u32..w {
+            let lx = (xi.to_f32() + 0.5) * sx
+            let d_deck = chassis_deck_sdf(lx, ly)
+            let d_foot = chassis_foot_sdf(lx, ly)
+
+            // Early reject far outside slab and drop shadow.
+            if d_foot > 46.0 && d_deck > 46.0 {
+                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
+                continue
+            }
+
+            let out_r: f32 = 0.0
+            let out_g: f32 = 0.0
+            let out_b: f32 = 0.0
+            let out_a: f32 = 0.0
+
+            // Layer 1: Directional studio table shadow + tight ambient-occlusion contact crease.
+            let d_sh_wide = chassis_foot_sdf(lx - 4.0, ly - 15.0)
+            let d_sh_mid = chassis_foot_sdf(lx - 1.5, ly - 6.0)
+            let side_fade = 1.0 - smoothstep(0.0, 42.0, d_sh_wide)
+            let bottom_boost = 0.42 + 0.58 * smoothstep(320.0, 515.0, ly)
+            let sh_wide = side_fade * side_fade * bottom_boost * sh_diff_peak
+            let sh_contact = (1.0 - smoothstep(-1.0, 11.0, d_sh_mid)) * smoothstep(455.0, 510.0, ly) * sh_cont_peak
+            let sh_a = if sh_contact > sh_wide { sh_contact } else { sh_wide }
+            if sh_a > 0.001 {
+                out_r = sh_r
+                out_g = sh_g
+                out_b = sh_b
+                out_a = clamp01(sh_a)
+            }
+
+            // Layer 2: Solid 30pt extruded 3D vertical front aluminum slab wall (y = 490..520).
+            let wall_cov = 1.0 - smoothstep(-aa, aa, d_foot)
+            if wall_cov > 0.001 && ly >= 456.0 {
+                let ux = clamp01(((lx - 330.0) / 294.0) * 0.5 + 0.5) * 2.0 - 1.0
+                let vy = clamp01((ly - 490.0) / 30.0)
+                // Metallic curved horizontal sweep across the front face.
+                let dl = (ux + 0.34) * 1.65
+                let spec_l = std.f64.pow(e_base, (-(dl * dl) * 2.8).to_f64()).to_f32()
+                let dr = (ux - 0.80) * 3.1
+                let bounce_r = std.f64.pow(e_base, (-(dr * dr) * 2.6).to_f64()).to_f32() * 0.24
+                let corner_dk = smoothstep(0.68, 1.0, if ux < 0.0 { -ux } else { ux }) * 0.24
+                let v_shade = (1.0 - 0.44 * vy * vy) * (1.0 - corner_dk)
+                let foot_ao = 1.0 - smoothstep(0.72, 1.0, vy) * (if dark { 0.45 } else { 0.26 })
+                let gr = hash_grain(xi, yi) * 0.009
+
+                let wr: f32 = 0.0
+                let wg: f32 = 0.0
+                let wb: f32 = 0.0
+                if dark {
+                    let base = (0.14 + 0.14 * spec_l + bounce_r * 0.55) * v_shade * foot_ao + gr
+                    wr = clamp01(base * 0.86)
+                    wg = clamp01(base * 1.02)
+                    wb = clamp01(base * 1.24)
+                } else {
+                    let base = (0.62 + 0.19 * spec_l + bounce_r * 0.50) * v_shade * foot_ao + gr
+                    wr = clamp01(base * 0.99)
+                    wg = clamp01(base * 0.99)
+                    wb = clamp01(base * 0.98)
+                }
+                let bl = blend_over(out_r, out_g, out_b, out_a, wr, wg, wb, wall_cov)
+                out_r = bl.0
+                out_g = bl.1
+                out_b = bl.2
+                out_a = bl.3
+            }
+
+            // Layer 3: Perspective-tilted anodized aluminum top deck plate.
+            let deck_cov = 1.0 - smoothstep(-aa, aa, d_deck)
+            if deck_cov > 0.001 {
+                let inset = if d_deck < 0.0 { -d_deck } else { 0.0 }
+                let gr = hash_grain(xi, yi) * (if dark { 0.011 } else { 0.009 })
+                // Subtle horizontal studio softbox falloff across top deck.
+                let ux = (lx - 330.0) / 294.0
+                let studio_x = 1.0 - 0.055 * (ux * ux)
+
+                let dr_c: f32 = 0.0
+                let dg_c: f32 = 0.0
+                let db_c: f32 = 0.0
+                if dark {
+                    // Scheme B: #435264 top -> #313F50 lower deck
+                    let r0 = 0.255 - 0.068 * deck_t
+                    let g0 = 0.314 - 0.072 * deck_t
+                    let b0 = 0.388 - 0.078 * deck_t
+                    dr_c = clamp01(r0 * studio_x + gr)
+                    dg_c = clamp01(g0 * studio_x + gr)
+                    db_c = clamp01(b0 * studio_x + gr)
+                } else {
+                    // Scheme A: #EBECEE top -> #CDCFD4 lower deck
+                    let r0 = 0.920 - 0.118 * deck_t
+                    let g0 = 0.922 - 0.115 * deck_t
+                    let b0 = 0.924 - 0.108 * deck_t
+                    dr_c = clamp01(r0 * studio_x + gr)
+                    dg_c = clamp01(g0 * studio_x + gr)
+                    db_c = clamp01(b0 * studio_x + gr)
+                }
+
+                // Broad smooth 3D outer fillet bevel catching overhead studio softbox light.
+                if inset < 11.0 {
+                    let gx = chassis_deck_sdf(lx + 1.0, ly) - chassis_deck_sdf(lx - 1.0, ly)
+                    let gy = chassis_deck_sdf(lx, ly + 1.0) - chassis_deck_sdf(lx, ly - 1.0)
+                    let glen = dist2(gx, gy)
+                    let nx = if glen > 0.0001 { gx / glen } else { 0.0 }
+                    let ny = if glen > 0.0001 { gy / glen } else { 0.0 }
+                    let ft = 1.0 - smoothstep(0.0, 10.5, inset)
+                    let ft_ridge = smoothstep(0.6, 3.0, inset) * (1.0 - smoothstep(3.0, 10.5, inset))
+
+                    // Overhead back-edge bevel glow (top & upper curves).
+                    if ny < 0.25 {
+                        let up_f = clamp01(-ny * 0.85 - nx * 0.18 + 0.15)
+                        let hi = (ft * 0.55 + ft_ridge * 0.45) * up_f * (if dark { 0.26 } else { 0.36 })
+                        dr_c = clamp01(dr_c + hi * (if dark { 0.82 } else { 1.0 }))
+                        dg_c = clamp01(dg_c + hi * (if dark { 0.92 } else { 1.0 }))
+                        db_c = clamp01(db_c + hi * 1.04)
+                    }
+                    // Luminous rounded front-top corner highlight rolling into the 30pt front wall.
+                    if ny > 0.18 {
+                        let dn_f = clamp01(ny)
+                        let lip_hi = smoothstep(1.8, 4.2, inset) * (1.0 - smoothstep(4.2, 8.8, inset)) * dn_f
+                        let lip_str = lip_hi * (if dark { 0.26 } else { 0.36 })
+                        let lip_dk = (1.0 - smoothstep(0.0, 2.2, inset)) * dn_f * (if dark { 0.30 } else { 0.18 })
+                        dr_c = clamp01(dr_c * (1.0 - lip_dk) + lip_str * (if dark { 0.84 } else { 1.0 }))
+                        dg_c = clamp01(dg_c * (1.0 - lip_dk) + lip_str * (if dark { 0.94 } else { 1.0 }))
+                        db_c = clamp01(db_c * (1.0 - lip_dk) + lip_str * 1.05)
+                    }
+                    // Subtle side edge 3D roll-off.
+                    let abs_nx = if nx < 0.0 { -nx } else { nx }
+                    if abs_nx > 0.45 {
+                        let sd = smoothstep(0.0, 3.8, inset) * (1.0 - smoothstep(3.8, 10.0, inset))
+                        let s_hi = sd * clamp01(abs_nx - 0.35) * (if nx < 0.0 { if dark { 0.14 } else { 0.22 } } else { if dark { 0.09 } else { 0.14 } })
+                        dr_c = clamp01(dr_c + s_hi * (if dark { 0.86 } else { 1.0 }))
+                        dg_c = clamp01(dg_c + s_hi * (if dark { 0.94 } else { 1.0 }))
+                        db_c = clamp01(db_c + s_hi * 1.02)
+                    }
+                }
+
+                // Carved 3D recessed machined pocket (x = 76..584, y = 42..339, rad = 18).
+                let d_pkt = squircle_sdf(lx - 330.0, ly - 190.5, 254.0, 148.5, 18.0)
+                if d_pkt < 6.0 {
+                    let gx = squircle_sdf(lx - 329.0, ly - 190.5, 254.0, 148.5, 18.0) - squircle_sdf(lx - 331.0, ly - 190.5, 254.0, 148.5, 18.0)
+                    let gy = squircle_sdf(lx - 330.0, ly - 189.5, 254.0, 148.5, 18.0) - squircle_sdf(lx - 330.0, ly - 191.5, 254.0, 148.5, 18.0)
+                    let glen = dist2(gx, gy)
+                    let nx = if glen > 0.0001 { gx / glen } else { 0.0 }
+                    let ny = if glen > 0.0001 { gy / glen } else { 0.0 }
+
+                    if d_pkt >= 0.0 {
+                        // Outer chamfer lip around pocket opening.
+                        let ot = 1.0 - smoothstep(0.0, 5.2, d_pkt)
+                        let lip_bot = clamp01(ny) * ot * (if dark { 0.16 } else { 0.24 })
+                        let lip_top = clamp01(-ny) * ot * (if dark { 0.14 } else { 0.10 })
+                        dr_c = clamp01(dr_c * (1.0 - lip_top) + lip_bot * (if dark { 0.85 } else { 1.0 }))
+                        dg_c = clamp01(dg_c * (1.0 - lip_top) + lip_bot * (if dark { 0.94 } else { 1.0 }))
+                        db_c = clamp01(db_c * (1.0 - lip_top) + lip_bot * 1.04)
+                    } else {
+                        let pin = -d_pkt
+                        // Concave 3D inner CNC wall (0..10pt).
+                        let floor_cov = smoothstep(7.5, 10.5, pin)
+                        let w_r: f32 = 0.0
+                        let w_g: f32 = 0.0
+                        let w_b: f32 = 0.0
+                        if dark {
+                            // Top inner wall dark shadow, bottom inner wall bright metallic catchlight.
+                            let bot_catch = clamp01(ny) * smoothstep(0.0, 2.2, pin) * (1.0 - smoothstep(2.2, 8.5, pin))
+                            let side_catch = (if nx < 0.0 { -nx } else { nx }) * smoothstep(0.0, 4.0, pin) * (1.0 - smoothstep(4.0, 9.0, pin)) * 0.07
+                            let wall_base = 0.065 + 0.055 * (pin / 10.0)
+                            w_r = clamp01(wall_base * 0.86 + bot_catch * 0.20 + side_catch)
+                            w_g = clamp01(wall_base * 1.00 + bot_catch * 0.23 + side_catch)
+                            w_b = clamp01(wall_base * 1.24 + bot_catch * 0.27 + side_catch)
+                        } else {
+                            let bot_catch = clamp01(ny) * smoothstep(0.0, 2.4, pin) * (1.0 - smoothstep(2.4, 8.5, pin))
+                            let top_sh = clamp01(-ny) * (1.0 - smoothstep(0.0, 9.0, pin)) * 0.30
+                            let wall_base = 0.72 - top_sh + bot_catch * 0.28
+                            w_r = clamp01(wall_base * 0.99)
+                            w_g = clamp01(wall_base * 0.99)
+                            w_b = clamp01(wall_base * 0.98)
+                        }
+
+                        // Pocket floor with realistic directional inner shadow cast from top & left rims.
+                        let top_ao = 1.0 - smoothstep(42.0, 68.0, ly)
+                        let left_ao = 1.0 - smoothstep(76.0, 96.0, lx)
+                        let right_ao = smoothstep(566.0, 584.0, lx)
+                        let ao = clamp01(top_ao * 0.85 + left_ao * 0.36 + right_ao * 0.22)
+                        let f_r: f32 = 0.0
+                        let f_g: f32 = 0.0
+                        let f_b: f32 = 0.0
+                        if dark {
+                            let sh = 1.0 - ao * 0.42
+                            f_r = clamp01(0.088 * sh + gr * 0.5)
+                            f_g = clamp01(0.118 * sh + gr * 0.5)
+                            f_b = clamp01(0.158 * sh + gr * 0.5)
+                        } else {
+                            let sh = 1.0 - ao * 0.16
+                            f_r = clamp01(0.775 * sh + gr * 0.5)
+                            f_g = clamp01(0.778 * sh + gr * 0.5)
+                            f_b = clamp01(0.785 * sh + gr * 0.5)
+                        }
+                        dr_c = w_r * (1.0 - floor_cov) + f_r * floor_cov
+                        dg_c = w_g * (1.0 - floor_cov) + f_g * floor_cov
+                        db_c = w_b * (1.0 - floor_cov) + f_b * floor_cov
+                    }
+                }
+
+                // Carved recessed lower capacitive Touch Bar gesture groove (y = 466.5..477.5).
+                let d_grv = rbox_sdf(lx - 330.0, ly - 472.0, 88.0, 5.5, 5.5)
+                if d_grv < 3.0 {
+                    if d_grv >= 0.0 {
+                        let ot = 1.0 - smoothstep(0.0, 2.5, d_grv)
+                        let rim_bot = if ly > 472.0 { ot * (if dark { 0.18 } else { 0.28 }) } else { 0.0 }
+                        let rim_top = if ly < 472.0 { ot * (if dark { 0.16 } else { 0.10 }) } else { 0.0 }
+                        dr_c = clamp01(dr_c * (1.0 - rim_top) + rim_bot)
+                        dg_c = clamp01(dg_c * (1.0 - rim_top) + rim_bot)
+                        db_c = clamp01(db_c * (1.0 - rim_top) + rim_bot)
+                    } else {
+                        let gin = -d_grv
+                        let gr_t = clamp01((ly - 466.5) / 11.0)
+                        let s_r: f32 = 0.0
+                        let s_g: f32 = 0.0
+                        let s_b: f32 = 0.0
+                        if dark {
+                            let base = 0.055 + 0.035 * gr_t
+                            s_r = base * 0.85
+                            s_g = base * 1.02
+                            s_b = base * 1.25
+                            // 3 sleek subtle indicator pills inside the dark glass groove.
+                            let d_c = rbox_sdf(lx - 330.0, ly - 472.0, 18.0, 1.5, 1.5)
+                            let d_l = rbox_sdf(lx - 294.0, ly - 472.0, 12.0, 1.4, 1.4)
+                            let d_r = rbox_sdf(lx - 366.0, ly - 472.0, 12.0, 1.4, 1.4)
+                            let c_cov = 1.0 - smoothstep(-0.4, 0.5, d_c)
+                            let fl_cov = (1.0 - smoothstep(-0.4, 0.5, d_l)) + (1.0 - smoothstep(-0.4, 0.5, d_r))
+                            s_r = clamp01(s_r + c_cov * 0.62 + fl_cov * 0.20)
+                            s_g = clamp01(s_g + c_cov * 0.68 + fl_cov * 0.24)
+                            s_b = clamp01(s_b + c_cov * 0.74 + fl_cov * 0.29)
+                        } else {
+                            let sh = 0.69 + 0.14 * gr_t * smoothstep(0.0, 2.2, gin)
+                            s_r = sh * 0.99
+                            s_g = sh * 0.99
+                            s_b = sh * 0.98
+                        }
+                        dr_c = s_r
+                        dg_c = s_g
+                        db_c = s_b
+                    }
+                }
+
+                let bl = blend_over(out_r, out_g, out_b, out_a, dr_c, dg_c, db_c, deck_cov)
+                out_r = bl.0
+                out_g = bl.1
+                out_b = bl.2
+                out_a = bl.3
+            }
+
+            push_rgba(mut buf, out_r, out_g, out_b, out_a)
+        }
+    }
+    buf
+}
+
+/// Sculpted 3D molded physical keycap shell (grounded tray shadow, thick sloped lower skirt,
+/// and smooth pillowed matte-satin top cushion plateau with zero hard 1px outlines).
+pub fn build_keycap_3d_rgba(size: u32, dark: bool) -> Vec<u8> {
+    let count = size.to_u64() * size.to_u64()
+    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
+    let half = size.to_f32() * 0.5
+    let inv_half = 1.0 / half
+    let aa: f32 = 1.6 * inv_half
+
+    for yi in 0u32..size {
+        let py = (yi.to_f32() + 0.5 - half) * inv_half
+        for xi in 0u32..size {
+            let px = (xi.to_f32() + 0.5 - half) * inv_half
+
+            let out_r: f32 = 0.0
+            let out_g: f32 = 0.0
+            let out_b: f32 = 0.0
+            let out_a: f32 = 0.0
+
+            // Layer 1: Grounded 3D contact shadow cast downward onto the recessed tray floor.
+            let d_sh = squircle_sdf(px, py - 0.07, 0.93, 0.89, 0.28)
+            if d_sh < 0.14 {
+                let sh_soft = (1.0 - smoothstep(-0.08, 0.12, d_sh)) * (if dark { 0.62 } else { 0.30 })
+                let sh_bot = smoothstep(0.45, 0.92, py)
+                let sa = sh_soft * (0.45 + 0.55 * sh_bot)
+                if sa > 0.001 {
+                    out_r = if dark { 0.02 } else { 0.12 }
+                    out_g = if dark { 0.03 } else { 0.11 }
+                    out_b = if dark { 0.05 } else { 0.10 }
+                    out_a = clamp01(sa)
+                }
+            }
+
+            // Layer 2: Flared sculpted lower keycap skirt body.
+            let d_base = squircle_sdf(px, py + 0.005, 0.91, 0.885, 0.26)
+            let base_cov = 1.0 - smoothstep(-aa, aa, d_base)
+            if base_cov > 0.001 {
+                let y_t = clamp01((py + 0.89) / 1.78)
+                let abs_x = if px < 0.0 { -px } else { px }
+                let side_dk = smoothstep(0.76, 0.92, abs_x) * 0.14
+                let sr: f32 = 0.0
+                let sg: f32 = 0.0
+                let sb: f32 = 0.0
+                if dark {
+                    let v = (0.165 - 0.075 * y_t * y_t) * (1.0 - side_dk)
+                    sr = clamp01(v * 0.86)
+                    sg = clamp01(v * 1.04)
+                    sb = clamp01(v * 1.28)
+                } else {
+                    let v = (0.89 - 0.24 * y_t * y_t) * (1.0 - side_dk)
+                    sr = clamp01(v * 1.00)
+                    sg = clamp01(v * 0.985)
+                    sb = clamp01(v * 0.955)
+                }
+                let bl = blend_over(out_r, out_g, out_b, out_a, sr, sg, sb, base_cov)
+                out_r = bl.0
+                out_g = bl.1
+                out_b = bl.2
+                out_a = bl.3
+            }
+
+            // Layer 3: Raised pillowed matte-satin top cushion plateau.
+            let d_top = squircle_sdf(px, py + 0.055, 0.85, 0.81, 0.22)
+            let top_cov = 1.0 - smoothstep(-aa * 1.4, aa * 1.4, d_top)
+            if top_cov > 0.001 {
+                let y_t = clamp01((py + 0.865) / 1.62)
+                let inset = if d_top < 0.0 { -d_top } else { 0.0 }
+                let edge_hi = (1.0 - smoothstep(0.0, 0.10, inset)) * clamp01(-py * 0.8 + 0.2) * (if dark { 0.11 } else { 0.07 })
+                let bot_curve = (1.0 - smoothstep(0.0, 0.14, inset)) * clamp01(py) * (if dark { 0.12 } else { 0.08 })
+                let tr: f32 = 0.0
+                let tg: f32 = 0.0
+                let tb: f32 = 0.0
+                if dark {
+                    let r0 = 0.205 - 0.048 * y_t
+                    let g0 = 0.258 - 0.054 * y_t
+                    let b0 = 0.326 - 0.062 * y_t
+                    tr = clamp01(r0 * (1.0 - bot_curve) + edge_hi * 0.85)
+                    tg = clamp01(g0 * (1.0 - bot_curve) + edge_hi * 0.96)
+                    tb = clamp01(b0 * (1.0 - bot_curve) + edge_hi * 1.08)
+                } else {
+                    let r0 = 0.965 - 0.045 * y_t
+                    let g0 = 0.955 - 0.048 * y_t
+                    let b0 = 0.935 - 0.054 * y_t
+                    tr = clamp01(r0 * (1.0 - bot_curve) + edge_hi)
+                    tg = clamp01(g0 * (1.0 - bot_curve) + edge_hi)
+                    tb = clamp01(b0 * (1.0 - bot_curve) + edge_hi)
+                }
+                let bl = blend_over(out_r, out_g, out_b, out_a, tr, tg, tb, top_cov)
+                out_r = bl.0
+                out_g = bl.1
+                out_b = bl.2
+                out_a = bl.3
+            }
+
+            push_rgba(mut buf, out_r, out_g, out_b, out_a)
+        }
+    }
+    buf
+}
+
+/// Smooth feathered selection glow halo wrapping around the sculpted 3D keycap plateau.
+/// Frost teal (#38D9C0) in Dark mode; Braun vermilion (#E0442B) in Light mode.
+pub fn build_keyglow_rgba(size: u32, dark: bool) -> Vec<u8> {
+    let count = size.to_u64() * size.to_u64()
+    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
+    let half = size.to_f32() * 0.5
+    let inv_half = 1.0 / half
+    let e_base: f64 = 2.718281828459045
+
+    let gr: f32 = if dark { 0.24 } else { 0.88 }
+    let gg: f32 = if dark { 0.88 } else { 0.27 }
+    let gb: f32 = if dark { 0.78 } else { 0.17 }
+
+    for yi in 0u32..size {
+        let py = (yi.to_f32() + 0.5 - half) * inv_half
+        for xi in 0u32..size {
+            let px = (xi.to_f32() + 0.5 - half) * inv_half
+            let d = squircle_sdf(px, py + 0.055, 0.855, 0.815, 0.225)
+            let abs_d = if d < 0.0 { -d } else { d }
+            let rim_core = std.f64.pow(e_base, (-(abs_d * abs_d) / 0.0011).to_f64()).to_f32()
+            let outer_bloom = if d > 0.0 {
+                std.f64.pow(e_base, (-(d * d) / 0.012).to_f64()).to_f32() * (if dark { 0.58 } else { 0.44 })
+            } else {
+                std.f64.pow(e_base, (-(d * d) / 0.014).to_f64()).to_f32() * (if dark { 0.30 } else { 0.20 })
+            }
+            let alpha = clamp01(rim_core * (if dark { 0.96 } else { 0.88 }) + outer_bloom)
+            // Brighten core slightly toward frost-white / warm-coral along the exact lit ridge.
+            let core_lift = rim_core * 0.24
+            let r = clamp01(gr + core_lift)
+            let g = clamp01(gg + core_lift * (if dark { 1.0 } else { 0.7 }))
+            let b = clamp01(gb + core_lift * (if dark { 1.0 } else { 0.55 }))
+            push_rgba(mut buf, r, g, b, alpha)
+        }
+    }
+    buf
+}
+
+/// True 3D tilted spun-aluminum cylinder encoder (~22 deg camera pitch, straight-alpha RGBA8).
+/// Foreshortened elliptical top cap shifted upward to expose a tall gleaming brushed barrel,
+/// casting an elongated directional studio shadow down-right across the deck.
+pub fn build_knob_pbr_rgba(size: u32, dark_deck: bool) -> Vec<u8> {
+    let count = size.to_u64() * size.to_u64()
+    let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
+    let half = size.to_f32() * 0.5
+    let inv_half = 1.0 / half
+    let aa: f32 = 1.4 * inv_half
+    let e_base: f64 = 2.718281828459045
+
+    let rx: f32 = 0.64
+    let ry: f32 = 0.53
+    let cy_cap: f32 = -0.15
+    let cy_base: f32 = 0.19
+    let cos2p: f32 = std.f32.cos(1.48)
+    let sin2p: f32 = std.f32.sin(1.48)
+
+    for yi in 0u32..size {
+        let py = (yi.to_f32() + 0.5 - half) * inv_half
+        for xi in 0u32..size {
+            let px = (xi.to_f32() + 0.5 - half) * inv_half
+            let u_x = px / rx
+            let u_cap = (py - cy_cap) / ry
+            let u_base = (py - cy_base) / ry
+            let r_cap = dist2(u_x, u_cap)
+            let r_base = dist2(u_x, u_base)
+
+            // Directional elongated shadow extending down-and-right on the deck.
+            let sdx = (px - 0.12) / 0.78
+            let sdy = (py - 0.33) / 0.60
+            let r_sh = dist2(sdx, sdy)
+
+            if r_sh > 1.15 && r_base > 1.10 && r_cap > 1.10 {
+                push_rgba(mut buf, 0.0, 0.0, 0.0, 0.0)
+                continue
+            }
+
+            let out_r: f32 = 0.0
+            let out_g: f32 = 0.0
+            let out_b: f32 = 0.0
+            let out_a: f32 = 0.0
+
+            // Layer 1: Soft directional cast shadow + tight base ambient-occlusion contact ring.
+            if r_sh <= 1.15 {
+                let soft = (1.0 - smoothstep(0.50, 1.08, r_sh)) * (if dark_deck { 0.60 } else { 0.32 })
+                let contact = (1.0 - smoothstep(0.86, 1.12, r_base)) * (if dark_deck { 0.52 } else { 0.28 })
+                let sa = if contact > soft { contact } else { soft }
+                if sa > 0.001 {
+                    out_r = if dark_deck { 0.015 } else { 0.11 }
+                    out_g = if dark_deck { 0.025 } else { 0.10 }
+                    out_b = if dark_deck { 0.045 } else { 0.09 }
+                    out_a = clamp01(sa)
+                }
+            }
+
+            // Layer 2: Tall gleaming brushed-aluminum 3D cylindrical barrel.
+            let abs_ux = if u_x < 0.0 { -u_x } else { u_x }
+            let cyl_x_cov = 1.0 - smoothstep(1.0 - aa * 1.4, 1.0 + aa * 1.4, abs_ux)
+            let cyl_bot_cov = 1.0 - smoothstep(1.0 - aa * 1.6, 1.0 + aa * 1.6, r_base)
+            let cyl_cov = if py >= cy_cap - 0.01 && py <= cy_base + ry + 0.02 {
+                if py >= cy_base {
+                    if cyl_x_cov < cyl_bot_cov { cyl_x_cov } else { cyl_bot_cov }
+                } else {
+                    cyl_x_cov
+                }
+            } else {
+                0.0
+            }
+            if cyl_cov > 0.001 {
+                let uc = if u_x < -1.0 { -1.0 } else if u_x > 1.0 { 1.0 } else { u_x }
+                // High-contrast cylindrical studio reflections (bright left band, dark middle-right, crisp right bounce).
+                let d_l = (uc + 0.44) * 2.1
+                let spec_l = std.f64.pow(e_base, (-(d_l * d_l) * 3.0).to_f64()).to_f32()
+                let d_dark = (uc - 0.18) * 1.85
+                let band_dk = std.f64.pow(e_base, (-(d_dark * d_dark) * 2.8).to_f64()).to_f32()
+                let d_r = (uc - 0.74) * 2.9
+                let rim_r = std.f64.pow(e_base, (-(d_r * d_r) * 3.6).to_f64()).to_f32()
+                let brush = std.f32.sin(uc * 58.0) * 0.018 + std.f32.sin(uc * 116.0) * 0.009
+                let h_t = clamp01((py - cy_cap) / (cy_base + ry - cy_cap))
+                let vert_ao = 1.0 - smoothstep(0.68, 1.0, h_t) * (if dark_deck { 0.36 } else { 0.24 })
+                let wall_raw = 0.40 + 0.56 * spec_l - 0.28 * band_dk + 0.38 * rim_r + brush
+                let wall_v = clamp01(wall_raw * vert_ao)
+                let wr = clamp01(wall_v * (if dark_deck { 0.94 } else { 0.985 }))
+                let wg = clamp01(wall_v * (if dark_deck { 0.985 } else { 0.985 }))
+                let wb = clamp01(wall_v * (if dark_deck { 1.06 } else { 0.98 }))
+                let bl = blend_over(out_r, out_g, out_b, out_a, wr, wg, wb, cyl_cov)
+                out_r = bl.0
+                out_g = bl.1
+                out_b = bl.2
+                out_a = bl.3
+            }
+
+            // Layer 3: Foreshortened elliptical spun-aluminum top cap with butterfly reflection.
+            let cap_cov = 1.0 - smoothstep(1.0 - aa * 1.6, 1.0 + aa * 1.6, r_cap)
+            if cap_cov > 0.001 {
+                let inv_rc = if r_cap > 0.0001 { 1.0 / r_cap } else { 0.0 }
+                let vx = u_x * inv_rc
+                let vy = u_cap * inv_rc
+
+                // Anisotropic spun-metal butterfly lobes.
+                let c2t = vx * vx - vy * vy
+                let s2t = 2.0 * vx * vy
+                let c2 = c2t * cos2p - s2t * sin2p
+                let pos_c = clamp01(c2)
+                let neg_c = clamp01(-c2)
+                let lobe_hi = pos_c * pos_c * 0.48 + pos_c * pos_c * pos_c * pos_c * 0.24
+                let lobe_mid = neg_c * neg_c * 0.14
+                let grooves = std.f32.sin(r_cap * 115.0) * 0.024 + std.f32.sin(r_cap * 230.0) * 0.010
+                let tilt_grad = 1.04 - 0.14 * u_cap - 0.06 * u_x
+                let face_v = clamp01((0.46 + lobe_hi - lobe_mid + grooves) * tilt_grad)
+
+                // Hairline inner chamfer transition & bright elliptical specular bezel (0.89..1.00).
+                let bevel_mix = smoothstep(0.875, 0.915, r_cap)
+                let rim_light = clamp01(-vy * 0.65 - vx * 0.35 + 0.42)
+                let bevel_v = clamp01(0.58 + 0.42 * rim_light * rim_light + 0.16 * pos_c - 0.12 * clamp01(vy))
+                let seam_dk = smoothstep(0.955, 1.0, r_cap) * clamp01(vy) * 0.24
+                let v = clamp01((face_v * (1.0 - bevel_mix) + bevel_v * bevel_mix) * (1.0 - seam_dk))
+
+                let cr = clamp01(v * (if dark_deck { 0.95 } else { 0.99 }))
+                let cg = clamp01(v * (if dark_deck { 0.99 } else { 0.99 }))
+                let cb = clamp01(v * (if dark_deck { 1.06 } else { 0.985 }))
+                let bl = blend_over(out_r, out_g, out_b, out_a, cr, cg, cb, cap_cov)
+                out_r = bl.0
+                out_g = bl.1
+                out_b = bl.2
+                out_a = bl.3
+            }
+
+            push_rgba(mut buf, out_r, out_g, out_b, out_a)
+        }
+    }
+    buf
+}
+
+/// Smooth convex optical pillow shading overlaid on inset keycap artwork (zero inner lines).
 pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
     let count = w.to_u64() * h.to_u64()
     let buf: Vec<u8> = Vec.with_capacity(count * 4u64)
@@ -258,7 +678,6 @@ pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
             let gx = squircle_sdf(px + eps, py, hx, hy, rad) - squircle_sdf(px - eps, py, hx, hy, rad)
             let gy = squircle_sdf(px, py + eps, hx, hy, rad) - squircle_sdf(px, py - eps, hx, hy, rad)
             let glen = dist2(gx, gy)
-            let nx = if glen > 0.0001 { gx / glen } else { 0.0 }
             let ny = if glen > 0.0001 { gy / glen } else { 0.0 }
 
             let cr: f32 = 0.0
@@ -266,80 +685,42 @@ pub fn build_keycap_bevel_rgba(w: u32, h: u32, corner_r: f32) -> Vec<u8> {
             let cb: f32 = 0.0
             let ca: f32 = 0.0
 
-            // Smooth monotonic top pillow catchlight
+            // Soft monotonic top pillow catchlight.
             if ny < 0.0 {
-                let t_top = 1.0 - smoothstep(0.0, 10.0, inset)
-                let hi_a = clamp01(t_top * t_top * t_top * 0.16 * clamp01(-ny))
+                let t_top = 1.0 - smoothstep(0.0, 12.0, inset)
+                let hi_a = clamp01(t_top * t_top * 0.11 * clamp01(-ny))
                 if hi_a > 0.001 {
-                    cr = 1.0
-                    cg = 1.0
-                    cb = 1.0
-                    ca = hi_a
+                    let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, hi_a)
+                    cr = bl.0
+                    cg = bl.1
+                    cb = bl.2
+                    ca = bl.3
                 }
             }
 
-            // Soft continuous side curve shading
-            let abs_nx = if nx < 0.0 { -nx } else { nx }
-            if abs_nx > 0.3 {
-                let t_side = 1.0 - smoothstep(0.0, 7.0, inset)
-                let side_a = clamp01(t_side * t_side * 0.12 * clamp01(abs_nx - 0.3) * 1.4)
-                if side_a > 0.001 {
-                    let inv_s = 1.0 - side_a
-                    let na = side_a + ca * inv_s
-                    if na > 0.0001 {
-                        cr = (cr * ca * inv_s) / na
-                        cg = (cg * ca * inv_s) / na
-                        cb = (cb * ca * inv_s) / na
-                        ca = na
-                    }
-                }
-            }
-
-            // Smooth continuous bottom curved underside shadow
+            // Soft continuous bottom underside curve.
             if ny > 0.0 {
                 let t_bot = 1.0 - smoothstep(0.0, 16.0, inset)
-                let dk_a = clamp01(t_bot * t_bot * 0.36 * clamp01(ny))
+                let dk_a = clamp01(t_bot * t_bot * 0.18 * clamp01(ny))
                 if dk_a > 0.001 {
-                    let inv_d = 1.0 - dk_a
-                    let na = dk_a + ca * inv_d
-                    if na > 0.0001 {
-                        cr = (cr * ca * inv_d) / na
-                        cg = (cg * ca * inv_d) / na
-                        cb = (cb * ca * inv_d) / na
-                        ca = na
-                    }
+                    let bl = blend_over(cr, cg, cb, ca, 0.0, 0.0, 0.0, dk_a)
+                    cr = bl.0
+                    cg = bl.1
+                    cb = bl.2
+                    ca = bl.3
                 }
             }
 
-            // Subtle monotonic upper satin sheen
-            if y_norm < -0.05 {
-                let s = clamp01((-y_norm - 0.05) / 0.95)
-                let sheen_a = s * s * 0.08
-                if sheen_a > 0.001 {
-                    let inv_sh = 1.0 - sheen_a
-                    let na = sheen_a + ca * inv_sh
-                    if na > 0.0001 {
-                        cr = (sheen_a + cr * ca * inv_sh) / na
-                        cg = (sheen_a + cg * ca * inv_sh) / na
-                        cb = (sheen_a + cb * ca * inv_sh) / na
-                        ca = na
-                    }
-                }
-            }
-
-            // Delicate outer grazing top lip highlight only on outermost 2.4px
-            if ny < 0.15 {
-                let edge = 1.0 - smoothstep(0.0, 2.4, inset)
-                let rim_a = clamp01(edge * clamp01(0.30 - 0.36 * ny))
-                if rim_a > 0.001 {
-                    let inv_r = 1.0 - rim_a
-                    let na = rim_a + ca * inv_r
-                    if na > 0.0001 {
-                        cr = (rim_a + cr * ca * inv_r) / na
-                        cg = (rim_a + cg * ca * inv_r) / na
-                        cb = (rim_a + cb * ca * inv_r) / na
-                        ca = na
-                    }
+            // Delicate upper satin sheen.
+            if y_norm < -0.10 {
+                let s = clamp01((-y_norm - 0.10) / 0.90)
+                let sh_a = s * s * 0.055
+                if sh_a > 0.001 {
+                    let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, sh_a)
+                    cr = bl.0
+                    cg = bl.1
+                    cb = bl.2
+                    ca = bl.3
                 }
             }
 
@@ -357,7 +738,8 @@ pub fn build_touchbar_glass_rgba(w: u32, h: u32, corner_r: f32, dark: bool) -> V
     let hy = h.to_f32() * 0.5
     let min_dim = if w < h { w.to_f32() } else { h.to_f32() }
     let rad = if corner_r < min_dim * 0.48 { corner_r } else { min_dim * 0.48 }
-    let sheen_peak: f32 = if dark { 0.22 } else { 0.26 }
+    let sheen_peak: f32 = if dark { 0.14 } else { 0.18 }
+    let e_base: f64 = 2.718281828459045
 
     for yi in 0u32..h {
         let py = yi.to_f32() + 0.5 - hy
@@ -377,81 +759,69 @@ pub fn build_touchbar_glass_rgba(w: u32, h: u32, corner_r: f32, dark: bool) -> V
             let cb: f32 = 0.0
             let ca: f32 = 0.0
 
-            // Sweeping glossy mirror reflection across the upper half of the continuous glass strip
-            let plane = y_norm + 0.14 * x_norm
-            if plane < 0.06 {
-                let top_soft = 1.0 - smoothstep(-0.32, 0.06, plane)
+            // Smooth sweeping glossy mirror reflection across upper pane (zero hard banding).
+            let plane = y_norm + 0.12 * x_norm
+            if plane < 0.22 {
+                let top_soft = 1.0 - smoothstep(-0.85, 0.22, plane)
                 let lip_fade = smoothstep(0.0, 3.0, inset)
                 let glare_x = 0.72 + 0.28 * (1.0 - clamp01(x_norm * x_norm))
-                let ga = clamp01(top_soft * sheen_peak * (0.42 + 0.58 * clamp01(-y_norm)) * lip_fade * glare_x)
+                let ga = clamp01(top_soft * top_soft * sheen_peak * lip_fade * glare_x)
                 if ga > 0.001 {
-                    cr = 1.0
-                    cg = 1.0
-                    cb = 1.0
-                    ca = ga
+                    let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, ga)
+                    cr = bl.0
+                    cg = bl.1
+                    cb = bl.2
+                    ca = bl.3
                 }
             }
 
-            // Subtle diagonal specular glare streak across the glass pane
-            let diag = (x_norm * 0.52 + y_norm * 0.85) + 0.18
-            let streak = std.f64.pow(2.718281828459045, (-(diag * diag) * 18.0).to_f64()).to_f32()
-            let sa_glare = streak * 0.08 * smoothstep(0.0, 4.0, inset)
+            // Subtle diagonal specular glare streak across the continuous glass pane.
+            let diag = (x_norm * 0.48 + y_norm * 0.87) + 0.16
+            let streak = std.f64.pow(e_base, (-(diag * diag) * 14.0).to_f64()).to_f32()
+            let sa_glare = streak * 0.075 * smoothstep(0.0, 4.0, inset)
             if sa_glare > 0.001 {
-                let inv_g = 1.0 - sa_glare
-                let na = sa_glare + ca * inv_g
-                if na > 0.0001 {
-                    cr = (sa_glare + cr * ca * inv_g) / na
-                    cg = (sa_glare + cg * ca * inv_g) / na
-                    cb = (sa_glare + cb * ca * inv_g) / na
-                    ca = na
-                }
+                let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, sa_glare)
+                cr = bl.0
+                cg = bl.1
+                cb = bl.2
+                ca = bl.3
             }
 
-            // Crisp glossy top glass specular catchlight line just inside the recessed pocket lip
-            if y_norm < -0.68 {
-                let catch_t = 1.0 - smoothstep(1.2, 5.5, inset)
-                let catch_band = smoothstep(0.0, 1.5, inset) * catch_t
-                let ka = clamp01(catch_band * 0.34 * clamp01(-y_norm))
+            // Crisp glossy top glass specular catchlight line just inside the recessed pocket lip.
+            if y_norm < -0.70 {
+                let catch_band = smoothstep(0.0, 1.4, inset) * (1.0 - smoothstep(1.4, 5.2, inset))
+                let ka = clamp01(catch_band * 0.30 * clamp01(-y_norm))
                 if ka > 0.001 {
-                    let inv_k = 1.0 - ka
-                    let na = ka + ca * inv_k
-                    if na > 0.0001 {
-                        cr = (ka + cr * ca * inv_k) / na
-                        cg = (ka + cg * ca * inv_k) / na
-                        cb = (ka + cb * ca * inv_k) / na
-                        ca = na
-                    }
+                    let bl = blend_over(cr, cg, cb, ca, 1.0, 1.0, 1.0, ka)
+                    cr = bl.0
+                    cg = bl.1
+                    cb = bl.2
+                    ca = bl.3
                 }
             }
 
-            // Recessed top pocket inner shadow right at the outer top lip
+            // Recessed top pocket inner shadow right at the outer top edge.
             if y_norm < -0.82 {
-                let pocket_a = (1.0 - smoothstep(0.0, 3.0, inset)) * 0.42
+                let pocket_a = (1.0 - smoothstep(0.0, 3.0, inset)) * 0.36
                 if pocket_a > 0.001 {
-                    let inv_p = 1.0 - pocket_a
-                    let na = pocket_a + ca * inv_p
-                    if na > 0.0001 {
-                        cr = (cr * ca * inv_p) / na
-                        cg = (cg * ca * inv_p) / na
-                        cb = (cb * ca * inv_p) / na
-                        ca = na
-                    }
+                    let bl = blend_over(cr, cg, cb, ca, 0.0, 0.0, 0.0, pocket_a)
+                    cr = bl.0
+                    cg = bl.1
+                    cb = bl.2
+                    ca = bl.3
                 }
             }
 
-            // Soft bottom glass depth vignette
+            // Soft bottom glass depth vignette.
             if y_norm > 0.42 {
                 let bt = smoothstep(0.42, 1.0, y_norm)
                 let va = bt * bt * 0.22
                 if va > 0.001 {
-                    let inv_v = 1.0 - va
-                    let na = va + ca * inv_v
-                    if na > 0.0001 {
-                        cr = (cr * ca * inv_v) / na
-                        cg = (cg * ca * inv_v) / na
-                        cb = (cb * ca * inv_v) / na
-                        ca = na
-                    }
+                    let bl = blend_over(cr, cg, cb, ca, 0.0, 0.0, 0.0, va)
+                    cr = bl.0
+                    cg = bl.1
+                    cb = bl.2
+                    ca = bl.3
                 }
             }
 
@@ -484,14 +854,12 @@ pub fn build_backdrop_glow_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
             let gauss = std.f64.pow(e_base, (-3.1 * d2).to_f64()).to_f32()
             let fall = gauss * one_m * one_m
             if dark {
-                // Scheme B Nordic Blue-Slate architectural overhead light
                 let core = clamp01(1.0 - d2 * 1.35)
                 let r = (36.0 + 18.0 * core) / 255.0
                 let g = (52.0 + 22.0 * core) / 255.0
                 let b = (72.0 + 28.0 * core) / 255.0
                 push_rgba(mut buf, r, g, b, clamp01(fall * 0.86))
             } else {
-                // Scheme A warm ceramic alabaster daylight spotlight
                 let core = clamp01(1.0 - d2 * 1.2)
                 let r = (250.0 + 5.0 * core) / 255.0
                 let g = (247.0 + 6.0 * core) / 255.0
@@ -503,42 +871,75 @@ pub fn build_backdrop_glow_rgba(w: u32, h: u32, dark: bool) -> Vec<u8> {
     buf
 }
 
-/// Generate and upload all 7 procedural 2x Retina PBR hardware textures once to Metal GPU.
-/// Temporary CPU RGBA8 buffers are dropped immediately when this function returns.
+/// Generate and upload procedural 3D PBR textures lazily for the active theme only.
+/// Temporary CPU RGBA8 buffers are dropped immediately after Metal GPU upload.
 pub fn upload_hardware_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
-    if s.tex_knob_dark == 0u32 {
-        let px = build_knob_pbr_rgba(180u32, true)
-        let tid = sh.upload_image(px.view_of(), 180u64, 180u64)
-        s.tex_knob_dark = tid.raw
-    }
-    if s.tex_knob_light == 0u32 {
-        let px = build_knob_pbr_rgba(180u32, false)
-        let tid = sh.upload_image(px.view_of(), 180u64, 180u64)
-        s.tex_knob_light = tid.raw
-    }
     if s.tex_key_bevel == 0u32 {
         let px = build_keycap_bevel_rgba(192u32, 192u32, 28.0)
         let tid = sh.upload_image(px.view_of(), 192u64, 192u64)
         s.tex_key_bevel = tid.raw
     }
-    if s.tex_touchbar_dark == 0u32 {
-        let px = build_touchbar_glass_rgba(480u32, 96u32, 16.0, true)
-        let tid = sh.upload_image(px.view_of(), 480u64, 96u64)
-        s.tex_touchbar_dark = tid.raw
-    }
-    if s.tex_touchbar_light == 0u32 {
-        let px = build_touchbar_glass_rgba(480u32, 96u32, 16.0, false)
-        let tid = sh.upload_image(px.view_of(), 480u64, 96u64)
-        s.tex_touchbar_light = tid.raw
-    }
-    if s.tex_backdrop_dark == 0u32 {
-        let px = build_backdrop_glow_rgba(320u32, 200u32, true)
-        let tid = sh.upload_image(px.view_of(), 320u64, 200u64)
-        s.tex_backdrop_dark = tid.raw
-    }
-    if s.tex_backdrop_light == 0u32 {
-        let px = build_backdrop_glow_rgba(320u32, 200u32, false)
-        let tid = sh.upload_image(px.view_of(), 320u64, 200u64)
-        s.tex_backdrop_light = tid.raw
+    if s.theme_mode == .Dark {
+        if s.tex_chassis_dark == 0u32 {
+            let px = build_chassis_3d_rgba(990u32, 846u32, true)
+            let tid = sh.upload_image(px.view_of(), 990u64, 846u64)
+            s.tex_chassis_dark = tid.raw
+        }
+        if s.tex_keycap_dark == 0u32 {
+            let px = build_keycap_3d_rgba(200u32, true)
+            let tid = sh.upload_image(px.view_of(), 200u64, 200u64)
+            s.tex_keycap_dark = tid.raw
+        }
+        if s.tex_keyglow_dark == 0u32 {
+            let px = build_keyglow_rgba(200u32, true)
+            let tid = sh.upload_image(px.view_of(), 200u64, 200u64)
+            s.tex_keyglow_dark = tid.raw
+        }
+        if s.tex_knob_dark == 0u32 {
+            let px = build_knob_pbr_rgba(220u32, true)
+            let tid = sh.upload_image(px.view_of(), 220u64, 220u64)
+            s.tex_knob_dark = tid.raw
+        }
+        if s.tex_touchbar_dark == 0u32 {
+            let px = build_touchbar_glass_rgba(480u32, 96u32, 16.0, true)
+            let tid = sh.upload_image(px.view_of(), 480u64, 96u64)
+            s.tex_touchbar_dark = tid.raw
+        }
+        if s.tex_backdrop_dark == 0u32 {
+            let px = build_backdrop_glow_rgba(320u32, 200u32, true)
+            let tid = sh.upload_image(px.view_of(), 320u64, 200u64)
+            s.tex_backdrop_dark = tid.raw
+        }
+    } else {
+        if s.tex_chassis_light == 0u32 {
+            let px = build_chassis_3d_rgba(990u32, 846u32, false)
+            let tid = sh.upload_image(px.view_of(), 990u64, 846u64)
+            s.tex_chassis_light = tid.raw
+        }
+        if s.tex_keycap_light == 0u32 {
+            let px = build_keycap_3d_rgba(200u32, false)
+            let tid = sh.upload_image(px.view_of(), 200u64, 200u64)
+            s.tex_keycap_light = tid.raw
+        }
+        if s.tex_keyglow_light == 0u32 {
+            let px = build_keyglow_rgba(200u32, false)
+            let tid = sh.upload_image(px.view_of(), 200u64, 200u64)
+            s.tex_keyglow_light = tid.raw
+        }
+        if s.tex_knob_light == 0u32 {
+            let px = build_knob_pbr_rgba(220u32, false)
+            let tid = sh.upload_image(px.view_of(), 220u64, 220u64)
+            s.tex_knob_light = tid.raw
+        }
+        if s.tex_touchbar_light == 0u32 {
+            let px = build_touchbar_glass_rgba(480u32, 96u32, 16.0, false)
+            let tid = sh.upload_image(px.view_of(), 480u64, 96u64)
+            s.tex_touchbar_light = tid.raw
+        }
+        if s.tex_backdrop_light == 0u32 {
+            let px = build_backdrop_glow_rgba(320u32, 200u32, false)
+            let tid = sh.upload_image(px.view_of(), 320u64, 200u64)
+            s.tex_backdrop_light = tid.raw
+        }
     }
 }
