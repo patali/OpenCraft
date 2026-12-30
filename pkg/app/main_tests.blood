@@ -85,3 +85,44 @@ test "bundled assets load all 4 starter profiles and 6 ready profiles" {
         assert icons.icons.len() > 100u64
     }
 }
+
+test "the device and its settings operate while macOS runs its own loop" {
+    provide { std.sys.Host, oc.sys.Native, oc.hid.Native, oc.text.Native } {
+        let dir = std.r#test.TempDir.with_prefix("oc-app-live-")?
+        defer { let _ = try { dir.close()? } }
+        provide { HidTransport.Disabled, oc.hid.SleepClock.Live, oc.text.TextRenderer.CoreText, oc.sys.WallClock.Live } {
+            let requests: std.sync.Channel<oc.engine.Request> = std.sync.Channel.new(8u64)
+            let port = oc.engine.HandlerPort.new(oc.actions.ActionDispatcher.kinds(), requests.sink())
+            let link = oc.core.Link.new()
+            let _stopped = try { link.stop()? }
+            let app = LiveApp.new(
+                oc.engine.Engine.new(move link, oc.engine.ProfilesDir.new(dir.path()), oc.core.descriptors()[0u64], oc.engine.IconSet.empty(), [move port]),
+                move requests,
+                ViewState.new(),
+                "",
+                "",
+                dir.path(),
+                true,
+            )
+            app.state.follow_front = false
+            let _start = app.show_engine_events(1u64)
+            let box_id = match std.hot.try_box_new<LiveApp>(move app) {
+                .Ok(id) => id,
+                .Err(back) => {
+                    back.finish()
+                    0u64
+                },
+            }
+            assert box_id != 0u64
+            live_tick(box_id)
+            app = std.hot.box_take<LiveApp>(box_id)
+            assert handle_shell_event(mut app.state, .Brightness { percent: 45u8 }, "") == false
+            std.hot.box_put<LiveApp>(box_id, move app)
+            live_tick(box_id)
+            app = std.hot.box_into_inner<LiveApp>(box_id)
+            let shown = match app.state.device_settings { .Some(ds) => ds.brightness, .None => 0u8 }
+            app.finish()
+            assert shown == 45u8
+        }
+    }
+}

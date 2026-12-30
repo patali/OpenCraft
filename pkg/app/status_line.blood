@@ -1,0 +1,73 @@
+/// Lower edge of the window: the last input or a message, help for the pointer, and the save state.
+/// The problems of the engine show above the cards.
+namespace oc.app
+
+/// For this time after an input, the line shows "now". Then it shows the time of the input.
+pub const INPUT_NOW_NS: u64 = 10_000_000_000u64
+
+priv const HELP_NORMAL: str = "Click a control to change it · Drag an action onto a control · Right-click for Copy, Paste and Clear"
+priv const HELP_ACTION_DRAG: str = "Drop on a key, a bar panel or a knob. Drop on a key with an action to replace it. ⌘Z undoes it."
+priv const HELP_KEY_DRAG: str = "Drop on a key: it takes the key, or swaps with it. ⌘Z undoes it."
+
+/// "Knob 1 · Turn right × 3 · now".
+pub fn input_text(li: LastInput) -> str {
+    let gesture = "${li.gesture_name[0u64..1u64].upper()}${li.gesture_name[1u64..li.gesture_name.len()]}"
+    let count = if li.count > 1u32 { " × ${li.count}" } else { "" }
+    "${display_control_label(li.control)} · ${gesture}${count} · ${if li.is_old { li.clock } else { "now" }}"
+}
+
+/// Help for what the pointer can do now.
+pub fn ViewState.help_text(s: ViewState) -> str {
+    if s.action_drag is .Some(_) { return HELP_ACTION_DRAG }
+    if s.drag_control is .Some(_) { return HELP_KEY_DRAG }
+    if s.feedback_panel_of_knob() is .Some(_) {
+        if s.selected_control is .Some(knob) { return "The dashed outline shows the bar panel that gives feedback for ${display_control_label(knob)}" }
+    }
+    HELP_NORMAL
+}
+
+pub fn draw_status_line(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studio) {
+    let quiet = text_style(mut v, p.studio_quiet.to_ui(), z.font(TYPE_SMALL, ui.FACE_REGULAR))
+    let ink = text_style(mut v, p.text_primary.to_ui(), z.font(TYPE_SMALL, ui.FACE_REGULAR))
+    let dot = v.style(ui.Style { bg: .Some(p.accent.to_ui()), corners: .Circle })
+    v.row("status_line", ui.Box { w: z.fixed(CARDS_W), h: z.fixed(CARD_BOTTOM), gap: z.pt(12.0), align: .Center }) { mut v =>
+        v.row("input", ui.Box { w: z.fixed(STATUS_SIDE_W), h: .Hug, gap: z.pt(6.0), align: .Center }) { mut v =>
+            match (s.status_message, s.last_input) {
+                (.Some(text), _) => v.text("t", text, ink),
+                (.None, .Some(li)) => {
+                    v.rect("dot", ui.Box { w: .Fixed { pt: WIDTH_DOT }, h: .Fixed { pt: WIDTH_DOT }, style: dot })
+                    v.text("t", input_text(li), quiet)
+                },
+                (.None, .None) => v.text("t", "No input yet", quiet),
+            }
+            v.describe_live_polite()
+        }
+        v.row("help", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => v.text("t", s.help_text(), quiet) }
+        v.row("saved", ui.Box { w: .Hug, h: .Hug, justify: .End }) { mut v => v.text("t", "All changes saved", quiet) }
+    }
+}
+
+/// One row for each problem, with a button that removes it.
+pub fn draw_problems(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
+    if s.problems.is_empty() { return }
+    let row = v.style(ui.Style {
+        bg: .Some(p.destructive_tint.to_ui()),
+        border: .Some(p.destructive_line.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_GLASS_CARD,
+        corners: .Squircle,
+        glass: .Surface,
+        glass_rim: .Some(glass_rim_pill(mode)),
+        pad: ui.Insets.xy(SPACE_12, SPACE_6),
+    })
+    let txt = text_style(mut v, p.destructive_text.to_ui(), font_help())
+    v.col("messages", ui.Box { w: z.fixed(CARDS_W), h: .Hug, gap: SPACE_6 }) { mut v =>
+        for i in 0u64..s.problems.len() {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, style: row }) { mut v =>
+                oc_symbol(mut v, "ic", "exclamationmark.triangle.fill", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.destructive_text.to_ui())
+                v.text_box("t", s.problems[i], .Fill, .Hug, txt)
+                oc_button(mut v, p, "close", "Close", .Ghost, true, .DismissProblem { index: i })
+            }
+        }
+    }
+}

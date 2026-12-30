@@ -72,7 +72,7 @@ priv fn draw_image_tools(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
             ("up", "arrow.up", 0, -IMAGE_MOVE_STEP),
             ("down", "arrow.down", 0, IMAGE_MOVE_STEP),
         ]
-        for m in moves { oc_symbol_button(mut v, p, m.0, m.1, 2u8, .MoveImage { dx: m.2, dy: m.3 }) }
+        for m in moves { oc_symbol_button(mut v, p, m.0, m.1, 2u8, "Move the image ${m.0}", .MoveImage { dx: m.2, dy: m.3 }) }
         oc_button(mut v, p, "reset", "Reset", .Ghost, !crop.is_fit(), .ResetImage)
     }
     if s.image_is_small() { oc_note(mut v, p, "small", "The image is smaller than the display. It can look soft.") }

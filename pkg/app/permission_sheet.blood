@@ -1,0 +1,58 @@
+/// Request for the Accessibility permission, after the user gives a control an action that needs it.
+namespace oc.app
+
+/// An action, and the actions that it contains.
+priv fn add_with_contained(a: oc.engine.Action, mut out: Vec<oc.engine.Action>) {
+    out.push(a.clone())
+    for pair in a.settings { add_contained_values(pair.1, mut out) }
+}
+
+priv fn add_contained_values(value: oc.engine.Value, mut out: Vec<oc.engine.Action>) {
+    if oc.engine.Action.from_value(value) is .Some(inner) {
+        add_with_contained(inner, mut out)
+        return
+    }
+    match value {
+        .List(items) => for item in items { add_contained_values(item, mut out) },
+        .Table(pairs) => for pair in pairs { add_contained_values(pair.1, mut out) },
+        _ => {},
+    }
+}
+
+priv fn add_new_actions(cmd: oc.engine.Command, mut out: Vec<oc.engine.Action>) {
+    match cmd {
+        .SetBinding { binding: _, action: .Some(a) } => add_with_contained(a, mut out),
+        .Group { name: _, commands } | .AtPlace { place: _, commands } | .InProfile { profile: _, commands } => for c in commands { add_new_actions(c, mut out) },
+        .AddStarterProfile { profile } => for page in profile.pages { for b in page.bindings { add_with_contained(b.2, mut out) } },
+        _ => {},
+    }
+}
+
+/// Ask for the permission if a command from `first` on brings an action that needs it, and macOS
+/// did not give it.
+pub fn ViewState.ask_permission(mut s: ViewState, first: u64) {
+    if s.asked_permission || !s.permission_missing() { return }
+    let actions: Vec<oc.engine.Action> = []
+    for i in first..s.pending_commands.len() { add_new_actions(s.pending_commands[i], mut actions) }
+    for a in actions {
+        if s.kind_description(a.kind) is .Some(kd) {
+            if !kd.needs_permission_for(a.settings) { continue }
+            s.permission_kind = kd.name.clone()
+            s.asked_permission = true
+            s.open_modal(.Permission)
+            return
+        }
+    }
+}
+
+pub fn draw_permission_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    draw_sheet(mut v, p, mode, "permission", WIDTH_SHEET, "OpenCraft needs the Accessibility permission") { mut v =>
+        let txt = text_style(mut v, p.text_secondary.to_ui(), font_body())
+        v.text_box("t", "“${s.permission_kind}” sends input to other apps. macOS lets OpenCraft do this only with the Accessibility permission. The binding stays in the profile. The action operates after you give the permission.", .Fill, .Hug, txt)
+        v.row("btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, justify: .End }) { mut v =>
+            oc_button(mut v, p, "later", "Not now", .Standard, true, .ClosePermission { opens_settings: false })
+            oc_button(mut v, p, "ok", "Open System Settings", .Primary, true, .ClosePermission { opens_settings: true })
+        }
+        v.key(.Enter, ui.Mods {}, .ClosePermission { opens_settings: true })
+    }
+}

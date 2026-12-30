@@ -1,0 +1,106 @@
+/// Edits of the names of profiles, pages and folders in the place where the name shows.
+namespace oc.app
+
+/// Thing with a name that the user can change.
+@derive(Eq, Show)
+pub enum Named {
+    /// A profile that does not exist yet. It has its row in the sidebar during the edit.
+    NewProfile,
+    Profile { id: str },
+    Page { id: u64 },
+    Folder { id: u64 },
+}
+
+/// Part of the window that has the text field.
+@derive(Copy, Eq, Show)
+pub enum NamePlace { Sidebar, Card, Sheet }
+
+pub struct NameEdit { item: Named, place: NamePlace, field: ui.TextField }
+
+/// Name of a page. A page without a name has its number.
+pub fn ViewState.page_name(s: ViewState, index: u64) -> str {
+    if index < s.pages.len() && !s.pages[index].trim().is_empty() { s.pages[index].clone() } else { "Page ${index + 1u64}" }
+}
+
+/// The name now. `None` if the thing is not there.
+pub fn ViewState.name_of(s: ViewState, item: Named) -> Option<str> {
+    match item {
+        .NewProfile => .None,
+        .Profile { id } => match s.profile_entry(id) { .Some(pe) => .Some(pe.name.clone()), .None => .None },
+        .Page { id } => match s.page_index(id) { .Some(i) => .Some(s.page_name(i)), .None => .None },
+        .Folder { id } => {
+            for f in s.folders { if f.id == id { return .Some(f.name.clone()) } }
+            .None
+        },
+    }
+}
+
+/// Start the edit with the full name selected, so that new letters replace it.
+priv fn start_name(mut s: ViewState, item: Named, place: NamePlace) -> bool {
+    let name = match item {
+        .NewProfile => {
+            let taken: Vec<str> = []
+            for pe in s.profiles { taken.push(pe.name.clone()) }
+            free_name("New profile", taken)
+        },
+        _ => match s.name_of(item) { .Some(n) => n, .None => return false },
+    }
+    if place == .Sidebar && !s.shell.panes.sidebar_visible {
+        s.shell.panes.sidebar_visible = true
+        s.shell_dirty = true
+    }
+    let field = ui.TextField {}
+    field.set(name)
+    field.select_all()
+    s.name_edit = .Some(NameEdit { item: item.clone(), place, field: move field })
+    true
+}
+
+/// Keep the name of the edit. An empty name keeps the old one.
+priv fn save_name(mut s: ViewState) {
+    let .Some(edit) = std.mem.replace(mut s.name_edit, .None) else { return }
+    let name = edit.field.value.trim().clone()
+    if name.is_empty() { return }
+    if s.name_of(edit.item) == .Some(name.clone()) { return }
+    match edit.item {
+        .NewProfile => s.queue(.AddProfile { name, copy_of: .None }),
+        .Profile { id } => s.queue(.RenameProfile { profile: id.clone(), name }),
+        .Page { id } => if s.page_index(id) is .Some(page) { s.queue(.RenamePage { page, name }) },
+        .Folder { id } => s.queue(.RenameFolder { folder: id, name }),
+    }
+}
+
+/// Identity of the text field, for the focus of the keyboard.
+priv fn name_field_id(place: NamePlace) -> ui.Id {
+    let root = ui.key("root")
+    match place {
+        .Sidebar => root.child("shell").child("workspace").child("sidebar").child("tree").child("edit").child("name"),
+        .Card => root.child("shell").child("studio").child("foot").child("cards").child("page").child("body").child("a").child("name"),
+        .Sheet => root.child("profile_sheet").child("mid").child("card").child("body").child("name").child("c").child("name"),
+    }
+}
+
+/// The edit of `item` at a place, if it is open.
+pub fn ViewState.editing_name(s: ViewState, item: Named, place: NamePlace) -> bool {
+    match s.name_edit { .Some(e) => e.place == place && e.item == item, .None => false }
+}
+
+/// Text field with the key `name` for the open edit.
+pub fn draw_name_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, height: ui.Sizing, font: ui.Font) {
+    let .Some(edit) = s.name_edit else { return }
+    let st = v.style(ui.Style {
+        bg: .Some(p.studio_field.to_ui()),
+        border: .Some(p.accent_line.to_ui()),
+        border_w: HAIRLINE,
+        radius: RADIUS_SEGMENT,
+        color: .Some(p.text_primary.to_ui()),
+        font,
+        pad: ui.Insets.xy(SPACE_6, 0.0),
+    })
+    v.text_field("name", "Name", edit.field, ui.FieldSpec { w: .Fill, h: height, font: .Some(font), style: st }, |move change| Msg.TypeName { change: move change })
+    v.on_key(.Enter, ui.Mods {}, .ConfirmName)
+    v.on_key(.Escape, ui.Mods {}, .CancelName)
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind { .Blur => .Send(.LeaveName), _ => .Pass }
+    })
+}

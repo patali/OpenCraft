@@ -35,8 +35,8 @@ pub fn ViewState.duplicate_page(mut s: ViewState, index: u64) {
 }
 
 /// Add a folder, open it, and put a Back key on key 1 (decision 0036).
-pub fn ViewState.new_folder_commands(s: ViewState, id: u64, name: str) -> Vec<oc.engine.Command> {
-    let out: Vec<oc.engine.Command> = [.AddFolder { id, name: .Some(name.clone()), copy_of: .None }]
+pub fn ViewState.new_folder_commands(s: ViewState, id: u64) -> Vec<oc.engine.Command> {
+    let out: Vec<oc.engine.Command> = [.AddFolder { id, name: .None, copy_of: .None }]
     let key = oc.core.ControlId.new(.Key, 1u8)
     let .Some(cl) = s.control_layout(key) else { return out }
     let .Some(surface) = cl.surface else { return out }
@@ -140,7 +140,7 @@ priv fn draw_links(mut v: ui.View<Msg>, s: ViewState, p: Palette, pe: oc.engine.
                     v.text("owner", "Linked to “${name}”", quiet)
                 }
                 v.row("gap", ui.Box { w: .Fill, h: .Hug }) { _ => }
-                oc_symbol_button(mut v, p, "remove", "xmark", 2u8, .UnlinkApplication { profile: pe.id.clone(), bundle_id: link.bundle_id.clone() })
+                oc_symbol_button(mut v, p, "remove", "xmark", 2u8, "Remove the link to ${if link.name.is_empty() { link.bundle_id.clone() } else { link.name.clone() }}", .UnlinkApplication { profile: pe.id.clone(), bundle_id: link.bundle_id.clone() })
             }
         }
         oc_symbol_label_button(mut v, p, "add", "plus", "Add an application…", .Standard, true, .OpenAppPicker { target: .Link { profile: pe.id.clone() } })
@@ -177,9 +177,12 @@ pub fn draw_profile_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
     draw_sheet(mut v, p, mode, "profile_sheet", WIDTH_PROFILE_SHEET, "Profile “${pe.name}”") { mut v =>
         v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: HEIGHT_SHEET_FORM + SPACE_32, gap: SPACE_12 }) { mut v =>
             sheet_line(mut v, p, "name", "Name") { mut v =>
-                let txt = text_style(mut v, p.text_primary.to_ui(), font_label())
-                v.text("t", pe.name, txt)
-                oc_button(mut v, p, "rename", "Rename…", .Standard, true, .OpenRenameProfile { id: pid.clone(), current: pe.name.clone() })
+                let item = Named.Profile { id: pid.clone() }
+                if s.editing_name(item, .Sheet) {
+                    draw_name_field(mut v, s, p, .Fixed { pt: HEIGHT_CONTROL }, font_body())
+                } else {
+                    oc_value_box(mut v, p, "name", pe.name, .StartName { item, place: .Sheet })
+                }
             }
             sheet_line(mut v, p, "colour", "Colour") { mut v => draw_colour_row(mut v, s, p, "c", .Profile { id: pid.clone() }, "No colour") }
             if s.profile_pages is .Some(pages) {
@@ -209,7 +212,7 @@ priv fn removal_words(s: ViewState, removal: Removal) -> (str, str) {
     match removal {
         .None => ("", ""),
         .Page { id } => {
-            let name = match s.page_index(id) { .Some(i) => s.pages[i].clone(), .None => "" }
+            let name = s.name_of(.Page { id }) ?? ""
             ("Remove the page “${name}”?", "The page, its key faces, and its bindings go away. You can undo it.")
         },
         .Folder { id } => {
@@ -255,7 +258,7 @@ pub fn draw_ready_profiles(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: 
                     v.text("n", st.name, name)
                     v.text("s", st.summary, quiet)
                 }
-                oc_button(mut v, p, "add", "Add", .Standard, true, .AddReadyProfile { index: i })
+                oc_button(mut v, p, "add", "Add", .Standard, true, .AddReadyProfile { id: st.id.clone() })
             }
         }
     }

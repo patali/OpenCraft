@@ -28,20 +28,49 @@ pub fn modal_overlay_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
     })
 }
 
-/// A sheet above the window: the dimmed window, the card, its title and the close button.
-pub fn draw_sheet(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, key: str, width: f32, title: str, body: |mut ui.View<Msg>| -> ()) {
-    let dim = modal_overlay_style(mut v, p)
-    let card = modal_card_style(mut v, p, mode)
+/// A click out of the card closes the sheet.
+pub fn draw_close_ground(mut v: ui.View<Msg>, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.transparent.to_ui()) })
+    v.row("ground", ui.Box { w: .Fill, h: .Fill, style: st }) { _ => }
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind { .Down { button: .Left, clicks: _ } => .Send(.CloseModal), _ => .Pass }
+    })
+}
+
+/// A hidden sheet is transparent. The library is hidden while its action is in a drag: a drag ends
+/// when its source goes away.
+@derive(Copy, Eq, Show)
+pub enum SheetKind { Plain, Picker, Hidden }
+
+pub fn draw_frame(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, key: str, width: f32, title: str, kind: SheetKind, body: |mut ui.View<Msg>| -> ()) {
+    let is_hidden = kind == .Hidden
+    let dim = if is_hidden { v.style(ui.Style { overlay: true, blocks_input: true }) } else { modal_overlay_style(mut v, p) }
+    let card = if is_hidden { v.style(ui.Style { pad: ui.Insets.all(SPACE_18), opacity: 0.0, group_opacity: true }) } else { modal_card_style(mut v, p, mode) }
     let heading = text_style(mut v, p.text_primary.to_ui(), font_heading())
-    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: SPACE_14, style: card }) { mut v =>
-            v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("t", title, heading)
-                oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, .CloseModal)
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: dim }) { mut v =>
+        if kind == .Picker { draw_close_ground(mut v, p) }
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: SPACE_14, style: card }) { mut v =>
+                v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("t", title, heading)
+                    v.describe_heading()
+                    oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, "Close", .CloseModal)
+                }
+                body(mut v)
             }
-            body(mut v)
+            v.describe_dialog()
         }
     }
+}
+
+/// A sheet above the window: the dimmed window, the card, its title and the close button.
+pub fn draw_sheet(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, key: str, width: f32, title: str, body: |mut ui.View<Msg>| -> ()) {
+    draw_frame(mut v, p, mode, key, width, title, .Plain, body)
+}
+
+/// A sheet with a choice. A click out of it closes it.
+pub fn draw_picker_sheet(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, key: str, width: f32, title: str, body: |mut ui.View<Msg>| -> ()) {
+    draw_frame(mut v, p, mode, key, width, title, .Picker, body)
 }
 
 priv fn colours_of(target: ColourTarget) -> Vec<u32> {
@@ -89,7 +118,7 @@ pub fn draw_colour_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
     let target = s.colour_target.clone()
     let (title, none) = colour_words(target)
     let current = s.current_colour(target)
-    draw_sheet(mut v, p, mode, "colour_picker", WIDTH_PICKER, title) { mut v =>
+    draw_picker_sheet(mut v, p, mode, "colour_picker", WIDTH_PICKER, title) { mut v =>
         oc_swatch_matrix(mut v, p, "grid", colours_of(target), SWATCH_COLUMNS, SWATCH_MODAL_TILE, |hex| Msg.PickColour { target: target.clone(), hex: .Some(hex) })
         v.row("own", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
             let saved = match current { .Some(c) => c.to_hex(), .None => "" }
@@ -100,207 +129,249 @@ pub fn draw_colour_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
             }
         }
         if s.draft is .Some(d) {
-            if !d.text.trim().is_empty() && typed_colour(d.text) is .None { oc_note(mut v, p, "form", "Type the colour as #RRGGBB, for example #1A6FD8.") }
+            if !d.text.trim().is_empty() && typed_colour(d.text) is .None { oc_note(mut v, p, "form", "Type #RRGGBB and push Return.") }
         }
+    }
+}
+
+/// The scroll container of the icon picker. A new search starts at the top, so it has a new key.
+priv fn icon_grid_key(s: ViewState) -> str { "grid_${s.icon_tab_recent}_${s.icon_query}" }
+
+pub fn icon_grid_id(s: ViewState) -> ui.Id {
+    ui.key("root").child("icon_picker").child("mid").child("card").child("body").child(icon_grid_key(s))
+}
+
+priv fn draw_icon_cell(mut v: ui.View<Msg>, s: ViewState, p: Palette, name: str, is_selected: bool) {
+    // A white or black tint can vanish on the cells of an appearance, so those cells invert.
+    let vanishes = contrast_ratio(TokenColor { hex: s.icon_ink() }, p.glass_modal) < 1.5
+    let cell = v.style(ui.Style {
+        bg: .Some(if is_selected { p.accent.to_ui() } else if vanishes { p.text_tertiary.to_ui() } else { p.glass_card.to_ui() }),
+        hover_bg: .Some(if is_selected { p.accent.to_ui() } else if vanishes { p.text_secondary.to_ui() } else { p.hover_control.to_ui() }),
+        border: .Some(if is_selected { p.accent_line.to_ui() } else { p.glass_rim_ink.to_ui() }),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_CARD,
+        corners: .Squircle,
+    })
+    v.stack("ic_${name}", ui.Box { w: .Fill, h: .Fixed { pt: ICON_CELL_HEIGHT }, style: cell }) { mut v =>
+        v.on_click(.SetFaceIcon { name: name.clone() })
+        oc_name(mut v, name.replace("-", " "))
+        v.describe_radio(is_selected)
+        v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if s.find_icon_thumb(name, if is_selected { SELECTED_ICON_INK } else { s.icon_ink() }) is .Some(tex) {
+                v.image("svg", ui.Size { w: ICON_CELL_ICON, h: ICON_CELL_ICON }, ui.ImageId { raw: tex })
+            }
+        }
+    }
+}
+
+/// All icons of the set. Only the rows near the visible part are in the window.
+priv fn draw_icon_grid(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let head = text_style(mut v, p.text_tertiary.to_ui(), font_section())
+    let mark = s.face_icon_name()
+    let (first, end) = s.ready_icon_rows()
+    let row_h = icon_row_height()
+    v.scroll(icon_grid_key(s), ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_ICON_GRID } }) { mut v =>
+        if s.icon_rows.is_empty() {
+            let query = s.icon_query.trim()
+            oc_empty_state(mut v, p, "empty", if s.icon_tab_recent && query.is_empty() { "The icons that you choose show here." } else { "No icon matches “${query}”." })
+        }
+        v.rect("before", ui.Box { w: .Fill, h: .Fixed { pt: first.to_f32() * row_h } })
+        for r in first..end {
+            v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: SPACE_6, align: .Center }) { mut v =>
+                match s.icon_rows[r] {
+                    .Title(title) => {
+                        v.text("t", title.upper(), head)
+                        v.describe_heading()
+                    },
+                    .Icons(names) => for c in 0u64..ICON_GRID_COLUMNS {
+                        if c < names.len() {
+                            draw_icon_cell(mut v, s, p, names[c], mark == .Some(names[c].clone()))
+                        } else {
+                            v.row("none_${c}", ui.Box { w: .Fill, h: .Fill }) { _ => }
+                        }
+                    },
+                }
+            }
+        }
+        v.rect("after", ui.Box { w: .Fill, h: .Fixed { pt: (s.icon_rows.len() - end).to_f32() * row_h } })
     }
 }
 
 pub fn draw_icon_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dim_st = modal_overlay_style(mut v, p)
-    let card_st = modal_card_style(mut v, p, mode)
-    let title_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
-    let lbl_st = text_style(mut v, p.text_secondary.to_ui(), font_caption())
-    let track_st = oc_track_style(mut v, p)
-    // A white or black tint can vanish on the cells of an appearance, so those cells invert.
-    let tint = TokenColor { hex: s.selected_icon_color }
-    let vanishes = contrast_ratio(tint, p.glass_modal) < 1.5
-    let cell_st = v.style(ui.Style {
-        bg: .Some(if vanishes { p.text_tertiary.to_ui() } else { p.glass_card.to_ui() }),
-        hover_bg: .Some(if vanishes { p.text_secondary.to_ui() } else { p.hover_control.to_ui() }),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
-        radius: RADIUS_CARD,
-        corners: .Squircle,
-        pad: ui.Insets.all(SPACE_4),
-    })
-    let cell_txt_st = text_style(mut v, p.text_icon_cell.to_ui(), font_caption())
-
-    v.col("icon_picker", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: ICON_PICKER_WIDTH + SPACE_20 }, h: .Fixed { pt: ICON_PICKER_HEIGHT }, gap: SPACE_12, style: card_st }) { mut v =>
-            v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("t", "Choose icon", title_st)
-                v.row("hbtns", ui.Box { w: .Hug, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-                    oc_symbol_label_button(mut v, p, "img_btn", "photo", "Image…", .Standard, true, .PickSurfaceImage)
-                    oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, .CloseModal)
-                }
-            }
-            v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
-                oc_segment_btn(mut v, p, "all", "All icons", !s.icon_tab_recent, .SetIconTabRecent { recent: false })
+    let quiet = text_style(mut v, p.text_tertiary.to_ui(), font_caption())
+    let track = oc_track_style(mut v, p)
+    draw_picker_sheet(mut v, p, mode, "icon_picker", ICON_PICKER_WIDTH + SPACE_20, "Choose an icon") { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12 }) { mut v =>
+            v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, style: track }) { mut v =>
+                oc_segment_btn(mut v, p, "all", "Icons", !s.icon_tab_recent, .SetIconTabRecent { recent: false })
                 oc_segment_btn(mut v, p, "rec", "Recent", s.icon_tab_recent, .SetIconTabRecent { recent: true })
             }
-            oc_field(mut v, p, "search", "Search icons…", s.icon_query, |move t| Msg.SetIconQuery { text: move t })
-            // 7-column rendered Lucide SVG icon grid (label fallback in headless unit tests).
-            v.scroll("grid_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_6 }) { mut v =>
-                let src = if s.icon_tab_recent { s.shell.recent_icons } else { s.icon_names }
-                let matches: Vec<str> = []
-                for name in src {
-                    if matches.len() >= 84u64 { break }
-                    if fuzzy_matches(s.icon_query, name) {
-                        matches.push(name.clone())
-                    }
-                }
-                if matches.is_empty() {
-                    oc_empty_state(mut v, p, "empty", "No matching icons.")
-                } else {
-                    let row_count = (matches.len() + ICON_GRID_COLUMNS - 1u64) / ICON_GRID_COLUMNS
-                    for ri in 0u64..row_count {
-                        v.row_ix(ri, ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
-                            let start = ri * ICON_GRID_COLUMNS
-                            let end = std.num.min(start + ICON_GRID_COLUMNS, matches.len())
-                            for idx in start..end {
-                                let name = matches[idx]
-                                let thumb_opt = s.find_icon_thumb(name, s.selected_icon_color)
-                                v.row("ic_${idx}", ui.Box { w: .Fill, h: .Fixed { pt: ICON_CELL_HEIGHT + SPACE_4 }, align: .Center, justify: .Center, style: cell_st }) { mut v =>
-                                    v.on_click(.SetFaceIcon { name: name.clone() })
-                                    match thumb_opt {
-                                        .Some(tid) => v.image("svg", ui.Size { w: ICON_CELL_ICON, h: ICON_CELL_ICON }, ui.ImageId { raw: tid }),
-                                        .None => {
-                                            let short_name = if name.len() > 4u64 { name[0u64..4u64].clone() } else { name.clone() }
-                                            v.text("n", short_name, cell_txt_st)
-                                        },
-                                    }
-                                }
-                            }
-                        }
+            v.row("find", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                oc_field(mut v, p, "search", "Search icons", s.icon_query, |move t| Msg.SetIconQuery { text: move t })
+                v.text("count", icon_count_text(s.icon_count), quiet)
+            }
+            draw_icon_grid(mut v, s, p)
+            v.row("colors", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                v.text("l", "Icon colour", quiet)
+                for hex in ICON_COLOURS {
+                    let is_sel = s.selected_icon_color == hex
+                    let dot = v.style(ui.Style {
+                        bg: .Some(sample_color(hex)),
+                        border: .Some(if is_sel { p.accent_line.to_ui() } else { p.glass_rim_ink.to_ui() }),
+                        border_w: if is_sel { WIDTH_OUTLINE } else { WIDTH_BORDER },
+                        corners: .Circle,
+                    })
+                    let side: ui.Sizing = .Fixed { pt: WIDTH_COLOUR_CIRCLE + SPACE_2 }
+                    v.stack("col_${hex}", ui.Box { w: side, h: side, style: dot }) { mut v =>
+                        v.on_click(.PickColour { target: .Icon, hex: if hex == ICON_COLOUR_AUTO { .None } else { .Some(hex) } })
+                        oc_name(mut v, "Icon colour ${rgb_of_hex(hex).to_hex()}")
+                        v.describe_radio(is_sel)
                     }
                 }
             }
-            // Icon stroke colour swatches.
-            v.row("colors", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("clbl", "Tint colour", lbl_st)
-                v.row("sws", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-                    for i in 0u64..6u64 {
-                        let hex = ICON_COLOURS[i]
-                        let is_sel = s.selected_icon_color == hex
-                        let sst = v.style(ui.Style {
-                            bg: .Some(sample_color(hex)),
-                            border: .Some(if is_sel { p.accent_line.to_ui() } else { p.glass_rim_ink.to_ui() }),
-                            border_w: if is_sel { WIDTH_OUTLINE } else { WIDTH_BORDER },
-                            corners: .Circle,
-                        })
-                        v.row("col_${i}", ui.Box { w: .Fixed { pt: WIDTH_COLOUR_CIRCLE + SPACE_2 }, h: .Fixed { pt: WIDTH_COLOUR_CIRCLE + SPACE_2 }, style: sst }) { mut v =>
-                            v.on_click(.PickColour { target: .Icon, hex: if hex == ICON_COLOUR_AUTO { .None } else { .Some(hex) } })
-                        }
-                    }
-                }
+            v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8 }) { mut v =>
+                oc_symbol_label_button(mut v, p, "img", "photo", "Image file…", .Standard, true, .PickSurfaceImage)
+                oc_button(mut v, p, "none", "No icon", .Standard, s.face_icon_name() is .Some(_), .ClearFaceIcon)
             }
         }
     }
 }
 
-pub fn draw_font_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dim_st = modal_overlay_style(mut v, p)
-    let card_st = modal_card_style(mut v, p, mode)
-    let title_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
-    let item_st = v.style(ui.Style {
-        bg: .Some(p.glass_card.to_ui()),
-        hover_bg: .Some(p.hover_control.to_ui()),
-        corners: .Squircle,
-        radius: RADIUS_CARD,
-        pad: ui.Insets.xy(SPACE_10, SPACE_6),
-    })
-    let item_txt = text_style(mut v, p.text_primary.to_ui(), font_label())
+/// What the rows of the open list do, in their order.
+pub fn picker_msgs(s: ViewState) -> Vec<Msg> {
+    let out: Vec<Msg> = []
+    match s.modal {
+        .FontPicker => {
+            if text_matches(s.font_query, SYSTEM_FONT) { out.push(.SetFont { family: .None }) }
+            for f in s.font_families { if s.font_matches(f) { out.push(.SetFont { family: .Some(f.name.clone()) }) } }
+        },
+        .ApplicationPicker => {
+            for i in 0u64..s.installed_apps.len() { if s.app_matches(s.installed_apps[i]) { out.push(.ChooseApp { index: i }) } }
+            out.push(.ChooseOtherApp)
+        },
+        _ => {},
+    }
+    out
+}
 
-    v.col("font_picker", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: WIDTH_PICKER }, h: .Hug, gap: SPACE_10, style: card_st }) { mut v =>
-            v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("t", "Choose font", title_st)
-                oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, .CloseModal)
-            }
-            oc_field(mut v, p, "search", "Search fonts…", s.font_query, |move t| Msg.SetFontQuery { text: move t })
-            v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PICKER }, gap: SPACE_4 }) { mut v =>
-                if fuzzy_matches(s.font_query, "System font") {
-                    v.row("system", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_MENU_ROW + SPACE_2 }, align: .Center, style: item_st }) { mut v =>
-                        v.on_click(.SetFont { family: .None })
-                        v.text("n", "System font", item_txt)
-                    }
+pub const SYSTEM_FONT: str = "System font"
+pub const MISSING_FONT: str = "Not installed: the system font shows."
+
+priv fn ViewState.font_matches(s: ViewState, f: oc.engine.FontFamily) -> bool { text_matches(s.font_query, f.display) || text_matches(s.font_query, f.name) }
+
+/// The computer does not have the font, so the title shows in the system font.
+pub fn ViewState.font_is_missing(s: ViewState, family: Option<str>) -> bool {
+    let .Some(name) = family else { return false }
+    if s.font_families.is_empty() { return false }
+    for f in s.font_families { if f.name == name { return false } }
+    true
+}
+
+/// The font that the open picker changes.
+priv fn ViewState.current_font(s: ViewState) -> Option<str> {
+    match s.font_default_of { .Some(profile) => oc.engine.LabelStyle.empty().resolve(s.title_default(profile)).font.clone(), .None => s.shown_title_style().font.clone() }
+}
+
+/// The scroll container of the open list, and one row of it.
+pub fn picker_row_ids(s: ViewState, index: u64) -> (ui.Id, ui.Id) {
+    let card = if s.modal == .Palette {
+        ui.key("root").child("palette_overlay").child("at").child("palette").child("results")
+    } else {
+        ui.key("root").child(if s.modal == .FontPicker { "font_picker" } else { "app_picker" }).child("mid").child("card").child("body").child("list")
+    }
+    (card, card.child("row_${index}"))
+}
+
+/// Row of a list with one selected row, for the pointer and the arrow keys.
+priv fn draw_picker_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, index: u64, name: str, is_current: bool, move msg: Msg, icon: |mut ui.View<Msg>| -> (), note: str) {
+    let is_sel = index == s.picker_cursor
+    let row = v.style(ui.Style {
+        bg: .Some(if is_sel { p.menu_highlight.to_ui() } else { p.transparent.to_ui() }),
+        hover_bg: .Some(if is_sel { p.menu_highlight.to_ui() } else { p.hover_row.to_ui() }),
+        corners: .Squircle,
+        radius: RADIUS_CONTROL,
+        pad: ui.Insets.xy(SPACE_8, SPACE_4),
+    })
+    let txt = text_style(mut v, p.text_primary.to_ui(), font_body())
+    let quiet = text_style(mut v, p.text_tertiary.to_ui(), font_caption())
+    v.row("row_${index}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_MENU_ROW + SPACE_4 }, gap: SPACE_8, align: .Center, style: row }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v)
+        v.row("t", ui.Box { w: .Fill, h: .Hug }) { mut v => v.text("n", shortened(name, 38u64), txt) }
+        if !note.is_empty() { v.text("note", shortened(note, 30u64), quiet) }
+        if is_current { oc_symbol(mut v, "check", "checkmark", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 2u8, p.accent_text.to_ui()) }
+    }
+    v.describe_radio(is_current)
+}
+
+pub fn draw_font_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let current = s.current_font()
+    draw_picker_sheet(mut v, p, mode, "font_picker", WIDTH_PICKER, "Choose a font") { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10 }) { mut v =>
+            oc_field(mut v, p, "search", "Search fonts", s.font_query, |move t| Msg.SetFontQuery { text: move t })
+            if s.font_is_missing(current) { oc_note(mut v, p, "missing", "“${current ?? ""}”. ${MISSING_FONT}") }
+            v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PICKER } }) { mut v =>
+                let shown = 0u64
+                if text_matches(s.font_query, SYSTEM_FONT) {
+                    draw_picker_row(mut v, s, p, 0u64, SYSTEM_FONT, current is .None, .SetFont { family: .None }, |mut _v| {}, "")
+                    shown = 1u64
                 }
-                for i in 0u64..s.font_families.len() {
-                    let f = s.font_families[i]
-                    if !fuzzy_matches(s.font_query, f.display) && !fuzzy_matches(s.font_query, f.name) { continue }
-                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_MENU_ROW + SPACE_2 }, align: .Center, style: item_st }) { mut v =>
-                        v.on_click(.SetFont { family: .Some(f.name.clone()) })
-                        v.text("n", f.display, item_txt)
-                    }
+                for f in s.font_families {
+                    if !s.font_matches(f) { continue }
+                    draw_picker_row(mut v, s, p, shown, f.display, current == .Some(f.name.clone()), .SetFont { family: .Some(f.name.clone()) }, |mut _v| {}, "")
+                    shown += 1u64
                 }
+                if shown == 0u64 { oc_empty_state(mut v, p, "empty", "No font matches “${s.font_query.trim()}”.") }
             }
         }
     }
 }
 
 pub fn draw_app_picker(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dim_st = modal_overlay_style(mut v, p)
-    let card_st = modal_card_style(mut v, p, mode)
-    let title_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
-    let item_st = v.style(ui.Style {
-        bg: .Some(p.glass_card.to_ui()),
-        hover_bg: .Some(p.hover_control.to_ui()),
-        corners: .Squircle,
-        radius: RADIUS_CARD,
-        pad: ui.Insets.xy(SPACE_10, SPACE_6),
-    })
-    let item_txt = text_style(mut v, p.text_primary.to_ui(), font_label())
-
-    v.col("app_picker", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: WIDTH_PICKER + SPACE_20 }, h: .Fixed { pt: HEIGHT_PICKER }, gap: SPACE_10, style: card_st }) { mut v =>
-            v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("t", "Choose application", title_st)
-                oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, .CloseModal)
-            }
-            oc_field(mut v, p, "search", "Search applications…", s.app_query, |move t| Msg.SetAppQuery { text: move t })
-            v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: SPACE_4 }) { mut v =>
+    let for_link: Option<str> = match s.app_target { .Some(.Link { profile }) => .Some(profile.clone()), _ => .None }
+    let stored: Option<str> = match s.app_target {
+        .Some(.Setting { at, key }) => match s.action_of(at) {
+            .Some(a) => match oc.engine.settings_get(a.settings, key) { .Some(.Text(t)) => .Some(t.clone()), _ => .None },
+            .None => .None,
+        },
+        _ => .None,
+    }
+    draw_picker_sheet(mut v, p, mode, "app_picker", WIDTH_PICKER + SPACE_20, "Choose an application") { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10 }) { mut v =>
+            oc_field(mut v, p, "search", "Search applications", s.app_query, |move t| Msg.SetAppQuery { text: move t })
+            v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PICKER } }) { mut v =>
                 let shown = 0u64
                 for i in 0u64..s.installed_apps.len() {
                     let ap = s.installed_apps[i]
-                    if !fuzzy_matches(s.app_query, ap.name) && !fuzzy_matches(s.app_query, ap.bundle_id) {
-                        continue
+                    if !s.app_matches(ap) { continue }
+                    let note = match for_link {
+                        .Some(profile) => match s.link_owner_name(ap.bundle_id) {
+                            .Some(owner) if !s.has_link(profile, ap.bundle_id) => "Linked to “${owner}”",
+                            _ => "",
+                        },
+                        .None => "",
                     }
-                    v.row_ix(shown, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_MENU_ROW + SPACE_2 }, gap: SPACE_8, align: .Center, style: item_st }) { mut v =>
-                        v.on_click(.ChooseApp { index: i })
-                        oc_symbol(mut v, "ic", "app.fill", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.accent_text.to_ui())
-                        v.text("n", ap.name, item_txt)
-                        if s.app_target is .Some(.Link { .. }) {
-                            if s.link_owner_name(ap.bundle_id) is .Some(owner) {
-                                let quiet = text_style(mut v, p.text_tertiary.to_ui(), font_help())
-                                v.text("owner", "Linked to “${owner}”", quiet)
-                            }
-                        }
+                    let is_current = match for_link {
+                        .Some(profile) => s.has_link(profile, ap.bundle_id),
+                        .None => stored == .Some(ap.path.clone()) || stored == .Some(ap.bundle_id.clone()) || stored == .Some(ap.name.clone()),
                     }
+                    draw_picker_row(mut v, s, p, shown, ap.name, is_current, .ChooseApp { index: i }, |mut v| draw_app_icon(mut v, s, p, ap.path, ap.name), note)
                     shown += 1u64
                 }
                 if shown == 0u64 {
-                    oc_empty_state(mut v, p, "empty", "No matching applications.")
+                    let query = s.app_query.trim()
+                    oc_empty_state(mut v, p, "empty", if query.is_empty() { "No application is in the list." } else { "No application matches “${query}”." })
                 }
+                draw_picker_row(mut v, s, p, shown, "Choose a different application…", false, .ChooseOtherApp, |mut _v| {}, "")
             }
-            oc_button(mut v, p, "other", "Choose a different application…", .Standard, true, .ChooseOtherApp)
         }
     }
 }
 
-pub fn draw_name_modal(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, title: str, placeholder: str, confirm_label: str) {
-    let dim_st = modal_overlay_style(mut v, p)
-    let card_st = modal_card_style(mut v, p, mode)
-    let title_st = text_style(mut v, p.text_primary.to_ui(), font_heading())
-    v.col("name_modal", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: dim_st }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: WIDTH_PROFILE_SHEET - 80.0 }, h: .Hug, gap: SPACE_14, style: card_st }) { mut v =>
-            v.text("t", title, title_st)
-            oc_field(mut v, p, "input", placeholder, s.modal_input, |move t| Msg.SetModalInput { text: move t })
-            v.row("btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, justify: .End }) { mut v =>
-                oc_button(mut v, p, "cancel", "Cancel", .Standard, true, .CloseModal)
-                oc_button(mut v, p, "ok", confirm_label, .Primary, !s.modal_input.trim().is_empty(), .ConfirmModal)
-            }
-        }
-    }
+priv fn ViewState.has_link(s: ViewState, profile: str, bundle_id: str) -> bool {
+    let .Some(pe) = s.profile_entry(profile) else { return false }
+    for link in pe.applications { if link.bundle_id.lower() == bundle_id.lower() { return true } }
+    false
 }
 
 pub fn draw_profile_switcher(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
@@ -316,12 +387,12 @@ pub fn draw_profile_switcher(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
                     oc_symbol(mut v, "ic", "square.stack.3d.up.fill", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.accent_text.to_ui())
                     v.text("t", "Profiles & Folders", title_st)
                 }
-                oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, .CloseModal)
+                oc_symbol_button(mut v, p, "close", "xmark.circle.fill", 2u8, "Close", .CloseModal)
             }
 
             // Profiles list
             v.col("profs_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4, style: group_st }) { mut v =>
-                oc_section_header(mut v, p, "ph", "PROFILES", .Some(.OpenAddProfile))
+                oc_section_header(mut v, p, "ph", "PROFILES", .Some(("Add a profile", .StartName { item: .NewProfile, place: .Sidebar })))
                 for i in 0u64..s.profiles.len() {
                     let pe = s.profiles[i]
                     let is_active = match s.active_profile {
@@ -355,7 +426,7 @@ pub fn draw_profile_switcher(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
                             if is_active {
                                 oc_symbol(mut v, "chk", "checkmark", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 2u8, p.accent_text.to_ui())
                             }
-                            oc_symbol_button(mut v, p, "cfg", "ellipsis", 2u8, .OpenProfileSheet { id: pe.id.clone() })
+                            oc_symbol_button(mut v, p, "cfg", "ellipsis", 2u8, "Profile settings", .OpenProfileSheet { id: pe.id.clone() })
                         }
                     }
                 }
@@ -366,7 +437,7 @@ pub fn draw_profile_switcher(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
 
             // Folders quick chips
             v.col("folders_card", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
-                oc_section_header(mut v, p, "fh", "FOLDERS", .Some(.OpenAddFolder))
+                oc_section_header(mut v, p, "fh", "FOLDERS", .Some(("Add a folder", .AddFolder)))
                 if s.folders.is_empty() {
                     let sub_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
                     v.text("nf", "This profile has no folders yet.", sub_st)
@@ -386,7 +457,7 @@ pub fn draw_profile_switcher(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
             v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, justify: .SpaceBetween }) { mut v =>
                 oc_symbol_label_button(mut v, p, "imp", "square.and.arrow.down", "Import profile…", .Standard, true, .PickImportProfile)
                 oc_button(mut v, p, "ready", "Ready profiles…", .Standard, true, .OpenSheet { sheet: .ReadyProfiles })
-                oc_symbol_label_button(mut v, p, "newp", "plus", "New profile", .Primary, true, .OpenAddProfile)
+                oc_symbol_label_button(mut v, p, "newp", "plus", "New profile", .Primary, true, .StartName { item: .NewProfile, place: .Sidebar })
             }
         }
     }

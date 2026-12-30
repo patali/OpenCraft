@@ -40,6 +40,14 @@ pub enum Msg {
     SelectDevice,
     ToggleSidebar,
     ToggleInspector,
+    SetSidebarWidth { width: f32 },
+    /// The drag of the edge ended. Save the width.
+    KeepSidebarWidth,
+    /// Select the page or the device, and show the cards.
+    ShowPage,
+    ShowDevice,
+    /// Show or hide the pages of the active profile in the sidebar.
+    TogglePages,
     SetRightTab { tab: RightPanelTab },
     SetControlSubTab { tab: ControlSubTab },
     SelectGesture { gesture: oc.engine.GestureKind },
@@ -49,8 +57,6 @@ pub enum Msg {
     SelectProfile { id: str },
     SetDefaultProfile { id: str },
     ToggleFollowFront,
-    OpenAddProfile,
-    OpenRenameProfile { id: str, current: str },
     OpenProfileSheet { id: str },
     OpenProfileSwitcher,
     DuplicateProfile { id: str },
@@ -59,23 +65,21 @@ pub enum Msg {
     ChangeDefaultTitle { profile: str, change: oc.engine.LabelChange },
     TypeDefaultTitleSize { profile: str, text: str },
     ResetDefaultTitle { profile: str },
-    AddReadyProfile { index: u64 },
+    AddReadyProfile { id: str },
     AskRemoval { removal: Removal },
     ConfirmRemoval,
     SelectPageIndex { index: u64 },
     SetFirstPage { index: u64 },
-    OpenAddPage,
-    OpenRenamePage { index: u64, current: str },
+    AddPage,
     MovePage { from: u64, to: u64 },
     DuplicatePage { index: u64 },
     OpenFolder { id: u64 },
     CloseFolder,
     /// Close the folders above a level of the folder path.
     CloseFoldersTo { depth: u64 },
-    /// Open the palette with the pages.
-    FindPage,
-    OpenAddFolder,
-    OpenRenameFolder { id: u64, current: str },
+    /// Show the sidebar, which has all pages.
+    ShowAllPages,
+    AddFolder,
     DuplicateFolder { id: u64 },
     MoveFolder { id: u64, to: u64 },
 
@@ -146,10 +150,18 @@ pub enum Msg {
     PickImportProfile,
     PickExportProfile { id: str, name: str },
 
+    // An action in a drag from the library to a control. `x` and `y` are points of the window.
+    DragActionStart { kind: str },
+    DragActionMove { x: f32, y: f32 },
+    DragActionEnd,
+    DragActionCancel,
+    ClosePermission { opens_settings: bool },
+
     // Drag-and-drop & keyboard grid movement
     DragControlStart { id: oc.core.ControlId },
-    DragControlMove { id: oc.core.ControlId, dcol: i64, drow: i64 },
+    DragControlMove { x: f32, y: f32 },
     DragControlEnd,
+    DragControlCancel,
     MoveSelectedKey { drow: i64, dcol: i64 },
     DragPageStart { index: u64 },
     DragPageMove { index: u64, drow: i64 },
@@ -163,6 +175,18 @@ pub enum Msg {
     ClearControl,
     CopyToAllPages,
 
+    /// Show the menu of a thing at the pointer.
+    OpenMenu { target: MenuTarget },
+
+    // Names of profiles, pages and folders
+    StartName { item: Named, place: NamePlace },
+    TypeName { change: ui.FieldChange },
+    /// Return keeps the name. An empty name keeps the field open.
+    ConfirmName,
+    CancelName,
+    /// The keyboard went to a different control.
+    LeaveName,
+
     // Modals, pickers, palette
     OpenSheet { sheet: ActiveModal },
     SetLibraryQuery { text: str },
@@ -171,6 +195,14 @@ pub enum Msg {
     PaletteMove { delta: i64 },
     PaletteAccept,
     PaletteRun { index: u64 },
+    PaletteSelect { index: u64 },
+    /// Do the selected row, and show its result in the cards.
+    PaletteOpen,
+    /// Give an action to the selected control.
+    AssignSelected { kind: str },
+    /// Move the selected row of a list with the arrow keys.
+    PickerMove { delta: i64 },
+    PickerAccept,
     OpenSettings { pane: SettingsPane },
     SetSettingsPane { pane: SettingsPane },
     SetShellAppearance { appearance: ShellAppearance },
@@ -187,8 +219,6 @@ pub enum Msg {
     SetAppQuery { text: str },
     ChooseApp { index: u64 },
     ChooseOtherApp,
-    SetModalInput { text: str },
-    ConfirmModal,
     CloseModal,
 
     // First Start
@@ -198,7 +228,6 @@ pub enum Msg {
 
     // Status & lifecycle
     DismissProblem { index: u64 },
-    ClearNotice,
     ShowFile { path: str },
     CopyDiagnostics,
     OpenLink { url: str },

@@ -1,92 +1,207 @@
-/// Action library pane: fuzzy-searchable catalog grouped by `KindDescription.group` (Rule 8).
+/// Library of the actions, in the groups of their descriptions (rule 8), and the drag of an action
+/// to a control.
 namespace oc.app
 
-priv fn kind_tile_symbol(group: str) -> str {
-    if group == "System" { "gearshape.fill" }
-    else if group == "Media" { "music.note" }
-    else if group == "Navigation" { "arrow.left.arrow.right" }
-    else if group == "Logic" { "bolt.fill" }
-    else { "sparkles" }
+/// Movement of the pointer that makes a drag of a press.
+priv const DRAG_START_PT: f32 = 4.0
+priv const CHIP_OFFSET: f32 = 12.0
+priv const OTHER_GROUP: str = "Other"
+
+/// True if `target` contains `query`, with no difference between capital and small letters.
+pub fn text_matches(query: str, target: str) -> bool { target.lower().contains(query.trim().lower()) }
+
+priv fn group_of(kd: oc.engine.KindDescription) -> str { if kd.group.trim().is_empty() { OTHER_GROUP } else { kd.group.clone() } }
+
+/// Names of the groups with a kind that `query` finds, in the order of the kinds.
+pub fn kind_groups(kinds: [oc.engine.KindDescription], query: str) -> Vec<str> {
+    let groups: Vec<str> = []
+    for kd in kinds {
+        if !text_matches(query, kd.name) { continue }
+        let name = group_of(kd)
+        let is_known = for g in groups { if g == name { break true } } else { false }
+        if !is_known { groups.push(name) }
+    }
+    groups
 }
 
-/// Fuzzy match helper shared across library, palette, and pickers.
-pub fn fuzzy_matches(query: str, target: str) -> bool {
-    if query.is_empty() { return true }
-    let q = query.lower()
-    let t = target.lower()
-    t.contains(q)
-}
+/// "Search 24 actions".
+pub fn library_hint(count: u64) -> str { if count == 1u64 { "Search 1 action" } else { "Search ${count} actions" } }
 
-/// Draw the right-panel Actions library tab with Apple-style SF Symbol colour tiles.
-pub fn draw_library(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
-    let hdr_st = text_style(mut v, p.text_tertiary.to_ui(), font_section())
-    let row_title_st = text_style(mut v, p.text_primary.to_ui(), font_label())
-    let row_sub_st = text_style(mut v, p.text_secondary.to_ui(), font_caption())
-    let target: Option<ActionPath> = if s.library_for is .Some(_) { s.library_for.clone() } else { s.sheet_path() }
-    // An action that owns the two turns and the push fits only a whole knob.
-    let takes_group = match target { .Some(at) => at.steps.is_empty() && at.control.kind == .Knob, .None => false }
-
-    v.col("library", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10 }) { mut v =>
-        oc_field(mut v, p, "lib_search", "Search actions…", s.library_query, |move t| Msg.SetLibraryQuery { text: move t })
-        v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12 }) { mut v =>
-            let groups: Vec<str> = []
-            for kd in s.kinds {
-                if kd.knob_group && !takes_group { continue }
-                if !fuzzy_matches(s.library_query, kd.name) && !fuzzy_matches(s.library_query, kd.group) {
-                    continue
-                }
-                let seen = for g in groups {
-                    if g == kd.group { break true }
-                } else {
-                    false
-                }
-                if !seen { groups.push(kd.group.clone()) }
+/// Icon of a kind on the colour of its group.
+pub fn draw_kind_tile(mut v: ui.View<Msg>, s: ViewState, p: Palette, kd: oc.engine.KindDescription) {
+    let tile = v.style(ui.Style { bg: .Some(kind_tile_color(p, kd.group)), radius: RADIUS_CONTROL, corners: .Squircle })
+    let side = WIDTH_KIND_TILE_LIBRARY + SPACE_2
+    v.row("tile", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: tile }) { mut v =>
+        if kd.icon is .Some(name) {
+            if s.find_icon_thumb(name, p.text_on_tile.hex) is .Some(tex) {
+                v.image("i", ui.Size { w: SYMBOL_BOX_SM, h: SYMBOL_BOX_SM }, ui.ImageId { raw: tex })
             }
-            if groups.is_empty() {
-                oc_empty_state(mut v, p, "lib_empty", "No matching actions.")
-            } else {
-                for gi in 0u64..groups.len() {
-                    let gname = groups[gi]
-                    v.col_ix(gi, ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
-                        v.text("gh", gname.upper(), hdr_st)
-                        let idx = 0u64
-                        for kd in s.kinds {
-                            if kd.group != gname || (kd.knob_group && !takes_group) { continue }
-                            if !fuzzy_matches(s.library_query, kd.name) && !fuzzy_matches(s.library_query, kd.group) {
-                                continue
-                            }
-                            let row_st = v.style(ui.Style {
-                                bg: .Some(p.glass_card.to_ui()),
-                                hover_bg: .Some(p.hover_row.to_ui()),
-                                border: .Some(p.glass_rim_ink.to_ui()),
-                                border_w: WIDTH_BORDER,
-                                radius: RADIUS_CARD,
-                                corners: .Squircle,
-                                pad: ui.Insets.xy(SPACE_10, SPACE_6),
-                            })
-                            let tile_st = v.style(ui.Style {
-                                bg: .Some(kind_tile_color(p, kd.group)),
-                                radius: RADIUS_CONTROL,
-                                corners: .Squircle,
-                            })
-                            v.row_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center, style: row_st }) { mut v =>
-                                if target is .Some(_) { v.on_click(.ChooseKind { kind: kd.kind.clone() }) }
-                                v.row("tile", ui.Box { w: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY + SPACE_2 }, h: .Fixed { pt: WIDTH_KIND_TILE_LIBRARY + SPACE_2 }, align: .Center, justify: .Center, style: tile_st }) { mut v =>
-                                    oc_symbol(mut v, "g", kind_tile_symbol(kd.group), SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 2u8, p.text_on_tile.to_ui())
-                                }
-                                v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
-                                    v.text("n", kd.name, row_title_st)
-                                    if kd.help is .Some(h) {
-                                        v.text("s", h, row_sub_st)
-                                    }
-                                }
-                                oc_symbol(mut v, "add", "plus.circle", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_tertiary.to_ui())
-                            }
-                            idx += 1u64
-                        }
+        }
+    }
+}
+
+priv fn draw_library_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, index: u64) {
+    let kd = s.kinds[index]
+    let in_drag = match s.action_drag { .Some(d) => d.kind == kd.kind, .None => false }
+    let row = v.style(ui.Style {
+        bg: .Some(if in_drag { p.accent_tint.to_ui() } else { p.glass_card.to_ui() }),
+        hover_bg: .Some(p.hover_row.to_ui()),
+        border: .Some(p.glass_rim_ink.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_CARD,
+        corners: .Squircle,
+        pad: ui.Insets.xy(SPACE_10, SPACE_6),
+    })
+    let name = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let quiet = text_style(mut v, p.text_secondary.to_ui(), font_caption())
+    let kind = kd.kind.clone()
+    v.row_ix(index, ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center, style: row }) { mut v =>
+        v.on_click(.ChooseKind { kind: kd.kind.clone() })
+        // An action goes to a control of the deck. An action in a list has no place there.
+        if s.library_takes_drags() {
+            v.on_drag(|ev| match ev.kind {
+                .Start => .Some(Msg.DragActionStart { kind: kind.clone() }),
+                .Move => .Some(Msg.DragActionMove { x: ev.x, y: ev.y }),
+                .End => .Some(.DragActionEnd),
+                .Cancel => .Some(.DragActionCancel),
+            })
+        }
+        draw_kind_tile(mut v, s, p, kd)
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
+            v.text("n", kd.name, name)
+            if kd.help is .Some(h) { v.text("s", h, quiet) }
+        }
+        oc_symbol(mut v, "add", "plus.circle", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_tertiary.to_ui())
+    }
+}
+
+/// The library gives an action to a gesture of a control, not to a step in an action.
+pub fn ViewState.library_takes_drags(s: ViewState) -> bool {
+    match s.library_for { .Some(at) => at.steps.is_empty(), .None => s.sheet_steps.is_empty() }
+}
+
+pub fn draw_library(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let head = text_style(mut v, p.text_tertiary.to_ui(), font_section())
+    // A step takes no action for a full knob.
+    let takes_group = s.library_takes_drags()
+    let count = 0u64
+    for kd in s.kinds { if takes_group || !kd.knob_group { count += 1u64 } }
+    v.col("library", ui.Box { w: .Fill, h: .Fill, gap: SPACE_10 }) { mut v =>
+        oc_field(mut v, p, "lib_search", library_hint(count), s.library_query, |move t| Msg.SetLibraryQuery { text: move t })
+        v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, gap: SPACE_12 }) { mut v =>
+            let groups = kind_groups(s.kinds, s.library_query)
+            if groups.is_empty() { oc_empty_state(mut v, p, "none", "No action matches “${s.library_query.trim()}”.") }
+            for g in groups {
+                v.col("group_${g}", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+                    v.text("head", g.upper(), head)
+                    v.describe_heading()
+                    for i in 0u64..s.kinds.len() {
+                        let kd = s.kinds[i]
+                        if group_of(kd) != g || (kd.knob_group && !takes_group) || !text_matches(s.library_query, kd.name) { continue }
+                        draw_library_row(mut v, s, p, i)
                     }
                 }
             }
+        }
+    }
+}
+
+/// Follow the pointer. The control below it gets the action.
+pub fn ViewState.move_action_drag(mut s: ViewState, x: f32, y: f32) {
+    let .Some(old) = s.action_drag else { return }
+    let next = old.clone()
+    if next.x == 0.0 && next.y == 0.0 {
+        next.x = x
+        next.y = y
+    }
+    if !next.has_moved && std.f32.abs(x - next.x) + std.f32.abs(y - next.y) < DRAG_START_PT {
+        s.action_drag = .Some(move next)
+        return
+    }
+    next.has_moved = true
+    next.x = x
+    next.y = y
+    next.over = s.control_at(x, y)
+    if next.over is .Some(cid) {
+        let is_group = match s.kind_description(next.kind) { .Some(kd) => kd.knob_group, .None => false }
+        if is_group && cid.kind != .Knob { next.over = .None }
+    }
+    s.action_drag = .Some(move next)
+}
+
+/// Message after an action went to a control.
+pub fn ViewState.tell_assigned(mut s: ViewState, cid: oc.core.ControlId, kind: str, gesture: str) {
+    let name = match s.kind_description(kind) { .Some(kd) => kd.name.clone(), .None => kind.clone() }
+    s.tell("${display_control_label(cid)} gets “${name}” for ${gesture}")
+}
+
+/// Give an action to the first gesture of a control, as one step of the history. The new action
+/// has the default settings, so the sheet opens if there are any.
+pub fn ViewState.drop_action(mut s: ViewState, kind: str, over: Option<oc.core.ControlId>) {
+    let .Some(cid) = over else {
+        // The library shows again, so that the user can try again.
+        return
+    }
+    let .Some(kd) = s.kind_description(kind) else { return }
+    let is_group = kd.knob_group
+    let has_form = !kd.fields.is_empty()
+    s.library_for = .None
+    s.close_all_modals()
+    s.select_control(cid)
+    let gesture: oc.engine.GestureKind = if is_group { .Push } else { match cid.kind { .Key => .Press, .Knob => .TurnRight, .BarPanel => .Tap, .TouchBar => return } }
+    let first = s.pending_commands.len()
+    if cid.kind == .Knob && !is_group { s.set_turn_apart(cid, false) }
+    let _changed = s.choose_kind(ActionPath.root(cid, gesture), kind)
+    let parts: Vec<oc.engine.Command> = []
+    let kept: Vec<oc.engine.Command> = []
+    let queued = std.mem.replace(mut s.pending_commands, [])
+    let i = 0u64
+    for cmd in move queued {
+        if i < first { kept.push(move cmd) } else { add_parts(mut parts, move cmd) }
+        i += 1u64
+    }
+    s.pending_commands = move kept
+    if !parts.is_empty() { queue_at_place(mut s, .Group { name: "Drop Action", commands: move parts }) }
+    s.set_open_card(cid, .Some(gesture))
+    s.tell_assigned(cid, kind, if is_group { "Functions" } else if cid.kind == .Knob { "Turn" } else { gesture_display_name(gesture) })
+    if has_form && s.modal == .None { s.open_modal(.ActionDetails) }
+}
+
+/// The commands of a group, without the group and its place.
+priv fn add_parts(mut out: Vec<oc.engine.Command>, move cmd: oc.engine.Command) {
+    match move cmd {
+        .AtPlace { place: _, commands } | .Group { name: _, commands } => for c in commands { add_parts(mut out, c.clone()) },
+        other => out.push(move other),
+    }
+}
+
+/// Chip at the pointer with the thing in the drag.
+pub fn draw_action_chip(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let .Some(drag) = s.action_drag else { return }
+    if !drag.has_moved { return }
+    let .Some(kd) = s.kind_description(drag.kind) else { return }
+    draw_drag_chip(mut v, p, mode, drag.x, drag.y) { mut v =>
+        let txt = text_style(mut v, p.text_primary.to_ui(), font_label())
+        draw_kind_tile(mut v, s, p, kd)
+        v.text("n", kd.name, txt)
+    }
+}
+
+pub fn draw_drag_chip(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let chip = v.style(ui.Style {
+        bg: .Some(p.glass_modal.to_ui()),
+        border: .Some(p.studio_panel_line.to_ui()),
+        border_w: HAIRLINE,
+        radius: RADIUS_CARD,
+        shadow_blur: SPACE_16,
+        shadow_dy: SPACE_6,
+        shadow_alpha: panel_shadow_alpha(mode),
+        pad: ui.Insets.xy(SPACE_8, SPACE_4),
+    })
+    v.stack("drag_chip", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v =>
+        placed(mut v, "at", x + CHIP_OFFSET, y + CHIP_OFFSET) { mut v =>
+            v.row("chip", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center, style: chip }, body)
         }
     }
 }

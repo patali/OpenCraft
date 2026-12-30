@@ -1,4 +1,4 @@
-/// The floating toolbar, and the messages and live input at the lower edge.
+/// The floating toolbar.
 namespace oc.app
 
 priv const PAGES_SHOWN: u64 = 6u64
@@ -19,8 +19,10 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
     let pad = ui.Insets { left: z.pt(BAR_PAD - 5.0), top: 0.0, right: z.pt(BAR_PAD - 5.0), bottom: 0.0, specified: true }
 
     v.row("toolbar", ui.Box { w: .Hug, h: z.fixed(BAR_H), gap: z.pt(BAR_GAP), align: .Center, pad, style: bar }) { mut v =>
+        studio_glyph(mut v, p, z, "sidebar", "sidebar.left", GLYPH_GEAR, if s.shell.panes.sidebar_visible { "Hide the sidebar" } else { "Show the sidebar" }, true, .ToggleSidebar)
         v.row("profile", ui.Box { w: .Hug, h: z.fixed(CELL_H), gap: z.pt(5.0), align: .Center, style: hover }) { mut v =>
             v.on_click(.OpenProfileSwitcher)
+            oc_tooltip(mut v, "${s.active_profile_name()} · ${s.pages.len()} ${if s.pages.len() == 1u64 { "page" } else { "pages" }}")
             v.text("n", s.active_profile_name(), name)
             oc_symbol(mut v, "c", "chevron.down", z.pt(GLYPH), GLYPH_SMALL * z.f, 1u8, p.studio_quiet.to_ui())
         }
@@ -44,15 +46,25 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
                 let first = if s.location.page >= PAGES_SHOWN { s.location.page + 1u64 - PAGES_SHOWN } else { 0u64 }
                 studio_track(mut v, p, z, "track", .Hug) { mut v =>
                     for i in first..std.num.min(count, first + PAGES_SHOWN) {
-                        studio_segment(mut v, p, mode, z, "pg_${i}", s.pages[i], s.location.page == i, false, .SelectPageIndex { index: i })
+                        studio_segment(mut v, p, mode, z, "pg_${i}", s.page_name(i), s.location.page == i, false, .SelectPageIndex { index: i })
                     }
-                    if count > PAGES_SHOWN { studio_segment(mut v, p, mode, z, "more", "…", false, false, .FindPage) }
+                    if count > PAGES_SHOWN { studio_segment(mut v, p, mode, z, "more", "…", false, false, .ShowAllPages) }
                 }
-                studio_glyph(mut v, p, z, "add_page", "plus", GLYPH, .OpenAddPage)
+                if count > PAGES_SHOWN {
+                    let page = s.location.page
+                    studio_glyph(mut v, p, z, "previous", "chevron.left", GLYPH, "Previous page", page > 0u64, .SelectPageIndex { index: page.saturating_sub(1u64) })
+                    studio_glyph(mut v, p, z, "next", "chevron.right", GLYPH, "Next page", page + 1u64 < count, .SelectPageIndex { index: page + 1u64 })
+                }
+                studio_glyph(mut v, p, z, "add_page", "plus", GLYPH, "Add a page", true, .AddPage)
             }
+        }
+        v.row("history", ui.Box { w: .Hug, h: .Hug, gap: z.pt(2.0), align: .Center }) { mut v =>
+            studio_glyph(mut v, p, z, "undo", "arrow.uturn.backward", GLYPH, step_title("Undo", s.undo_label), s.undo_label is .Some(_), .Undo)
+            studio_glyph(mut v, p, z, "redo", "arrow.uturn.forward", GLYPH, step_title("Redo", s.redo_label), s.redo_label is .Some(_), .Redo)
         }
         v.row("search", ui.Box { w: z.fixed(SEARCH_W), h: z.fixed(CELL_H), align: .Center, justify: .SpaceBetween, style: search }) { mut v =>
             v.on_click(.OpenPalette)
+            oc_tooltip(mut v, PALETTE_LABEL)
             v.row("l", ui.Box { w: .Hug, h: .Hug, gap: z.pt(5.0), align: .Center }) { mut v =>
                 oc_symbol(mut v, "g", "magnifyingglass", z.pt(GLYPH + 2.0), GLYPH * z.f, 1u8, p.studio_quiet.to_ui())
                 v.text("t", "Search…", quiet)
@@ -61,7 +73,8 @@ pub fn draw_toolbar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMo
         }
         v.row("end", ui.Box { w: .Hug, h: .Hug, gap: z.pt(7.0), align: .Center }) { mut v =>
             draw_status_chip(mut v, s, p, z)
-            studio_glyph(mut v, p, z, "settings", "gearshape", GLYPH_GEAR, .OpenSettings { pane: s.shell.settings_pane })
+            studio_glyph(mut v, p, z, "settings", "gearshape", GLYPH_GEAR, "Settings", true, .OpenSettings { pane: s.shell.settings_pane })
+            studio_glyph(mut v, p, z, "inspector", "rectangle.bottomthird.inset.filled", GLYPH_GEAR, if s.shell.panes.inspector_visible { "Hide the inspector" } else { "Show the inspector" }, true, .ToggleInspector)
         }
     }
 }
@@ -75,7 +88,7 @@ priv fn draw_status_chip(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studi
     } else if s.connected {
         ("Connected", p.success_fill, p.status_text)
     } else {
-        ("Offline", p.text_tertiary, p.studio_quiet)
+        ("Not connected", p.text_tertiary, p.studio_quiet)
     }
     let chip = v.style(ui.Style {
         bg: .Some(if is_on { p.status_fill.to_ui() } else { p.studio_track.to_ui() }),
@@ -89,70 +102,8 @@ priv fn draw_status_chip(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studi
     let dot_st = v.style(ui.Style { bg: .Some(dot.to_ui()), corners: .Circle })
     v.row("status", ui.Box { w: .Hug, h: z.fixed(CHIP_H), gap: z.pt(5.0), align: .Center, style: chip }) { mut v =>
         v.on_click(.SelectDevice)
+        oc_tooltip(mut v, if is_on { "Live on the device" } else if s.no_device_mode { "OpenCraft uses no device now" } else { "Connect the device with a USB cable. If VSD Craft runs, quit it." })
         v.rect("d", ui.Box { w: z.fixed(5.0), h: z.fixed(5.0), style: dot_st })
         v.text("t", label, txt)
-    }
-}
-
-/// Frosted dismissible problem and status notice pills floating above the bottom edge.
-pub fn draw_problems(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
-    if s.problems.is_empty() && s.status_notice is .None { return }
-    let prob_st = v.style(ui.Style {
-        bg: .Some(p.destructive_tint.to_ui()),
-        border: .Some(p.destructive_line.to_ui()),
-        border_w: WIDTH_BORDER,
-        radius: RADIUS_GLASS_CARD,
-        corners: .Squircle,
-        glass: .Surface,
-        glass_rim: .Some(glass_rim_pill(mode)),
-        pad: ui.Insets.xy(SPACE_12, SPACE_6),
-    })
-    let notice_st = v.style(ui.Style {
-        bg: .Some(p.accent_tint.to_ui()),
-        border: .Some(p.accent_line.to_ui()),
-        border_w: WIDTH_BORDER,
-        radius: RADIUS_GLASS_CARD,
-        corners: .Squircle,
-        glass: .Surface,
-        glass_rim: .Some(glass_rim_pill(mode)),
-        pad: ui.Insets.xy(SPACE_12, SPACE_6),
-    })
-    let prob_txt = text_style(mut v, p.destructive_text.to_ui(), font_help())
-    let note_txt = text_style(mut v, p.text_primary.to_ui(), font_help())
-
-    v.col("messages", ui.Box { w: z.fixed(CARDS_W), h: .Hug, gap: SPACE_6 }) { mut v =>
-        if s.status_notice is .Some(note) {
-            v.row("notice", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: notice_st }) { mut v =>
-                v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-                    oc_symbol(mut v, "ic", "info.circle.fill", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.accent_text.to_ui())
-                    v.text("t", note, note_txt)
-                }
-                oc_button(mut v, p, "dismiss_n", "Dismiss", .Ghost, true, .ClearNotice)
-            }
-        }
-        for i in 0u64..s.problems.len() {
-            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: prob_st }) { mut v =>
-                v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-                    oc_symbol(mut v, "ic", "exclamationmark.triangle.fill", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.destructive_text.to_ui())
-                    v.text("t", s.problems[i], prob_txt)
-                }
-                oc_button(mut v, p, "dismiss", "Dismiss", .Ghost, true, .DismissProblem { index: i })
-            }
-        }
-    }
-}
-
-/// Live-only centered floating telemetry pill (renders nothing when idle to keep the studio serene).
-pub fn draw_status_bar(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let .Some(li) = s.last_input else { return }
-    let pill_st = oc_glass_pill_style(mut v, p, mode, ui.Insets.xy(SPACE_12, SPACE_2))
-    let acc_st = text_style(mut v, p.accent_text.to_ui(), font_help())
-    let rep = if li.count > 1u32 { " ×${li.count}" } else { "" }
-
-    v.row("status_bar", ui.Box { w: .Fill, h: .Fixed { pt: TELEMETRY_PILL_HEIGHT }, align: .Center, justify: .Center }) { mut v =>
-        v.row("sb_live", ui.Box { w: .Hug, h: .Fixed { pt: TELEMETRY_PILL_HEIGHT }, gap: SPACE_6, align: .Center, style: pill_st }) { mut v =>
-            oc_symbol(mut v, "wave", "waveform.path", SYMBOL_BOX_SM, TEXT_CAPTION, 2u8, p.accent_text.to_ui())
-            v.text("li", "${display_control_label(li.control)} · ${li.gesture_name}${rep}", acc_st)
-        }
     }
 }

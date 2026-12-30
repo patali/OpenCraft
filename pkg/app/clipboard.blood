@@ -1,0 +1,74 @@
+/// Copy, Paste, Clear and the move of a control, with the messages of each one.
+namespace oc.app
+
+pub const SELECT_FIRST: str = "Select a control first"
+
+/// The control that the clipboard commands are for. The page, the device and the touch bar have none.
+pub fn ViewState.clipboard_control(s: ViewState) -> Option<oc.core.ControlId> {
+    if s.scope != .Control { return .None }
+    match s.selected_control { .Some(cid) if cid.kind != .TouchBar => .Some(cid), _ => .None }
+}
+
+/// The display of a control. A knob has the panel that shows its state.
+pub fn shown_surface(cl: oc.engine.ControlLayout) -> Option<oc.core.SurfaceId> {
+    match cl.surface { .Some(own) => .Some(own), .None => cl.feedback_surface }
+}
+
+/// The control has an appearance or an action on the shown page. The panel that shows the state of
+/// a knob is a part of the knob.
+pub fn ViewState.has_content(s: ViewState, cid: oc.core.ControlId) -> bool {
+    let .Some(cl) = s.control_layout(cid) else { return false }
+    let surface = shown_surface(cl)
+    let panel: Option<oc.core.ControlId> = if cl.surface is .None {
+        match surface { .Some(sid) => s.control_of_surface(sid), .None => .None }
+    } else {
+        .None
+    }
+    if surface is .Some(sid) {
+        if s.surface_entry_idx(sid) is .Some(i) { if !s.surfaces[i].state.content.is_empty() { return true } }
+    }
+    for b in s.bindings { if b.binding.control == cid || panel == .Some(b.binding.control) { return true } }
+    false
+}
+
+/// Paste the copy of a control on the selected control, or say why that is not possible.
+pub fn ViewState.paste_control(mut s: ViewState) {
+    let .Some(cid) = s.clipboard_control() else {
+        s.tell(SELECT_FIRST)
+        return
+    }
+    match s.clipboard_kind {
+        .None => s.tell("Copy a control first"),
+        .Some(kind) => if kind == cid.kind {
+            queue_at_place(mut s, .PasteControl { control: cid })
+        } else {
+            s.tell("You can paste a ${kind.name()} only on a ${kind.name()}")
+        },
+    }
+}
+
+/// Move a key to an empty key, or swap it with a key that has content.
+pub fn ViewState.move_key(mut s: ViewState, from: oc.core.ControlId, to: oc.core.ControlId) {
+    let (a, b) = (display_control_label(from), display_control_label(to))
+    s.tell(if s.has_content(to) { "${a} and ${b} are swapped" } else { "${a} moves to ${b}" })
+    queue_at_place(mut s, .MoveControl { from, to })
+    s.select_control(to)
+}
+
+/// Move the selected key by one place of the grid.
+pub fn ViewState.move_key_by(mut s: ViewState, drow: i64, dcol: i64) {
+    let key: Option<oc.core.ControlId> = match s.clipboard_control() { .Some(cid) if cid.kind == .Key => .Some(cid), _ => .None }
+    let .Some(from) = key else {
+        s.tell("Select a key face first")
+        return
+    }
+    let name = display_control_label(from)
+    if !s.has_content(from) {
+        s.tell("${name} has nothing to move")
+        return
+    }
+    match s.key_beside(drow, dcol) {
+        .Some(to) => s.move_key(from, to),
+        .None => s.tell("${name} has no key ${if drow < 0 { "above" } else if drow > 0 { "below" } else if dcol < 0 { "at its left" } else { "at its right" }}"),
+    }
+}

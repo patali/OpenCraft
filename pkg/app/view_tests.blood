@@ -41,7 +41,6 @@ priv fn make_sample_state() -> ViewState {
         .DeviceSettings(oc.engine.DeviceSettings.defaults(desc.settings)),
         100u64,
     )
-    s.icon_names = ["globe", "mail", "play", "volume-2"]
     s.installed_apps = [InstalledApp { name: "Safari", bundle_id: "com.apple.Safari", path: "/Applications/Safari.app" }]
     s.pending_commands.clear()
     s
@@ -145,6 +144,13 @@ test "drag-and-drop, grid move, file dialogs, login toggle, icon grid, and steps
         s.select_control(k0)
         s.pending_commands.clear()
         cmds = update(mut s, .MoveSelectedKey { drow: 0, dcol: 1 }, move cmds)
+        assert s.pending_commands.is_empty()
+        assert s.status_message == .Some("Key 1 has nothing to move")
+        for k in [key0, key1] {
+            if k is .Some(cid) { bind(mut s, cid, .Press, oc.engine.Action.new("open_app")) }
+        }
+        cmds = update(mut s, .MoveSelectedKey { drow: 0, dcol: 1 }, move cmds)
+        assert s.status_message == .Some("Key 1 and Key 2 are swapped")
         assert s.pending_commands.len() == 1u64
         assert s.selected_control == key1
     }
@@ -153,7 +159,8 @@ test "drag-and-drop, grid move, file dialogs, login toggle, icon grid, and steps
     if key0 is .Some(k0) && key1 is .Some(k1) {
         s.pending_commands.clear()
         cmds = update(mut s, .DragControlStart { id: k1 }, move cmds)
-        cmds = update(mut s, .DragControlMove { id: k1, dcol: -1, drow: 0 }, move cmds)
+        let (x, y) = middle_of(s, k0)
+        cmds = update(mut s, .DragControlMove { x, y }, move cmds)
         assert s.drag_target_control == .Some(k0)
         cmds = update(mut s, .DragControlEnd, move cmds)
         assert s.pending_commands.len() == 1u64
@@ -244,6 +251,20 @@ test "no literal ui.Color constructors exist outside theme.blood" {
     }
 }
 
+/// Point of the window in the middle of a key.
+priv fn middle_of(s: ViewState, cid: oc.core.ControlId) -> (f32, f32) {
+    let rig = deck_rig(s.theme_mode)
+    let z = studio_of(s, s.view_size.w, s.view_size.h)
+    let .Some(layout) = s.layout else { return (0.0, 0.0) }
+    for sl in layout.surfaces {
+        if s.control_of_surface(sl.id) != .Some(cid) { continue }
+        let .Some(slot) = surface_slot(layout, sl.id, rig) else { continue }
+        let y = slot.row.y + slot.row.h * 0.5
+        return (z.mid_x + slot.u * rig.scale_at(y) * z.f, z.deck_y + y * z.f)
+    }
+    (0.0, 0.0)
+}
+
 priv fn click(mut scene: ui.Scene<Msg>, mut s: ViewState, mut sh: ui.FakeShell, x: f32, y: f32) {
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -294,16 +315,13 @@ test "a click on a page in the sidebar shows that page" {
     let sh = ui.FakeShell {}
     let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let list = ui.key("root").child("shell").child("workspace").child("sidebar").child("sb_scroll").child("sec_pages").child("pages_list")
-    let rect = scene.rect_of(list)
-    assert rect is .Some(_)
-    if rect is .Some(r) {
-        s.pending_commands.clear()
-        click(mut scene, mut s, mut sh, r.x + SPACE_24, r.y + r.h - HEIGHT_CONTROL * 0.5)
-        assert s.scope == .Page
-        assert s.drag_page is .None
-        assert s.pending_commands.len() == 1u64
-    }
+    let row = ui.key("root").child("shell").child("workspace").child("sidebar").child("tree").child("page_1")
+    let .Some(r) = scene.rect_of(row) else { assert false; return }
+    s.pending_commands.clear()
+    click(mut scene, mut s, mut sh, r.x + SPACE_24, r.y + r.h * 0.5)
+    assert s.scope == .Page
+    assert s.drag_page is .None
+    assert s.pending_commands == [oc.engine.Command.SelectPage { page: 1u64 }]
 }
 
 test "drawn keys stay apart and inside the pocket of the deck" {

@@ -1,0 +1,232 @@
+/// Icons of the icon set and of the applications: which ones the window needs, and their textures.
+namespace oc.app
+
+/// Rows of the icon picker that have textures: the visible rows, and some more.
+const ICON_ROWS_READY: u64 = 14u64
+/// The loop paints the window between two groups of new icons.
+const ICONS_PER_TURN: u64 = 48u64
+const APP_ICONS_PER_TURN: u64 = 8u64
+const APP_ICON_PX: u32 = 64u32
+
+/// Row of the icon picker: the title of a category, or icons.
+@derive(Eq, Show)
+pub enum IconRow { Title(str), Icons(Vec<str>) }
+
+/// Distance between the tops of two rows of the icon picker.
+pub fn icon_row_height() -> f32 { ICON_CELL_HEIGHT + SPACE_6 }
+
+priv fn add_icon_rows(mut out: Vec<IconRow>, names: [str]) {
+    let from = 0u64
+    while from < names.len() {
+        let end = std.num.min(from + ICON_GRID_COLUMNS, names.len())
+        out.push(.Icons(names[from..end].to_vec()))
+        from = end
+    }
+}
+
+/// Rows and count of the icons for a tab and a search text. Without a search text, all icons show
+/// in the groups of their categories.
+pub fn icon_rows(set: oc.engine.IconSet, is_recent: bool, query: str, recent: [str]) -> (Vec<IconRow>, u64) {
+    let out: Vec<IconRow> = []
+    if !is_recent && query.trim().is_empty() {
+        for c in 0u64..set.categories.len() {
+            let names: Vec<str> = []
+            for ic in set.icons { if ic.category == c { names.push(ic.name.clone()) } }
+            if names.is_empty() { continue }
+            out.push(.Title(set.categories[c].title.clone()))
+            add_icon_rows(mut out, names)
+        }
+        return (out, set.icons.len())
+    }
+    let found: Vec<str> = []
+    for i in set.search(query, 0u64) { found.push(set.icons[i].name.clone()) }
+    let names: Vec<str> = if is_recent {
+        let kept: Vec<str> = []
+        for r in recent { for f in found { if f == r { kept.push(f.clone()); break } } }
+        kept
+    } else {
+        found
+    }
+    add_icon_rows(mut out, names)
+    (out, names.len())
+}
+
+/// "1,818 icons".
+pub fn icon_count_text(count: u64) -> str {
+    if count == 1u64 { return "1 icon" }
+    if count < 1000u64 { return "${count} icons" }
+    let rest = "${count % 1000u64}"
+    "${count / 1000u64},${"000"[0u64..3u64 - rest.len()]}${rest} icons"
+}
+
+/// The rows of the icon picker that the pointer can reach before the next turn of the loop.
+pub fn ViewState.ready_icon_rows(s: ViewState) -> (u64, u64) {
+    let first = std.num.min(s.icon_first_row.saturating_sub(2u64), s.icon_rows.len())
+    (first, std.num.min(first + ICON_ROWS_READY, s.icon_rows.len()))
+}
+
+/// Icons of the open sheet, each one with its colour.
+pub fn ViewState.wanted_icons(s: ViewState) -> Vec<(str, u32)> {
+    let out: Vec<(str, u32)> = []
+    match s.modal {
+        .IconPicker => {
+            let (first, end) = s.ready_icon_rows()
+            let mark = s.face_icon_name()
+            for r in first..end {
+                if s.icon_rows[r] is .Icons(names) {
+                    for n in names { out.push((n.clone(), if mark == .Some(n.clone()) { SELECTED_ICON_INK } else { s.icon_ink() })) }
+                }
+            }
+        },
+        .Palette | .ActionLibrary | .ActionDetails => for kd in s.kinds {
+            if kd.icon is .Some(name) { out.push((name.clone(), s.palette().text_on_tile.hex)) }
+        },
+        .KeyDesign => if s.face_icon_name() is .Some(name) { out.push((name, s.icon_ink())) },
+        _ => {},
+    }
+    out
+}
+
+/// Name of the icon of the edited face.
+pub fn ViewState.face_icon_name(s: ViewState) -> Option<str> {
+    match face_of(s) { .Some(face) => match face.icon { .Some(ic) if face.image is .None => .Some(ic.name.clone()), _ => .None }, .None => .None }
+}
+
+/// Colour of the icons in the picker. The icons of a face without a colour are white.
+pub fn ViewState.icon_ink(s: ViewState) -> u32 { s.selected_icon_color }
+
+/// Applications whose icon the open sheet shows.
+priv fn ViewState.wanted_app_paths(s: ViewState) -> Vec<str> {
+    let out: Vec<str> = []
+    match s.modal {
+        .ApplicationPicker => for ap in s.installed_apps { if s.app_matches(ap) { out.push(ap.path.clone()) } },
+        .ProfileSheet => if s.profile_entry(s.modal_target_profile) is .Some(pe) {
+            for link in pe.applications { if s.app_with_bundle(link.bundle_id) is .Some(ap) { out.push(ap.path.clone()) } }
+        },
+        .ActionDetails => if s.sheet_path() is .Some(at) {
+            if s.action_of(at) is .Some(a) {
+                for pair in a.settings {
+                    if pair.1 is .Text(t) { if s.app_of_text(t) is .Some(ap) { out.push(ap.path.clone()) } }
+                }
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+pub fn ViewState.app_matches(s: ViewState, ap: InstalledApp) -> bool {
+    text_matches(s.app_query, ap.name) || text_matches(s.app_query, ap.bundle_id)
+}
+
+pub fn ViewState.app_with_bundle(s: ViewState, bundle_id: str) -> Option<view InstalledApp> from { s } {
+    for i in 0u64..s.installed_apps.len() {
+        if !bundle_id.is_empty() && s.installed_apps[i].bundle_id.lower() == bundle_id.lower() { return .Some(s.installed_apps[i]) }
+    }
+    .None
+}
+
+/// The application that a path, a name or a bundle identifier in an action names.
+pub fn ViewState.app_of_text(s: ViewState, text: str) -> Option<view InstalledApp> from { s } {
+    if text.is_empty() { return .None }
+    for i in 0u64..s.installed_apps.len() {
+        let ap = s.installed_apps[i]
+        if ap.path == text || ap.bundle_id == text || ap.name == text { return .Some(s.installed_apps[i]) }
+    }
+    .None
+}
+
+pub fn ViewState.app_icon(s: ViewState, path: str) -> Option<u32> {
+    for pair in s.app_icons { if pair.0 == path && pair.1 != 0u32 { return .Some(pair.1) } }
+    .None
+}
+
+/// The icon of an application, or the first letter of its name.
+pub fn draw_app_icon(mut v: ui.View<Msg>, s: ViewState, p: Palette, path: str, name: str) {
+    if s.app_icon(path) is .Some(tex) {
+        v.image("app", ui.Size { w: WIDTH_APP_ICON, h: WIDTH_APP_ICON }, ui.ImageId { raw: tex })
+        return
+    }
+    let tile = v.style(ui.Style { bg: .Some(p.studio_tile.to_ui()), radius: RADIUS_SEGMENT })
+    let txt = text_style(mut v, p.text_secondary.to_ui(), font_label())
+    v.row("app", ui.Box { w: .Fixed { pt: WIDTH_APP_ICON }, h: .Fixed { pt: WIDTH_APP_ICON }, align: .Center, justify: .Center, style: tile }) { mut v =>
+        v.text("l", if name.is_empty() { "?" } else { shortened(name, 1u64).upper()[0u64..1u64] }, txt)
+    }
+}
+
+/// Upload the icons that the open sheet needs and that have no texture. True if there are new ones.
+priv fn upload_icons(mut s: ViewState, icons: oc.engine.IconSet, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let uploaded = 0u64
+    for want in s.wanted_icons() {
+        if uploaded >= ICONS_PER_TURN { break }
+        if s.has_icon_slot(want.0, want.1) { continue }
+        let tex = 0u32
+        if icons.get(want.0) is .Some(ic) {
+            if oc.engine.draw_icon_rgba(ic, 40u32, rgb_of_hex(want.1)) is .Some(img) {
+                tex = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()).raw
+            }
+        }
+        // An icon that has no drawing keeps an empty slot, so that the loop does not try again.
+        s.icon_thumbs.push(IconThumbSlot { name: want.0.clone(), color_hex: want.1, tex_id: tex })
+        uploaded += 1u64
+    }
+    uploaded > 0u64
+}
+
+priv fn ViewState.has_icon_slot(s: ViewState, name: str, hex: u32) -> bool {
+    for slot in s.icon_thumbs { if slot.name == name && slot.color_hex == hex { return true } }
+    false
+}
+
+/// Upload the icons of the applications that the open sheet shows. True if there are new ones.
+priv fn upload_app_icons(mut s: ViewState, mut sh: ui.Window) -> bool needs { ui.WindowHost, oc.sys.Native } {
+    let uploaded = 0u64
+    for path in s.wanted_app_paths() {
+        if uploaded >= APP_ICONS_PER_TURN { break }
+        let is_known = for pair in s.app_icons { if pair.0 == path { break true } } else { false }
+        if is_known { continue }
+        let side = APP_ICON_PX.to_u64()
+        let tex: u32 = match oc.sys.file_icon(path, APP_ICON_PX) {
+            .Some(px) => sh.upload_image(px.view_of(), side, side).raw,
+            .None => 0u32,
+        }
+        s.app_icons.push((path.clone(), tex))
+        uploaded += 1u64
+    }
+    uploaded > 0u64
+}
+
+priv fn release_icons(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost } {
+    let slots = std.mem.replace(mut s.icon_thumbs, [])
+    for slot in slots { if slot.tex_id != 0u32 { sh.release_image(ui.ImageId { raw: slot.tex_id }) } }
+    let apps = std.mem.replace(mut s.app_icons, [])
+    for pair in apps { if pair.1 != 0u32 { sh.release_image(ui.ImageId { raw: pair.1 }) } }
+}
+
+/// Bring the rows of the icon picker to its search text and its place. True if they changed.
+priv fn show_icon_rows(mut s: ViewState, set: oc.engine.IconSet, scene: ui.Scene<Msg>) -> bool {
+    if s.modal != .IconPicker {
+        s.icon_rows_of = .None
+        return false
+    }
+    let key = "${icon_grid_id(s)} ${s.shell.recent_icons.len()} ${if s.icon_tab_recent { std.text.join(s.shell.recent_icons, " ") } else { "" }}"
+    let first = std.f32.floor(scene.scroll_of(icon_grid_id(s)) / icon_row_height()).to_u64()
+    let has_moved = first != s.icon_first_row
+    s.icon_first_row = first
+    if s.icon_rows_of == .Some(key.clone()) { return has_moved }
+    let (rows, count) = icon_rows(set, s.icon_tab_recent, s.icon_query, s.shell.recent_icons)
+    s.icon_rows = move rows
+    s.icon_count = count
+    s.icon_rows_of = .Some(move key)
+    true
+}
+
+/// Scroll the open list so that its selected row is visible. True if the list moved.
+priv fn reveal_row(mut s: ViewState, mut scene: ui.Scene<Msg>) -> bool {
+    let .Some(index) = std.mem.replace(mut s.reveal_row, .None) else { return false }
+    let (list, row) = picker_row_ids(s, index)
+    let (Option.Some(area), Option.Some(at)) = (scene.rect_of(list), scene.rect_of(row)) else { return false }
+    let dy = if at.y < area.y { at.y - area.y } else if at.y + at.h > area.y + area.h { at.y + at.h - area.y - area.h } else { return false }
+    let .Some(range) = scene.scroll_range(area.x + area.w * 0.5, area.y + area.h * 0.5) else { return false }
+    scene.eph.scroll_by(list, dy, range.most, scene.now_ns)
+}

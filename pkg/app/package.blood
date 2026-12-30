@@ -16,4 +16,6 @@ Package {
         Dep { name: "toml", source: .Blood }
         Dep { name: "fuzzy", source: .Blood }
     ]
+    // The function that macOS calls while it runs its own loop.
+    ffi: Ffi { symbols: ["oc_app_live_tick"] }
 }

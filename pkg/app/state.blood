@@ -18,6 +18,19 @@ pub struct LastInput {
     gesture_name: str,
     count: u32,
     at_ns: u64,
+    /// Local time of the input, for a line that is not new.
+    clock: str,
+    is_old: bool,
+}
+
+/// Action of the library in a drag.
+pub struct ActionDrag {
+    kind: str,
+    x: f32,
+    y: f32,
+    /// A press that does not move is a click.
+    has_moved: bool,
+    over: Option<oc.core.ControlId>,
 }
 
 /// Uploaded GPU image slot tracking for one surface or background texture.
@@ -63,6 +76,8 @@ pub enum HostRequest {
     ShowFile { path: str },
     CopyDiagnostics,
     OpenLink { url: str },
+    /// Show the menu of a thing at the pointer.
+    ShowMenu { target: MenuTarget },
 }
 
 /// Modal or popover currently open in the main window.
@@ -82,13 +97,8 @@ pub enum ActiveModal {
     KeyDesign,
     ActionDetails,
     ActionLibrary,
-    AddPage,
-    RenamePage,
-    AddFolder,
-    RenameFolder,
-    AddProfile,
-    RenameProfile,
     FirstStart,
+    Permission,
 }
 
 /// What the inspector is currently focused on.
@@ -205,6 +215,22 @@ pub struct ViewState {
     redo_label: Option<str> = .None,
     clipboard_kind: Option<oc.core.ControlKind> = .None,
 
+    /// Pages of the active profile are hidden in the sidebar.
+    pages_hidden: bool = false,
+    name_edit: Option<NameEdit> = .None,
+    /// Message at the lower edge for a short time, and the count of the messages.
+    status_message: Option<str> = .None,
+    message_count: u64 = 0u64,
+    /// The window asks for the Accessibility permission one time in each run.
+    asked_permission: bool = false,
+    /// Name of the action that needs the permission.
+    permission_kind: str = "",
+    tooltip: Option<Tooltip> = .None,
+    /// What the rows of the last menu at the pointer do.
+    menu_msgs: Vec<Msg> = [],
+    /// Messages from the menus of macOS, for the window.
+    shell_msgs: Vec<Msg> = [],
+
     // Shell settings and resolved appearance.
     shell: ShellSettings = ShellSettings.defaults(),
     shell_dirty: bool = false,
@@ -222,8 +248,6 @@ pub struct ViewState {
     icon_tab_recent: bool = false,
     app_query: str = "",
     font_query: str = "",
-    modal_input: str = "",
-    modal_target_index: u64 = 0u64,
     modal_target_profile: str = "",
     /// Sheets below the open sheet. A picker goes back to the sheet that opened it.
     modal_below: Vec<ActiveModal> = [],
@@ -242,8 +266,6 @@ pub struct ViewState {
     /// Count of the questions to the engine. It gives each question its number.
     request_count: u64 = 0u64,
     profile_reads: Vec<(u64, str)> = [],
-    /// Field that gets the folder that the user makes now.
-    folder_for: Option<(ActionPath, str)> = .None,
     folder_seed: u64 = 0u64,
     /// Hotkey field that waits for a key.
     recording: Option<(ActionPath, str)> = .None,
@@ -266,7 +288,19 @@ pub struct ViewState {
     notices_path: Option<str> = .None,
 
     // Data catalogs loaded once from assets / OS.
-    icon_names: Vec<str> = [],
+    /// Rows of the icon picker for its tab and its search text, and the count of their icons.
+    icon_rows: Vec<IconRow> = [],
+    icon_count: u64 = 0u64,
+    /// Search that `icon_rows` shows.
+    icon_rows_of: Option<str> = .None,
+    /// First visible row of the icon picker. Only the visible icons have textures.
+    icon_first_row: u64 = 0u64,
+    /// Textures of the icons of the applications, by path.
+    app_icons: Vec<(str, u32)> = [],
+    /// Row of the open list that must be visible after the next frame.
+    reveal_row: Option<u64> = .None,
+    /// Selected row of a picker with a list.
+    picker_cursor: u64 = 0u64,
     starters: Vec<StarterOption> = [],
     installed_apps: Vec<InstalledApp> = [],
     apps_loaded: bool = false,
@@ -297,18 +331,51 @@ pub struct ViewState {
     preview_of: Option<oc.core.SurfaceId> = .None,
     // Drag-and-drop state for canvas keys and sidebar pages.
     drag_control: Option<oc.core.ControlId> = .None,
+    /// Pointer of the drag of a key, in points of the window. `None` until it moves.
+    drag_at: Option<(f32, f32)> = .None,
+    /// Size of the content of the window.
+    view_size: ui.Size = ui.Size { w: 0.0, h: 0.0 },
     drag_target_control: Option<oc.core.ControlId> = .None,
+    action_drag: Option<ActionDrag> = .None,
     drag_page: Option<u64> = .None,
     drag_target_page: Option<u64> = .None,
-    // Set when `draw` detects a click that asks to copy text to clipboard / open settings.
-    status_notice: Option<str> = .None,
 }
 
 pub fn ViewState.new() -> ViewState {
     ViewState {
         location: oc.engine.Location { page: 0u64, open: [] },
         shell: ShellSettings {},
+        view_size: ui.Size { w: WINDOW_WIDTH, h: WINDOW_HEIGHT },
     }
+}
+
+/// Show a message at the lower edge.
+pub fn ViewState.tell(mut s: ViewState, text: str) {
+    s.status_message = .Some(text.clone())
+    s.message_count += 1u64
+}
+
+/// The panel that shows the state of the selected knob.
+pub fn ViewState.feedback_panel_of_knob(s: ViewState) -> Option<oc.core.SurfaceId> {
+    let .Some(cid) = s.clipboard_control() else { return .None }
+    match s.control_layout(cid) { .Some(cl) if cl.surface is .None => cl.feedback_surface, _ => .None }
+}
+
+/// The last input is not "now" after some seconds. True if the line changed.
+pub fn ViewState.age_last_input(mut s: ViewState, now_ns: u64) -> bool {
+    let .Some(li) = s.last_input else { return false }
+    if li.is_old || now_ns < li.at_ns + INPUT_NOW_NS { return false }
+    let next = li.clone()
+    next.is_old = true
+    s.last_input = .Some(move next)
+    true
+}
+
+/// Show the cards of the selection.
+pub fn ViewState.show_inspector(mut s: ViewState) {
+    if s.shell.panes.inspector_visible { return }
+    s.shell.panes.inspector_visible = true
+    s.shell_dirty = true
 }
 
 pub fn ViewState.palette(s: ViewState) -> Palette {
@@ -433,8 +500,14 @@ pub fn ViewState.surface_look(s: ViewState, sid: oc.core.SurfaceId) -> SurfaceLo
     SurfaceLook {
         selected: s.scope == .Control && s.selected_control == .Some(cid),
         pressed: s.is_highlighted(cid) || s.is_pressed(cid),
-        drop_target: s.drag_target_control == .Some(cid) && s.drag_control != .Some(cid),
+        drop_target: s.is_drop_target(cid),
     }
+}
+
+/// The thing in the drag goes to this control.
+pub fn ViewState.is_drop_target(s: ViewState, cid: oc.core.ControlId) -> bool {
+    if s.action_drag is .Some(d) { return d.over == .Some(cid) }
+    s.drag_target_control == .Some(cid) && s.drag_control != .Some(cid)
 }
 
 /// Gesture that the action card edits. It is always one of the cards of the control.
@@ -853,7 +926,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
                 }
                 let next_count: u32 = match s.last_input {
                     .Some(prev) => {
-                        if prev.control == cid && prev.gesture_name == gname && now_ns >= prev.at_ns && (now_ns - prev.at_ns) < REPEAT_TIME_NS {
+                        if prev.control == cid && prev.gesture_name == gname && now_ns >= prev.at_ns && (now_ns - prev.at_ns) <= REPEAT_TIME_NS {
                             prev.count + 1u32
                         } else {
                             1u32
@@ -866,6 +939,8 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
                     gesture_name: gname,
                     count: next_count,
                     at_ns: now_ns,
+                    clock: "",
+                    is_old: false,
                 })
             }
         },
@@ -884,6 +959,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
                 s.location = oc.engine.Location.start()
                 s.bindings.clear()
                 s.epoch += 1u64
+                s.pages_hidden = false
             }
             let is_new = s.active_profile != .Some(active.clone())
             if is_new { s.read_profile(active) }
@@ -963,10 +1039,10 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
             }
         },
         .Counters(_) => {},
-        .ProfileExported { profile: _, path } => s.status_notice = .Some("The profile is in ${path}."),
+        .ProfileExported { profile: _, path } => s.tell("The profile is in ${path}"),
         .ProfileImported { profile } => {
             let name = for pe in s.profiles { if pe.id == profile { break pe.name.clone() } } else { profile }
-            s.status_notice = .Some("OpenCraft imported the profile “${name}”.")
+            s.tell("OpenCraft imported the profile “${name}”")
         },
     }
 }
@@ -994,15 +1070,8 @@ pub fn ViewState.active_profile_name(s: ViewState) -> str {
     }
 }
 
-/// Active page name if loaded.
-pub fn ViewState.active_page_name(s: ViewState) -> str {
-    let idx = s.location.page
-    if idx < s.pages.len() {
-        s.pages[idx].clone()
-    } else {
-        "Page ${idx + 1u64}"
-    }
-}
+/// Name of the shown page.
+pub fn ViewState.active_page_name(s: ViewState) -> str { s.page_name(s.location.page) }
 
 pub fn ViewState.active_page_id(s: ViewState) -> u64 {
     if s.location.page < s.page_ids.len() { s.page_ids[s.location.page] } else { 0u64 }

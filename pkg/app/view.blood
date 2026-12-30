@@ -61,9 +61,30 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
     }
     s.typed_field = move field
     if !(msg is .RecordHotkey { .. } | .Noop) { s.recording = .None }
+    s.tooltip = .None
+    // A click on a different control keeps the name, as the loss of the keyboard does.
+    if s.name_edit is .Some(_) && !(msg is .TypeName { .. } | .ConfirmName | .CancelName | .StartName { .. } | .Noop) { save_name(mut s) }
+    let first = s.pending_commands.len()
+    let modal = s.modal
     let after = apply_msg(mut s, move msg, move cmds)
+    s.ask_permission(first)
+    // The keyboard goes into a new sheet, and back to the window after the last one.
+    if s.modal != modal && s.name_edit is .None { after.focus(first_focus(s.modal)) }
     s.ask_runtime_choices()
     after
+}
+
+/// The control that gets the keyboard when a sheet opens.
+priv fn first_focus(modal: ActiveModal) -> ui.Id {
+    let root = ui.key("root")
+    match modal {
+        .Palette => root.child("palette_overlay").child("at").child("palette").child("search_row").child("q"),
+        .IconPicker => root.child("icon_picker").child("mid").child("card").child("body").child("find").child("search"),
+        .FontPicker => root.child("font_picker").child("mid").child("card").child("body").child("search"),
+        .ApplicationPicker => root.child("app_picker").child("mid").child("card").child("body").child("search"),
+        .ActionLibrary => root.child("library_sheet").child("mid").child("card").child("body").child("library").child("lib_search"),
+        _ => ui.Id.none(),
+    }
 }
 
 /// Remember the text of a field. The field shows it until its value is correct and saved.
@@ -80,6 +101,19 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             s.select_control(id)
             s.close_all_modals()
         },
+        .SetSidebarWidth { width } => s.shell.panes.sidebar_width = std.f32.clamp(std.f32.round(width), SIDEBAR_MIN, SIDEBAR_MAX),
+        .KeepSidebarWidth => s.shell_dirty = true,
+        .ShowPage => {
+            s.select_page()
+            s.show_inspector()
+            s.close_all_modals()
+        },
+        .ShowDevice => {
+            s.select_device()
+            s.show_inspector()
+            s.close_all_modals()
+        },
+        .TogglePages => s.pages_hidden = !s.pages_hidden,
         .SelectPage => {
             s.select_page()
             s.close_all_modals()
@@ -120,15 +154,19 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         },
         .SetDefaultProfile { id } => s.queue(.SetDefaultProfile { profile: id }),
         .ToggleFollowFront => s.queue(.SetFollowFrontApplication(!s.follow_front)),
-        .OpenAddProfile => {
-            s.open_modal(.AddProfile)
-            s.modal_input = ""
+        .StartName { item, place } => {
+            if place == .Sidebar { s.close_all_modals() }
+            save_name(mut s)
+            if start_name(mut s, item, place) { cmds.focus(name_field_id(place)) }
         },
-        .OpenRenameProfile { id, current } => {
-            s.open_modal(.RenameProfile)
-            s.modal_target_profile = id
-            s.modal_input = current
+        .TypeName { change } => if s.name_edit is .Some(edit) {
+            let next = edit.clone()
+            let _action = next.field.apply_change(change)
+            s.name_edit = .Some(move next)
         },
+        .ConfirmName => if s.name_edit is .Some(edit) { if !edit.field.value.trim().is_empty() { save_name(mut s) } },
+        .CancelName => s.name_edit = .None,
+        .LeaveName => {},
         .OpenProfileSheet { id } => {
             s.read_profile(id)
             s.modal_target_profile = id
@@ -136,8 +174,12 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         },
         .OpenProfileSwitcher => s.open_modal(.ProfileSwitcher),
         .DuplicateProfile { id } => {
-            let name = for pe in s.profiles { if pe.id == id { break "${pe.name} copy" } } else { "Copy" }
-            s.queue(.AddProfile { name, copy_of: .Some(id) })
+            let taken: Vec<str> = []
+            for pe in s.profiles { taken.push(pe.name.clone()) }
+            if s.profile_entry(id) is .Some(pe) {
+                let name = free_name("${pe.name} copy", taken)
+                s.queue(.AddProfile { name, copy_of: .Some(id) })
+            }
             s.close_all_modals()
         },
         .SetProfileFirstPage { profile, index } => {
@@ -153,8 +195,8 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             }
         },
         .ResetDefaultTitle { profile } => s.write_title_default(profile, oc.engine.LabelStyle.empty()),
-        .AddReadyProfile { index } => {
-            add_starter(mut s, index)
+        .AddReadyProfile { id } => {
+            for i in 0u64..s.starters.len() { if s.starters[i].id == id { add_starter(mut s, i) } }
             s.close_all_modals()
         },
         .AskRemoval { removal } => {
@@ -184,14 +226,9 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
                 s.queue(.SetFirstPage { profile: pid.clone(), page: index })
             }
         },
-        .OpenAddPage => {
-            s.open_modal(.AddPage)
-            s.modal_input = ""
-        },
-        .OpenRenamePage { index, current } => {
-            s.open_modal(.RenamePage)
-            s.modal_target_index = index
-            s.modal_input = current
+        .AddPage => {
+            s.queue(.AddPage { copy_of: .None })
+            s.close_all_modals()
         },
         .MovePage { from, to } => s.queue(.MovePage { page: from, to }),
         .DuplicatePage { index } => s.duplicate_page(index),
@@ -201,21 +238,15 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         },
         .CloseFolder => s.queue(.CloseFolder),
         .CloseFoldersTo { depth } => for _ in depth..s.location.open.len() { s.queue(.CloseFolder) },
-        .FindPage => {
+        .ShowAllPages => {
+            s.pages_hidden = false
+            s.shell.panes.sidebar_visible = true
+            s.shell_dirty = true
+        },
+        .AddFolder => {
+            let id = s.new_folder_id()
+            queue_at_place(mut s, .Group { name: "New Folder", commands: s.new_folder_commands(id) })
             s.close_all_modals()
-            s.modal = .Palette
-            s.palette_query = "Page "
-            s.palette_cursor = 0u64
-        },
-        .OpenAddFolder => {
-            s.folder_for = .None
-            s.open_modal(.AddFolder)
-            s.modal_input = ""
-        },
-        .OpenRenameFolder { id, current } => {
-            s.open_modal(.RenameFolder)
-            s.modal_target_index = id
-            s.modal_input = current
         },
         .DuplicateFolder { id } => s.duplicate_folder(id),
         .MoveFolder { id, to } => s.queue(.MoveFolder { folder: id, to }),
@@ -231,7 +262,6 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
                 .Some(rgb_of_hex(s.selected_icon_color))
             }
             s.edit_face(.SetIcon { icon: .Some(oc.engine.SurfaceIcon { name, color }) })
-            s.close_modal()
         },
         .ClearFaceIcon => s.edit_face(.SetIcon { icon: .None }),
         .PickSurfaceImage => {
@@ -361,9 +391,12 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         },
         .ChooseFile { at, key } => ask_setting_file(mut s, at, key, false),
         .AddFolderFor { at, key } => {
-            s.folder_for = .Some((at, key))
-            s.modal_input = ""
-            s.open_modal(.AddFolder)
+            let id = s.new_folder_id()
+            // The action comes first, because the new folder opens.
+            s.set_setting(at, key, .Some(.Text(oc.engine.format_hex_id(id))))
+            queue_at_place(mut s, .Group { name: "New Folder", commands: s.new_folder_commands(id) })
+            // The sheet of an action shows a key of the page that is not open now.
+            s.close_all_modals()
         },
         .Resolve { kind } => s.queue(.Resolve { kind }),
         .TestAction { control, gesture } => {
@@ -403,34 +436,32 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .DragControlStart { id } => {
             // A press on a draggable control sends no click, so the press selects it.
             s.select_control(id)
+            if id.kind != .Key || !s.has_content(id) { return move cmds }
             s.drag_control = .Some(id)
             s.drag_target_control = .Some(id)
         },
-        .DragControlMove { id, dcol, drow } => {
-            if s.control_layout(id) is .Some(cl) {
-                let target = s.control_at_grid(cl.row.to_i64() + drow, cl.column.to_i64() + dcol)
-                s.drag_target_control = target
-            }
+        .DragControlMove { x, y } => {
+            if s.drag_control is .None { return move cmds }
+            s.drag_at = .Some((x, y))
+            s.drag_target_control = match s.control_at(x, y) { .Some(over) if over.kind == .Key => .Some(over), _ => .None }
+        },
+        .DragControlCancel => {
+            s.drag_control = .None
+            s.drag_target_control = .None
+            s.drag_at = .None
         },
         .DragControlEnd => {
             if s.drag_control is .Some(from) {
                 if s.drag_target_control is .Some(to) {
-                    if from != to {
-                        queue_at_place(mut s, .MoveControl { from, to })
-                        s.select_control(to)
-                    }
+                    if from != to { s.move_key(from, to) }
                 }
             }
             s.drag_control = .None
             s.drag_target_control = .None
+            s.drag_at = .None
         },
         .MoveSelectedKey { drow, dcol } => {
-            if s.key_beside(drow, dcol) is .Some(to) {
-                if s.selected_control is .Some(from) {
-                    queue_at_place(mut s, .MoveControl { from, to })
-                    s.select_control(to)
-                }
-            }
+            s.move_key_by(drow, dcol)
         },
         .DragPageStart { index } => {
             s.drag_page = .Some(index)
@@ -461,22 +492,43 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .Undo => s.queue(.Undo),
         .Redo => s.queue(.Redo),
         .CopyControl => {
-            if s.selected_control is .Some(cid) {
+            if s.clipboard_control() is .Some(cid) {
                 queue_at_place(mut s, .CopyControl { control: cid })
                 s.host_requests.push(.ControlCopied)
+                s.tell("${display_control_label(cid)} is copied")
             }
         },
-        .PasteControl => {
-            if s.selected_control is .Some(_) { s.host_requests.push(.Paste) }
-        },
+        .PasteControl => s.host_requests.push(.Paste),
         .ClearControl => {
-            if s.selected_control is .Some(cid) {
-                queue_at_place(mut s, .ClearControl { control: cid })
+            if s.clipboard_control() is .Some(cid) {
+                if s.has_content(cid) { queue_at_place(mut s, .ClearControl { control: cid }) }
             }
         },
         .CopyToAllPages => {
-            if s.selected_control is .Some(cid) {
+            if s.clipboard_control() is .Some(cid) {
                 queue_at_place(mut s, .CopyToAllPages { control: cid })
+                s.tell("${display_control_label(cid)} is the same on each page now")
+            }
+        },
+        .OpenMenu { target } => {
+            if target is .Control { id } { s.select_control(id) }
+            s.host_requests.push(.ShowMenu { target })
+        },
+
+        .ClosePermission { opens_settings } => {
+            s.close_modal()
+            if opens_settings { s.host_requests.push(.OpenLink { url: LINK_ACCESSIBILITY }) }
+        },
+
+        // Drag of an action from the library
+        .DragActionCancel => s.action_drag = .None,
+        .DragActionStart { kind } => s.action_drag = .Some(ActionDrag { kind, x: 0.0, y: 0.0, has_moved: false, over: .None }),
+        .DragActionMove { x, y } => s.move_action_drag(x, y),
+        .DragActionEnd => if std.mem.replace(mut s.action_drag, .None) is .Some(d) {
+            if d.has_moved {
+                s.drop_action(d.kind, d.over)
+            } else {
+                cmds.send(.ChooseKind { kind: d.kind.clone() })
             }
         },
 
@@ -498,17 +550,28 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             s.palette_cursor = 0u64
         },
         .PaletteMove { delta } => {
-            let count = std.num.min(build_palette_items(s).len(), PALETTE_ROWS_MAX)
-            if count > 0u64 {
-                let cur = s.palette_cursor.to_i64() + delta
-                s.palette_cursor = std.num.clamp(cur, 0i64, count.to_i64() - 1i64).to_u64()
-            }
+            s.palette_cursor = moved_cursor(s.palette_cursor, delta, build_palette_items(s).len())
+            s.reveal_row = .Some(s.palette_cursor)
         },
-        .PaletteAccept => {
-            if run_palette_row(mut s, s.palette_cursor) is .Some(chosen) { cmds.send(chosen.clone()) }
+        .PaletteSelect { index } => s.palette_cursor = index,
+        .PaletteAccept => s.run_palette_row(s.palette_cursor, false, mut cmds),
+        .PaletteOpen => s.run_palette_row(s.palette_cursor, true, mut cmds),
+        .PaletteRun { index } => s.run_palette_row(index, false, mut cmds),
+        .AssignSelected { kind } => match s.palette_control() {
+            .Some(cid) => {
+                let is_group = match s.kind_description(kind) { .Some(kd) => kd.knob_group, .None => false }
+                let g: oc.engine.GestureKind = if is_group { .Push } else { s.edited_gesture(cid) }
+                use_kind(mut s, ActionPath.root(cid, g), kind)
+            },
+            .None => s.tell(SELECT_FIRST),
         },
-        .PaletteRun { index } => {
-            if run_palette_row(mut s, index) is .Some(chosen) { cmds.send(chosen.clone()) }
+        .PickerMove { delta } => {
+            s.picker_cursor = moved_cursor(s.picker_cursor, delta, picker_msgs(s).len())
+            s.reveal_row = .Some(s.picker_cursor)
+        },
+        .PickerAccept => {
+            let rows = picker_msgs(s)
+            if s.picker_cursor < rows.len() { cmds.send(rows[s.picker_cursor].clone()) }
         },
         .OpenSettings { pane } => {
             s.close_all_modals()
@@ -550,20 +613,22 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             s.selected_icon_color = match s.current_colour(.Icon) { .Some(c) => hex_of(c), .None => ICON_COLOUR_AUTO }
             s.open_modal(.IconPicker)
         },
-        .SetIconQuery { text } => s.icon_query = text,
+        .SetIconQuery { text } => { s.icon_query = text; s.picker_cursor = 0u64 },
         .SetIconTabRecent { recent } => s.icon_tab_recent = recent,
         .OpenFontPicker { default_of } => {
             s.font_default_of = default_of
             s.font_query = ""
+            s.picker_cursor = 0u64
             s.open_modal(.FontPicker)
         },
-        .SetFontQuery { text } => s.font_query = text,
+        .SetFontQuery { text } => { s.font_query = text; s.picker_cursor = 0u64 },
         .OpenAppPicker { target } => {
             s.app_target = .Some(target)
             s.app_query = ""
+            s.picker_cursor = 0u64
             s.open_modal(.ApplicationPicker)
         },
-        .SetAppQuery { text } => s.app_query = text,
+        .SetAppQuery { text } => { s.app_query = text; s.picker_cursor = 0u64 },
         .ChooseApp { index } => {
             if index < s.installed_apps.len() {
                 let app = s.installed_apps[index].clone()
@@ -585,8 +650,6 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             s.app_target = .None
             s.close_modal()
         },
-        .SetModalInput { text } => s.modal_input = text,
-        .ConfirmModal => confirm_name(mut s),
         .CloseModal => {
             if s.modal == .ActionLibrary { s.library_for = .None }
             s.close_modal()
@@ -602,7 +665,6 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
 
         // Status & lifecycle
         .DismissProblem { index } => s.dismiss_problem(index),
-        .ClearNotice => s.status_notice = .None,
         .ShowFile { path } => s.host_requests.push(.ShowFile { path }),
         .CopyDiagnostics => s.host_requests.push(.CopyDiagnostics),
         .OpenLink { url } => s.host_requests.push(.OpenLink { url }),
@@ -621,11 +683,19 @@ pub fn with_line(text: str, line: u64, next: str) -> str {
     std.text.join(lines, "\n")
 }
 
-priv fn run_palette_row(mut s: ViewState, index: u64) -> Option<Msg> {
+priv fn moved_cursor(cursor: u64, delta: i64, count: u64) -> u64 {
+    if count == 0u64 { return 0u64 }
+    std.num.clamp(cursor.to_i64() + delta, 0i64, count.to_i64() - 1i64).to_u64()
+}
+
+/// Close the palette, and do the operation of a row.
+priv fn ViewState.run_palette_row(mut s: ViewState, index: u64, shows_cards: bool, mut cmds: ui.Cmds<Msg>) {
     let items = build_palette_items(s)
-    if index >= items.len() { return .None }
+    if index >= items.len() { return }
     s.close_all_modals()
-    .Some(items[index].msg.clone())
+    if shows_cards { s.show_inspector() }
+    cmds.send(items[index].msg.clone())
+    if items[index].then is .Some(next) { cmds.send(next.clone()) }
 }
 
 priv fn ask_setting_file(mut s: ViewState, at: ActionPath, key: str, is_application: bool) {
@@ -651,34 +721,6 @@ priv fn add_starter(mut s: ViewState, index: u64) {
     }
 }
 
-/// Use the name of a sheet that asks for one.
-priv fn confirm_name(mut s: ViewState) {
-    let name = s.modal_input.trim().clone()
-    if name.is_empty() { return }
-    match s.modal {
-        .AddProfile => s.queue(.AddProfile { name, copy_of: .None }),
-        .RenameProfile => s.queue(.RenameProfile { profile: s.modal_target_profile.clone(), name }),
-        .AddPage => s.queue(.Group { name: "Add Page", commands: [
-            .AddPage { copy_of: .None },
-            .RenamePage { page: s.pages.len(), name },
-        ] }),
-        .RenamePage => s.queue(.RenamePage { page: s.modal_target_index, name }),
-        .AddFolder => {
-            let id = s.new_folder_id()
-            if std.mem.replace(mut s.folder_for, .None) is .Some(target) {
-                // The action comes first, because the new folder opens.
-                s.set_setting(target.0, target.1, .Some(.Text(oc.engine.format_hex_id(id))))
-            }
-            queue_at_place(mut s, .Group { name: "New Folder", commands: s.new_folder_commands(id, name) })
-            // The sheet of an action shows a key of the page that is not open now.
-            s.close_all_modals()
-        },
-        .RenameFolder => s.queue(.RenameFolder { folder: s.modal_target_index, name }),
-        _ => {},
-    }
-    s.close_modal()
-}
-
 /// Root UI draw function for OpenCraft.
 pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
     let p = s.palette()
@@ -695,7 +737,7 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettings { pane: s.shell.settings_pane })
         v.key(.Char { ch: 's' }, ui.Mods { cmd: true, ctrl: true }, .ToggleSidebar)
-        v.key(.Char { ch: '\\' }, ui.Mods { cmd: true }, .ToggleInspector)
+        v.key(.Char { ch: 'i' }, ui.Mods { cmd: true, opt: true }, .ToggleInspector)
         if s.active_profile is .Some(id) {
             v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, ctrl: true }, .OpenProfileSheet { id: id.clone() })
         }
@@ -717,7 +759,15 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
         if s.modal == .Palette {
             v.key(.Up, ui.Mods {}, .PaletteMove { delta: -1 })
             v.key(.Down, ui.Mods {}, .PaletteMove { delta: 1 })
+            v.key(.Char { ch: 'p' }, ui.Mods { ctrl: true }, .PaletteMove { delta: -1 })
+            v.key(.Char { ch: 'n' }, ui.Mods { ctrl: true }, .PaletteMove { delta: 1 })
             v.key(.Enter, ui.Mods {}, .PaletteAccept)
+            v.key(.Enter, ui.Mods { cmd: true }, .PaletteOpen)
+        }
+        if s.modal == .FontPicker || s.modal == .ApplicationPicker {
+            v.key(.Up, ui.Mods {}, .PickerMove { delta: -1 })
+            v.key(.Down, ui.Mods {}, .PickerMove { delta: 1 })
+            v.key(.Enter, ui.Mods {}, .PickerAccept)
         }
         v.key(.Escape, ui.Mods {}, .CloseModal)
 
@@ -727,17 +777,19 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
             if s.shell.panes.sidebar_visible {
                 v.row("workspace", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets.all(STUDIO_GAP) }) { mut v =>
                     draw_sidebar(mut v, s, p, mode)
+                    draw_sidebar_edge(mut v, p)
                 }
             }
             v.col("studio", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, z.pt(BAR_TOP)) }) { mut v =>
                 draw_toolbar(mut v, s, p, mode, z)
                 v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: z.pt(CARD_GAP), align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: z.pt(CARD_BOTTOM - BAR_TOP), specified: true } }) { mut v =>
                     draw_problems(mut v, s, p, mode, z)
-                    draw_status_bar(mut v, s, p, mode)
                     if s.shell.panes.inspector_visible { draw_cards(mut v, s, p, mode, z) }
                 }
             }
         }
+
+        placed(mut v, "status_place", z.mid_x - z.pt(CARDS_W) * 0.5, vh - z.pt(CARD_BOTTOM)) { mut v => draw_status_line(mut v, s, p, z) }
 
         // Overlay modals / pickers
         match s.modal {
@@ -755,13 +807,11 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
             .KeyDesign => draw_face_sheet(mut v, s, p, mode),
             .ActionDetails => draw_action_sheet(mut v, s, p, mode),
             .ActionLibrary => draw_library_sheet(mut v, s, p, mode),
-            .AddPage => draw_name_modal(mut v, s, p, mode, "Add page", "Page name", "Add page"),
-            .RenamePage => draw_name_modal(mut v, s, p, mode, "Rename page", "Page name", "Rename"),
-            .AddFolder => draw_name_modal(mut v, s, p, mode, "Add folder", "Folder name", "Add folder"),
-            .RenameFolder => draw_name_modal(mut v, s, p, mode, "Rename folder", "Folder name", "Rename"),
-            .AddProfile => draw_name_modal(mut v, s, p, mode, "Add profile", "Profile name", "Add profile"),
-            .RenameProfile => draw_name_modal(mut v, s, p, mode, "Rename profile", "Profile name", "Rename"),
             .FirstStart => draw_first_start(mut v, s, p, mode),
+            .Permission => draw_permission_sheet(mut v, s, p, mode),
         }
+        draw_action_chip(mut v, s, p, mode)
+        draw_key_chip(mut v, s, p, mode)
+        draw_tooltip(mut v, s, p, mode)
     }
 }

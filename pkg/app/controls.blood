@@ -207,13 +207,14 @@ pub fn oc_symbol_label_button(
     }
 }
 
-/// Compact SF Symbol button used in sheets and section headers.
+/// Compact SF Symbol button used in sheets and section headers. `name` is its tooltip.
 pub fn oc_symbol_button(
     mut v: ui.View<Msg>,
     p: Palette,
     key: str,
     symbol: str,
     state: u8,
+    name: str,
     move msg: Msg,
 ) {
     // state bit flags: 1 = active, 2 = enabled (pass 2 for normal, 3 for active, 0 for disabled)
@@ -234,6 +235,7 @@ pub fn oc_symbol_button(
     })
     v.row(key, ui.Box { w: .Fixed { pt: WIDTH_ICON_BUTTON }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center, style: st }) { mut v =>
         if enabled { v.on_click(move msg) }
+        oc_name(mut v, name)
         oc_symbol(mut v, "sym", symbol, SYMBOL_BOX_MD, SYMBOL_SIZE_SM, if active { 2u8 } else { 1u8 }, ink)
     }
 }
@@ -327,15 +329,12 @@ pub fn oc_section_header(
     p: Palette,
     key: str,
     title: str,
-    move add_msg: Option<Msg>,
+    move add: Option<(str, Msg)>,
 ) {
     let lbl_st = text_style(mut v, p.text_tertiary.to_ui(), font_section())
     v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(SPACE_6, SPACE_2) }) { mut v =>
         v.text("title", title, lbl_st)
-        match move add_msg {
-            .Some(m) => oc_symbol_button(mut v, p, "add", "plus", 2u8, move m),
-            .None => {},
-        }
+        if add is .Some(a) { oc_symbol_button(mut v, p, "add", "plus", 2u8, a.0, a.1.clone()) }
     }
 }
 
@@ -410,6 +409,23 @@ pub fn oc_field(
         pad: ui.Insets.xy(SPACE_10, SPACE_4),
     })
     v.field(key, label, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, style: st }, send)
+}
+
+/// Value that looks like a field. A click starts its edit.
+pub fn oc_value_box(mut v: ui.View<Msg>, p: Palette, key: str, value: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.studio_field.to_ui()),
+        border: .Some(p.studio_field_line.to_ui()),
+        hover_border: .Some(p.studio_panel_line.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_TRACK,
+        pad: ui.Insets.xy(SPACE_10, SPACE_4),
+    })
+    let txt = text_style(mut v, p.text_primary.to_ui(), font_body())
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", value, txt)
+    }
 }
 
 /// Recessed track of a segmented control.

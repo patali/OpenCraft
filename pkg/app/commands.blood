@@ -1,0 +1,89 @@
+/// Table of the commands of the window. The palette, the menus and the list of the shortcuts use it.
+namespace oc.app
+
+/// Ready profiles, with the name of each one in a menu.
+pub const READY_PROFILES: [(str, str); 6] = [
+    ("safari", "Safari"),
+    ("finder", "Finder"),
+    ("zoom", "Zoom"),
+    ("keynote", "Keynote"),
+    ("xcode", "Xcode"),
+    ("final-cut-pro", "Final Cut Pro"),
+]
+
+pub struct AppCommand {
+    title: str,
+    symbol: str,
+    /// Keys of the command, for the user. Empty for a command without keys.
+    keys: str,
+    msg: Msg,
+}
+
+/// Commands with a key, as the pane "Shortcuts" shows them.
+pub const SHORTCUTS: [(str, str); 14] = [
+    ("Search", "⌘K"),
+    ("Undo", "⌘Z"),
+    ("Redo", "⇧⌘Z"),
+    ("Copy the control", "⌘C"),
+    ("Paste on the control", "⌘V"),
+    ("Clear the control", "⌫"),
+    ("Move the key", "⌥ and an arrow"),
+    ("Hide or show the sidebar", "⌃⌘S"),
+    ("Hide or show the inspector", "⌥⌘I"),
+    ("Profile settings", "⌃⌘P"),
+    ("Settings", "⌘,"),
+    ("Close the sheet", "⎋"),
+    ("Close the window", "⌘W"),
+    ("Quit OpenCraft", "⌘Q"),
+]
+
+priv fn AppCommand.new(title: str, symbol: str, keys: str, move msg: Msg) -> AppCommand {
+    AppCommand { title: title.clone(), symbol: symbol.clone(), keys: keys.clone(), msg: move msg }
+}
+
+pub fn sidebar_title(s: ViewState) -> str { if s.shell.panes.sidebar_visible { "Hide Sidebar" } else { "Show Sidebar" } }
+
+pub fn inspector_title(s: ViewState) -> str { if s.shell.panes.inspector_visible { "Hide Inspector" } else { "Show Inspector" } }
+
+/// "Undo", and the name of the step.
+pub fn step_title(verb: str, step: Option<str>) -> str { match step { .Some(name) => "${verb} ${name}", .None => verb.clone() } }
+
+/// The commands that can do something now, in the order of the palette.
+pub fn ViewState.commands(s: ViewState) -> Vec<AppCommand> {
+    let c: Vec<AppCommand> = [
+        AppCommand.new("Add a page", "plus", "", .AddPage),
+        AppCommand.new("Page settings", "gearshape", "", .ShowPage),
+        AppCommand.new("Device settings", "square.grid.3x2", "", .ShowDevice),
+        AppCommand.new("Add a profile", "plus", "", .StartName { item: .NewProfile, place: .Sidebar }),
+        AppCommand.new("Settings…", "gearshape", "⌘,", .OpenSettings { pane: s.shell.settings_pane }),
+        AppCommand.new(sidebar_title(s), "sidebar.left", "⌃⌘S", .ToggleSidebar),
+        AppCommand.new(inspector_title(s), "rectangle.bottomthird.inset.filled", "⌥⌘I", .ToggleInspector),
+    ]
+    if s.undo_label is .Some(_) { c.push(AppCommand.new(step_title("Undo", s.undo_label), "arrow.uturn.backward", "⌘Z", .Undo)) }
+    if s.redo_label is .Some(_) { c.push(AppCommand.new(step_title("Redo", s.redo_label), "arrow.uturn.forward", "⇧⌘Z", .Redo)) }
+    let control = s.clipboard_control()
+    if control is .Some(cid) {
+        c.push(AppCommand.new("Copy", "doc.on.doc", "⌘C", .CopyControl))
+        c.push(AppCommand.new("Paste", "doc.on.clipboard", "⌘V", .PasteControl))
+        if s.has_content(cid) { c.push(AppCommand.new("Clear", "eraser", "⌫", .ClearControl)) }
+        if s.location.open.is_empty() { c.push(AppCommand.new("Copy to All Pages", "plus.square.on.square", "", .CopyToAllPages)) }
+    }
+    c.push(AppCommand.new("About OpenCraft", "info.circle", "", .OpenSettings { pane: .About }))
+    c.push(AppCommand.new("Quit OpenCraft", "power", "⌘Q", .Quit))
+    c.push(AppCommand.new("Import a profile…", "square.and.arrow.down", "", .PickImportProfile))
+    if s.active_profile is .Some(id) { c.push(AppCommand.new("Profile settings…", "gearshape", "⌃⌘P", .OpenProfileSheet { id: id.clone() })) }
+    if control is .Some(cid) {
+        if cid.kind == .Key && s.has_content(cid) {
+            let moves: [(str, i64, i64); 4] = [("left", 0, -1), ("right", 0, 1), ("up", -1, 0), ("down", 1, 0)]
+            for m in moves { c.push(AppCommand.new("Move the key ${m.0}", "arrow.${m.0}", "", .MoveSelectedKey { drow: m.1, dcol: m.2 })) }
+        }
+        c.push(AppCommand.new("Choose an action…", "sparkles", "", .OpenSheet { sheet: .ActionLibrary }))
+        if s.selected_surface is .Some(_) { c.push(AppCommand.new("Appearance…", "paintbrush", "", .OpenSheet { sheet: .KeyDesign })) }
+        let g = s.edited_gesture(cid)
+        if s.root_action(cid, g) is .Some(_) { c.push(AppCommand.new("Test the action", "play", "", .TestAction { control: cid, gesture: g })) }
+    }
+    if !s.location.open.is_empty() { c.push(AppCommand.new("Close the folder", "folder", "", .CloseFolder)) }
+    c.push(AppCommand.new("Add a folder", "folder", "", .AddFolder))
+    for r in READY_PROFILES { c.push(AppCommand.new("Add the ${r.1} profile", "square.stack.3d.up", "", .AddReadyProfile { id: r.0.clone() })) }
+    c
+}

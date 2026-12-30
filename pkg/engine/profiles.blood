@@ -109,6 +109,7 @@ pub fn ProfilesDir.list(pd: ProfilesDir, model: str) -> Vec<ProfileEntry> needs 
                 applied: [],
                 link_owners: [],
                 is_default: false,
+                pages: sum.pages,
             })
         }
     }

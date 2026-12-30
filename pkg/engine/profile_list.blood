@@ -18,6 +18,8 @@ pub struct ProfileEntry {
     pub applied: Vec<str>,
     pub link_owners: Vec<LinkOwner>,
     pub is_default: bool,
+    /// Names of the pages.
+    pub pages: Vec<str>,
 }
 
 pub fn ProfileEntry.empty(move id: str, move name: str) -> ProfileEntry {
@@ -29,6 +31,7 @@ pub fn ProfileEntry.empty(move id: str, move name: str) -> ProfileEntry {
         applied: [],
         link_owners: [],
         is_default: false,
+        pages: [],
     }
 }
 

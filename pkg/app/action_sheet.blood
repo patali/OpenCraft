@@ -168,9 +168,9 @@ priv fn draw_action_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Actio
 priv fn draw_item_buttons(mut v: ui.View<Msg>, p: Palette, at: ActionPath, key: str, index: u64, count: u64, step: PathStep) {
     v.row("tools", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
         let before = if index > 0u64 { index - 1u64 } else { 0u64 }
-        oc_symbol_button(mut v, p, "up", "chevron.up", if index > 0u64 { 2u8 } else { 0u8 }, .MoveItem { at: at.clone(), key: key.clone(), from: index, to: before })
-        oc_symbol_button(mut v, p, "down", "chevron.down", if index + 1u64 < count { 2u8 } else { 0u8 }, .MoveItem { at: at.clone(), key: key.clone(), from: index, to: index + 1u64 })
-        oc_symbol_button(mut v, p, "remove", "xmark", 2u8, .RemoveAction { at: at.child(step.clone()) })
+        oc_symbol_button(mut v, p, "up", "chevron.up", if index > 0u64 { 2u8 } else { 0u8 }, "Move up", .MoveItem { at: at.clone(), key: key.clone(), from: index, to: before })
+        oc_symbol_button(mut v, p, "down", "chevron.down", if index + 1u64 < count { 2u8 } else { 0u8 }, "Move down", .MoveItem { at: at.clone(), key: key.clone(), from: index, to: index + 1u64 })
+        oc_symbol_button(mut v, p, "remove", "xmark", 2u8, "Remove", .RemoveAction { at: at.child(step.clone()) })
     }
 }
 
@@ -460,7 +460,8 @@ pub fn draw_action_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Th
 
 /// All actions of the engine, with search.
 pub fn draw_library_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    draw_sheet(mut v, p, mode, "library_sheet", WIDTH_SHEET, "Actions") { mut v =>
+    let in_drag = match s.action_drag { .Some(d) => d.has_moved, .None => false }
+    draw_frame(mut v, p, mode, "library_sheet", WIDTH_SHEET, "Actions", if in_drag { .Hidden } else { .Plain }) { mut v =>
         v.col("body", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_LIBRARY_SHEET } }) { mut v => draw_library(mut v, s, p) }
     }
 }

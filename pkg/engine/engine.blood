@@ -765,6 +765,7 @@ priv fn send_pages_and_bindings(mut e: Engine) {
         names.push(pg.name.clone())
         ids.push(pg.id)
     }
+    if e.list.find_index(e.profile_id) is .Some(i) { e.list.entries[i].pages = names.clone() }
     let folders: Vec<FolderEntry> = []
     for f in e.profile.value.folders {
         folders.push(FolderEntry { id: f.id, name: f.page.name.clone() })

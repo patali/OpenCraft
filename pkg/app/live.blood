@@ -1,0 +1,412 @@
+/// The part of the application that must operate also while macOS tracks a menu or a move of the
+/// window: the engine, its actions, the control socket, and the lines of the native shell.
+namespace oc.app
+
+/// Time between two runs of the action clock with no other work.
+priv const ACTION_CLOCK_NS: u64 = 250_000_000u64
+priv const FRONT_APPLICATION_NS: u64 = 1_000_000_000u64
+/// Side of the icon of an application that becomes the image of a key.
+priv const DROPPED_ICON_PX: u32 = 256u32
+
+pub linear struct LiveApp {
+    eng: oc.engine.Engine,
+    mirror: oc.control.Mirror,
+    dispatcher: oc.actions.ActionDispatcher,
+    requests: std.sync.Channel<oc.engine.Request>,
+    listener: Option<std.os.Fd>,
+    /// Icons for the picker and for the control socket.
+    icons: Option<oc.engine.IconSet>,
+    state: ViewState,
+    no_device: bool,
+    assets_dir: str,
+    home: str,
+    /// Copied image that has no file of its own.
+    temp_png: str,
+    last_front: Option<oc.engine.FrontApplication>,
+    last_front_ns: u64,
+    last_clock_ns: u64,
+    /// The window must show a change.
+    dirty: bool,
+    opens_window: bool,
+    quits: bool,
+}
+
+fn LiveApp.new(
+    move eng: oc.engine.Engine,
+    move requests: std.sync.Channel<oc.engine.Request>,
+    move state: ViewState,
+    assets_dir: str,
+    home: str,
+    config_dir: str,
+    no_device: bool,
+) -> LiveApp {
+    LiveApp {
+        eng: move eng,
+        mirror: oc.control.Mirror.new(),
+        dispatcher: oc.actions.ActionDispatcher.new(),
+        requests: move requests,
+        listener: .None,
+        icons: .None,
+        state: move state,
+        no_device,
+        assets_dir: assets_dir.clone(),
+        home: home.clone(),
+        temp_png: "${config_dir}/pasted-image.png",
+        last_front: .None,
+        last_front_ns: 0u64,
+        last_clock_ns: 0u64,
+        dirty: true,
+        opens_window: false,
+        quits: false,
+    }
+}
+
+/// One turn of the device, its actions, and the other programs. It does not wait.
+fn LiveApp.tick(mut a: LiveApp, now_ns: u64) needs {
+    std.sys.Random,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Unix,
+    std.sys.Net,
+    oc.core.HidTransport,
+    oc.core.SleepClock,
+    oc.engine.TextRenderer,
+    oc.actions.SystemHost,
+    oc.actions.WallClock,
+    oc.sys.Native,
+} {
+    if !a.no_device { a.eng.poll(0u64) }
+    let has_news = a.show_engine_events(now_ns)
+    loop {
+        match a.requests.try_recv() {
+            .Ok(req) => {
+                let replies = a.dispatcher.handle_request(req)
+                for rep in move replies { a.eng.handler_message(move rep) }
+                has_news = true
+            },
+            .Err(_) => break,
+        }
+    }
+    let step_is_due = (a.dispatcher.next_step_ns() ?? 0xFFFF_FFFF_FFFF_FFFFu64) <= now_ns
+    if has_news || step_is_due || now_ns >= a.last_clock_ns + ACTION_CLOCK_NS {
+        a.last_clock_ns = now_ns
+        let replies = a.dispatcher.tick(now_ns)
+        for rep in move replies {
+            a.eng.handler_message(move rep)
+            has_news = true
+        }
+    }
+    if has_news { a.dirty = true }
+    a.take_shell_events()
+    a.run_commands(now_ns)
+    if a.state.follow_front && now_ns >= a.last_front_ns + FRONT_APPLICATION_NS {
+        a.last_front_ns = now_ns
+        let front = oc.sys.front_application()
+        let is_new = match a.last_front { .Some(prev) => prev != front, .None => true }
+        if is_new {
+            a.last_front = .Some(front.clone())
+            let _keep = a.eng.command(.FrontApplication(move front))
+        }
+    }
+    a.serve_programs(now_ns)
+}
+
+/// Bring the events of the engine into the window and the control socket. True if there were any.
+fn LiveApp.show_engine_events(mut a: LiveApp, now_ns: u64) -> bool needs { std.sys.Stdio, oc.actions.WallClock } {
+    drain_engine_events(mut a.eng, mut a.mirror, mut a.state, now_ns)
+}
+
+fn LiveApp.take_shell_events(mut a: LiveApp) needs { oc.sys.Native } {
+    loop {
+        let .Some(ev) = oc.sys.next_shell_event() else { return }
+        if ev is .Quit { a.quits = true }
+        if handle_shell_event(mut a.state, move ev, a.temp_png) { a.opens_window = true }
+        a.dirty = true
+    }
+}
+
+/// Give the changes of the window to the engine.
+fn LiveApp.run_commands(mut a: LiveApp, now_ns: u64) needs {
+    std.sys.Random,
+    std.sys.Fs,
+    std.sys.Stdio,
+    oc.core.HidTransport,
+    oc.core.SleepClock,
+    oc.engine.TextRenderer,
+    oc.actions.WallClock,
+} {
+    if a.state.pending_commands.is_empty() { return }
+    let queued = std.mem.replace(mut a.state.pending_commands, [])
+    for cmd in move queued {
+        let _keep = a.eng.command(move cmd)
+    }
+    // The engine has its own copy of the image now.
+    if oc.engine.fs_exists(a.temp_png) {
+        let _removed = try { std.sys.Fs.remove(a.temp_png)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    if a.show_engine_events(now_ns) { a.dirty = true }
+}
+
+/// Start or stop the control socket, and serve one program that waits.
+fn LiveApp.serve_programs(mut a: LiveApp, now_ns: u64) needs {
+    std.sys.Random,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Unix,
+    std.sys.Net,
+    oc.core.HidTransport,
+    oc.core.SleepClock,
+    oc.engine.TextRenderer,
+    oc.actions.WallClock,
+} {
+    if a.state.control_toggle_dirty {
+        a.state.control_toggle_dirty = false
+        a.set_listening()
+        a.dirty = true
+    }
+    let needs_icons = a.state.modal == .IconPicker || !a.state.wanted_icons().is_empty() || a.state.shell.allow_control
+    if needs_icons && a.icons is .None {
+        a.icons = .Some(load_icon_set(a.assets_dir))
+    } else if !needs_icons && a.icons is .Some(_) {
+        a.icons = .None
+    }
+    let client: Option<std.os.Fd> = match a.listener {
+        .Some(fd) => {
+            let asked: Option<std.os.Fd> = try { std.sys.Net.accept_nonblocking(fd)? }
+            move asked
+        },
+        .None => .None,
+    }
+    let .Some(client_fd) = move client else { return }
+    match a.icons {
+        .Some(set) => oc.control.serve_one_connection(move client_fd, mut a.mirror, mut a.eng, set, a.home),
+        .None => {
+            let _closed = try { std.sys.Net.close(move client_fd)?; true } catch { std.sys.IoError { .. } => false }
+        },
+    }
+    if a.show_engine_events(now_ns) { a.dirty = true }
+}
+
+/// Bring the control socket (off by default, decision 0040) to the setting of the shell.
+fn LiveApp.set_listening(mut a: LiveApp) needs { std.sys.Net, std.sys.Fs, std.sys.Unix } {
+    let sock_path = a.state.control_socket_path.clone()
+    if !a.state.shell.allow_control {
+        close_listener(std.mem.replace(mut a.listener, .None), sock_path)
+        return
+    }
+    if a.listener is .Some(_) { return }
+    match try { oc.control.listen_control_socket(sock_path)? } {
+        .Ok(fd) => {
+            let _nb = try { std.sys.Net.set_nonblocking(fd, true)? }
+            close_listener(std.mem.replace(mut a.listener, .Some(move fd)), sock_path)
+        },
+        .Err(err) => a.state.push_problem("Other programs cannot control OpenCraft: ${err}."),
+    }
+}
+
+/// Release the device, the socket and the channel of the actions.
+fn LiveApp.finish(move a: LiveApp) needs {
+    std.sys.Random,
+    std.sys.Fs,
+    std.sys.Net,
+    std.sys.Stdio,
+    oc.core.HidTransport,
+    oc.core.SleepClock,
+    oc.engine.TextRenderer,
+} {
+    let sock_path = a.state.control_socket_path.clone()
+    let LiveApp { eng, requests, listener, .. } = move a
+    close_listener(move listener, sock_path)
+    eng.finish()
+    std.sync.Channel.release(move requests)
+}
+
+/// The file as something that a key or a panel can use.
+priv fn dropped_file(path: str, icon_png: str) -> Option<DroppedFile> needs { oc.sys.Native } {
+    let lower = path.lower()
+    if lower.ends_with(".app") {
+        let .Some(info) = oc.sys.application_info(path) else { return .None }
+        let icon: Option<str> = if oc.sys.write_file_icon(path, icon_png, DROPPED_ICON_PX) { .Some(icon_png.clone()) } else { .None }
+        return .Some(.Application { path: path.clone(), name: info.0.clone(), bundle_id: info.1.clone(), icon })
+    }
+    for ext in IMAGE_TYPES.split(",") {
+        if lower.ends_with(".${ext}") { return .Some(.Image { path: path.clone() }) }
+    }
+    .None
+}
+
+/// Do one thing that came from outside of the window. True if the window must open.
+priv fn handle_shell_event(mut s: ViewState, move ev: oc.sys.ShellEvent, temp_png: str) -> bool needs { oc.sys.Native } {
+    match move ev {
+        .Open => true,
+        .Settings => {
+            s.close_all_modals()
+            s.modal = .Settings
+            true
+        },
+        .Permission => {
+            s.close_all_modals()
+            s.modal = .Settings
+            s.shell.settings_pane = .General
+            true
+        },
+        .About => {
+            s.close_all_modals()
+            s.modal = .Settings
+            s.shell.settings_pane = .About
+            true
+        },
+        .Wake => {
+            s.queue(.WakeDevice)
+            false
+        },
+        .Follow { on } => {
+            s.queue(.SetFollowFrontApplication(on))
+            false
+        },
+        .Profile { index } => {
+            if index < s.profiles.len() { s.queue(.SelectProfile { profile: s.profiles[index].id.clone() }) }
+            false
+        },
+        .Page { index } => {
+            s.queue(.SelectPage { page: index })
+            false
+        },
+        .Brightness { percent } => {
+            if s.device_settings is .Some(ds) {
+                let next = ds.clone()
+                next.brightness = percent
+                s.queue(.SetDeviceSettings(move next))
+            }
+            false
+        },
+        .MenuRow { index } => {
+            if index < s.menu_msgs.len() { s.shell_msgs.push(s.menu_msgs[index].clone()) }
+            false
+        },
+        .Command { name } => {
+            if command_msg(name) is .Some(msg) { s.shell_msgs.push(move msg) }
+            false
+        },
+        .Power(notice) => {
+            s.queue(.PowerNotice(notice))
+            false
+        },
+        .Appearance { dark } => {
+            s.system_is_dark = dark
+            s.theme_mode = s.shell.appearance.resolve(dark)
+            false
+        },
+        .File { request: _, path } => {
+            let dlg = std.mem.replace(mut s.open_dialog, .None)
+            if path is .Some(file) {
+                let is_app = dlg is .SettingFile { is_application: true, .. } | .LinkApplication { .. }
+                s.use_chosen_file(move dlg, file.clone(), if is_app { oc.sys.application_info(file) } else { .None })
+            }
+            false
+        },
+        .Hotkey(pressed) => {
+            // The key of Escape stops the recording and gives no hotkey.
+            if std.mem.replace(mut s.recording, .None) is .Some(field) {
+                if pressed is .Some(hk) { s.set_setting(field.0, field.1, .Some(.Text(hk.format()))) }
+            }
+            false
+        },
+        .Drag { x, y } => {
+            let over = s.surface_at(s.view_size.w, s.view_size.h, x.to_f32(), y.to_f32())
+            s.drag_target_control = match over { .Some(sid) => s.control_of_surface(sid), .None => .None }
+            false
+        },
+        .DragLeft => {
+            s.drag_target_control = .None
+            false
+        },
+        .Drop { x, y, path } => {
+            s.drag_target_control = .None
+            if s.modal == .None {
+                if s.surface_at(s.view_size.w, s.view_size.h, x.to_f32(), y.to_f32()) is .Some(sid) {
+                    match dropped_file(path, temp_png) {
+                        .Some(file) => s.use_dropped_file(sid, file.clone()),
+                        .None => s.push_problem("OpenCraft can use only an image or an application here."),
+                    }
+                }
+            }
+            false
+        },
+        .Quit => false,
+    }
+}
+
+priv fn close_listener(move l: Option<std.os.Fd>, sock_path: str) needs { std.sys.Net, std.sys.Fs } {
+    if move l is .Some(lfd) {
+        let _closed = try { std.sys.Net.close(move lfd)?; true } catch { std.sys.IoError { .. } => false }
+        let _removed = try { std.sys.Fs.remove(sock_path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+/// "09:05".
+priv fn clock_text(t: oc.actions.LocalTime) -> str {
+    "${two_digits(t.hour)}:${two_digits(t.minute)}"
+}
+
+priv fn two_digits(n: u8) -> str { if n < 10u8 { "0${n}" } else { "${n}" } }
+
+priv fn drain_engine_events(
+    mut eng: oc.engine.Engine,
+    mut mirror: oc.control.Mirror,
+    mut state: ViewState,
+    now_ns: u64,
+) -> bool needs { std.sys.Stdio, oc.actions.WallClock } {
+    let evs = eng.drain_events()
+    if evs.is_empty() { return false }
+    for ev in move evs {
+        log_event(ev)
+        mirror.apply_event(ev)
+        state.apply_event(move ev, now_ns)
+    }
+    if state.last_input is .Some(li) {
+        if li.clock.is_empty() {
+            let next = li.clone()
+            next.clock = clock_text(oc.actions.WallClock.local_now())
+            state.last_input = .Some(move next)
+        }
+    }
+    true
+}
+
+/// One turn while macOS runs its own loop. `box_id` is the box with the application.
+@c_fn("oc_app_live_tick")
+pub fn live_tick(box_id: u64) {
+    // Only `main` can provide `std.sys.Host`.
+    provide {
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemStdio,
+        std.sys.Unix.Live,
+        std.sys.Net.Live,
+        oc.hid.Native,
+        oc.hid.SleepClock.Live,
+        oc.text.Native,
+        oc.text.TextRenderer.CoreText,
+        oc.sys.Native,
+        oc.sys.SystemHost.Live,
+        oc.sys.WallClock.Live,
+    } {
+        let a: LiveApp = std.hot.box_take<LiveApp>(box_id)
+        let now_ns = oc.core.SleepClock.now_ns()
+        if a.no_device {
+            provide { HidTransport.Disabled } { a.tick(now_ns) }
+        } else {
+            provide { oc.hid.HidTransport.Live } { a.tick(now_ns) }
+        }
+        std.hot.box_put<LiveApp>(box_id, move a)
+    }
+}
+
+priv extern service LiveSymbols {
+    @c_symbol("oc_app_live_tick")
+    fn live_tick_sym() -> std.ffi.CFn<oc.sys.LiveTickAbi>
+}

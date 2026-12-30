@@ -33,9 +33,8 @@ static int64_t write_text(NSString *s, uint8_t *buf, size_t cap) {
 
 static NSMutableArray<NSString *> *g_lines;
 
-static void push_line(NSString *line) {
-    if (!g_lines) g_lines = [NSMutableArray array];
-    [g_lines addObject:line];
+// Ends the wait of the event loop.
+static void wake_loop(void) {
     if (!NSApp) return;
     NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
                                        location:NSZeroPoint
@@ -49,6 +48,12 @@ static void push_line(NSString *line) {
     [NSApp postEvent:wake atStart:NO];
 }
 
+static void push_line(NSString *line) {
+    if (!g_lines) g_lines = [NSMutableArray array];
+    [g_lines addObject:line];
+    wake_loop();
+}
+
 int64_t oc_sys_shell_poll(uint8_t *buf, size_t cap) {
     @autoreleasepool {
         while (g_lines.count > 0) {
@@ -60,6 +65,31 @@ int64_t oc_sys_shell_poll(uint8_t *buf, size_t cap) {
         return 0;
     }
 }
+
+// --- Work while macOS tracks the pointer ---------------------------------------
+
+static const NSTimeInterval LIVE_INTERVAL = 0.01;
+
+typedef void (*LiveTick)(uint64_t ctx);
+static LiveTick g_live_tick;
+static uint64_t g_live_ctx;
+
+// A menu and a move of the window run a loop of their own inside `sendEvent:`. The timer has only
+// the mode of that loop, so it costs nothing at other times.
+void oc_sys_live_begin(LiveTick tick, uint64_t ctx) {
+    static NSTimer *timer;
+    g_live_tick = tick;
+    g_live_ctx = ctx;
+    if (timer) return;
+    timer = [NSTimer timerWithTimeInterval:LIVE_INTERVAL
+                                   repeats:YES
+                                     block:^(NSTimer *t) {
+                                         if (g_live_ctx) g_live_tick(g_live_ctx);
+                                     }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSEventTrackingRunLoopMode];
+}
+
+void oc_sys_live_end(void) { g_live_ctx = 0; }
 
 // --- The menu bar item -------------------------------------------------------
 
@@ -86,6 +116,10 @@ static NSTextField *row_label(NSString *text, NSFont *font, NSColor *color, NSRe
     return l;
 }
 
+static NSString *queue_line(NSString *field) {
+    return field.length > 0 ? [field stringByReplacingOccurrencesOfString:@" " withString:@"\t"] : nil;
+}
+
 static void add_sun(NSView *row, NSString *name, CGFloat x, NSAutoresizingMaskOptions mask) {
     NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
     if (!image) return;
@@ -106,8 +140,6 @@ static void add_sun(NSView *row, NSString *name, CGFloat x, NSAutoresizingMaskOp
 - (void)menuDidClose:(NSMenu *)menu {
     if (menu != self.menu) return;
     self.open = NO;
-    if (self.moved_to > 0) push_line([NSString stringWithFormat:@"brightness\t%d", self.moved_to]);
-    self.moved_to = 0;
     if (!self.waiting) return;
     NSString *next = self.waiting;
     self.waiting = nil;
@@ -121,16 +153,25 @@ static void add_sun(NSView *row, NSString *name, CGFloat x, NSAutoresizingMaskOp
     push_line(sender.representedObject);
 }
 
-// macOS stops the event loop while a menu is open, so one line at the close is enough.
 - (void)brightness:(NSSlider *)sender {
-    self.moved_to = (int)lround(sender.doubleValue);
-    self.value.stringValue = [NSString stringWithFormat:@"%d\u00a0%%", self.moved_to];
+    int percent = (int)lround(sender.doubleValue);
+    if (percent == self.moved_to) return;
+    self.moved_to = percent;
+    self.value.stringValue = [NSString stringWithFormat:@"%d\u00a0%%", percent];
+    push_line([NSString stringWithFormat:@"brightness\t%d", percent]);
 }
 
 - (NSMenuItem *)itemWithTitle:(NSString *)title line:(NSString *)line key:(NSString *)key {
+    NSEventModifierFlags mods = NSEventModifierFlagCommand;
+    while (key.length > 1) {
+        unichar c = [key characterAtIndex:0];
+        mods |= c == '^' ? NSEventModifierFlagControl : c == '~' ? NSEventModifierFlagOption : NSEventModifierFlagShift;
+        key = [key substringFromIndex:1];
+    }
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
                                                   action:line ? @selector(select:) : nil
                                            keyEquivalent:key];
+    item.keyEquivalentModifierMask = mods;
     item.target = line ? self : nil;
     item.representedObject = line;
     item.enabled = line != nil;
@@ -171,6 +212,7 @@ static void add_sun(NSView *row, NSString *name, CGFloat x, NSAutoresizingMaskOp
     number.autoresizingMask = NSViewMinXMargin;
     [row addSubview:number];
     self.value = number;
+    self.moved_to = value;
     NSSlider *slider = [NSSlider sliderWithValue:value
                                         minValue:lowest
                                         maxValue:100
@@ -189,12 +231,6 @@ static void add_sun(NSView *row, NSString *name, CGFloat x, NSAutoresizingMaskOp
     return item;
 }
 
-// One row for each line. The first field is the type of the row:
-//   device <title> <0|1>            separator
-//   submenu <title>                 choice <title> <0|1> <line>   (in the last submenu)
-//   check <title> <0|1> <line>      item <title> <key> <line>
-//   brightness <value> <lowest>
-// The line of a row is what the queue gets. It holds spaces in place of tabs.
 - (void)show:(NSString *)rows {
     if (self.open) {
         self.waiting = rows;
@@ -203,33 +239,41 @@ static void add_sun(NSView *row, NSString *name, CGFloat x, NSAutoresizingMaskOp
     if ([rows isEqualToString:self.shown]) return;
     self.shown = rows;
     [self.menu removeAllItems];
+    [self add:rows to:self.menu];
+}
+
+// One row for each line. The first field is the type of the row:
+//   device <title> <0|1>            separator
+//   submenu <title>                 choice <title> <0|1> <line>   (in the last submenu)
+//   check <title> <0|1> <line>      item <title> <key> <line>
+//   brightness <value> <lowest>
+// The line of a row is what the queue gets. It holds spaces in place of tabs. A row with no line
+// is not available. A key is a letter for Command, with "^", "~" and "$" before it for Control,
+// Option and Shift.
+- (void)add:(NSString *)rows to:(NSMenu *)menu {
     NSMenu *submenu = nil;
     for (NSString *row in [rows componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *f = [row componentsSeparatedByString:@"\t"];
         NSString *kind = f[0];
         if ([kind isEqualToString:@"separator"]) {
-            [self.menu addItem:NSMenuItem.separatorItem];
+            [menu addItem:NSMenuItem.separatorItem];
         } else if ([kind isEqualToString:@"device"] && f.count == 3) {
-            [self.menu addItem:[self deviceItem:f[1] connected:f[2].boolValue]];
+            [menu addItem:[self deviceItem:f[1] connected:f[2].boolValue]];
         } else if ([kind isEqualToString:@"brightness"] && f.count == 3) {
-            [self.menu addItem:[self brightnessItem:f[1].intValue lowest:f[2].intValue]];
+            [menu addItem:[self brightnessItem:f[1].intValue lowest:f[2].intValue]];
         } else if ([kind isEqualToString:@"submenu"] && f.count == 2) {
             NSMenuItem *item = [self itemWithTitle:f[1] line:nil key:@""];
             submenu = [[NSMenu alloc] initWithTitle:f[1]];
             submenu.autoenablesItems = NO;
             item.submenu = submenu;
             item.enabled = YES;
-            [self.menu addItem:item];
+            [menu addItem:item];
         } else if (([kind isEqualToString:@"choice"] || [kind isEqualToString:@"check"]) && f.count == 4) {
-            NSMenuItem *item = [self itemWithTitle:f[1]
-                                              line:[f[3] stringByReplacingOccurrencesOfString:@" " withString:@"\t"]
-                                               key:@""];
+            NSMenuItem *item = [self itemWithTitle:f[1] line:queue_line(f[3]) key:@""];
             item.state = f[2].boolValue ? NSControlStateValueOn : NSControlStateValueOff;
-            [[kind isEqualToString:@"choice"] ? submenu : self.menu addItem:item];
+            [[kind isEqualToString:@"choice"] ? submenu : menu addItem:item];
         } else if ([kind isEqualToString:@"item"] && f.count == 4) {
-            [self.menu addItem:[self itemWithTitle:f[1]
-                                              line:[f[3] stringByReplacingOccurrencesOfString:@" " withString:@"\t"]
-                                               key:f[2]]];
+            [menu addItem:[self itemWithTitle:f[1] line:queue_line(f[3]) key:f[2]]];
         }
     }
 }
@@ -279,6 +323,75 @@ int64_t oc_sys_menu_outline(const uint8_t *rows, size_t len, uint8_t *buf, size_
             }
         }
         return write_text(out, buf, cap);
+    }
+}
+
+// --- Menus at the pointer and of the application -------------------------------
+
+// The menu of the last request. Its items need their target until the user chose one.
+static OCMenuBar *g_popup;
+
+// Shows `rows` at the pointer. The loop of the application runs the menu, not this call, so that
+// the device has its turns while the menu is open. No choice sends nothing.
+void oc_sys_popup_menu(const uint8_t *rows, size_t len) {
+    @autoreleasepool {
+        g_popup = [OCMenuBar new];
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+        menu.autoenablesItems = NO;
+        [g_popup add:text_of(rows, len) to:menu];
+        NSPoint at = NSEvent.mouseLocation;
+        [NSTimer scheduledTimerWithTimeInterval:0
+                                        repeats:NO
+                                          block:^(NSTimer *t) {
+                                              [menu popUpMenuPositioningItem:nil atLocation:at inView:nil];
+                                          }];
+        wake_loop();
+    }
+}
+
+static NSMenu *main_submenu(NSString *title) {
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+        if ([top.submenu.title isEqualToString:title]) return top.submenu;
+    }
+    return nil;
+}
+
+// Brings the menus Edit and View to the state of the window. An empty name leaves only the verb,
+// and the item is not available. `edit` and `view` are rows that follow the items of the toolkit.
+void oc_sys_app_menu(const uint8_t *undo, size_t undo_len, const uint8_t *redo, size_t redo_len, int32_t has_control,
+                     const uint8_t *edit, size_t edit_len, const uint8_t *view, size_t view_len) {
+    @autoreleasepool {
+        static OCMenuBar *rows;
+        if (!rows) rows = [OCMenuBar new];
+        NSMenu *edit_menu = main_submenu(@"Edit"), *view_menu = main_submenu(@"View");
+        edit_menu.autoenablesItems = NO;
+        for (NSMenu *menu in @[ edit_menu ?: [NSMenu new], view_menu ?: [NSMenu new] ]) {
+            for (NSMenuItem *item in [menu.itemArray copy]) {
+                if (item.target == rows || (item.separatorItem && item.tag)) [menu removeItem:item];
+            }
+        }
+        // The toolkit sends the key of these items to the control that has the keyboard focus.
+        for (NSMenuItem *item in edit_menu.itemArray) {
+            BOOL is_undo = item.action == @selector(undo:), is_redo = item.action == @selector(redo:);
+            if (is_undo || is_redo) {
+                NSString *name = is_undo ? text_of(undo, undo_len) : text_of(redo, redo_len);
+                item.title = [is_undo ? @"Undo " : @"Redo " stringByAppendingString:name];
+                item.enabled = name.length > 0;
+            } else if (item.action == @selector(copy:) || item.action == @selector(paste:)) {
+                item.enabled = has_control != 0;
+            }
+        }
+        NSMenuItem *line = NSMenuItem.separatorItem;
+        line.tag = 1;
+        [rows add:text_of(view, view_len) to:view_menu];
+        [view_menu addItem:line];
+        for (NSMenuItem *item in [view_menu.itemArray copy]) {
+            if (item.target == rows || item == line) continue;
+            // Full screen goes to the end, below the rows of this application.
+            [view_menu removeItem:item];
+            [view_menu addItem:item];
+        }
+        [rows add:text_of(edit, edit_len) to:edit_menu];
     }
 }
 
@@ -603,6 +716,13 @@ int64_t oc_sys_pasteboard_file(const uint8_t *temp, size_t temp_len, uint8_t *bu
     }
 }
 
+int32_t oc_sys_pasteboard_has_file(void) {
+    @autoreleasepool {
+        NSArray *types = @[ NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF ];
+        return [NSPasteboard.generalPasteboard availableTypeFromArray:types] != nil;
+    }
+}
+
 // --- The Dock icon and the front application -------------------------------------
 
 // Shows or hides the Dock icon. `keep_front` is for a change while the window is in front: macOS
@@ -664,28 +784,50 @@ int64_t oc_sys_application_info(const uint8_t *path, size_t path_len, uint8_t *b
 }
 
 // Writes the icon of the file at `path` as a PNG with `side` pixels.
+// The icon that the Finder shows for a path, with premultiplied texels.
+static NSBitmapImageRep *file_icon(NSString *path, uint32_t side) {
+    NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:path];
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                    pixelsWide:side
+                                                                    pixelsHigh:side
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSDeviceRGBColorSpace
+                                                                   bytesPerRow:side * 4
+                                                                  bitsPerPixel:32];
+    NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    if (!icon || !ctx) return nil;
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = ctx;
+    ctx.imageInterpolation = NSImageInterpolationHigh;
+    [icon drawInRect:NSMakeRect(0, 0, side, side)];
+    [NSGraphicsContext restoreGraphicsState];
+    return rep;
+}
+
 int32_t oc_sys_file_icon_png(const uint8_t *path, size_t path_len, const uint8_t *out, size_t out_len, uint32_t side) {
     @autoreleasepool {
-        NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:text_of(path, path_len)];
-        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
-                                                                        pixelsWide:side
-                                                                        pixelsHigh:side
-                                                                     bitsPerSample:8
-                                                                   samplesPerPixel:4
-                                                                          hasAlpha:YES
-                                                                          isPlanar:NO
-                                                                    colorSpaceName:NSDeviceRGBColorSpace
-                                                                       bytesPerRow:0
-                                                                      bitsPerPixel:0];
-        NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
-        if (!icon || !ctx) return 0;
-        [NSGraphicsContext saveGraphicsState];
-        NSGraphicsContext.currentContext = ctx;
-        ctx.imageInterpolation = NSImageInterpolationHigh;
-        [icon drawInRect:NSMakeRect(0, 0, side, side)];
-        [NSGraphicsContext restoreGraphicsState];
+        NSBitmapImageRep *rep = file_icon(text_of(path, path_len), side);
         NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         return [png writeToFile:text_of(out, out_len) atomically:YES] ? 1 : 0;
+    }
+}
+
+// Writes straight-alpha RGBA texels.
+int32_t oc_sys_file_icon_rgba(const uint8_t *path, size_t path_len, uint32_t side, uint8_t *buf, size_t cap) {
+    @autoreleasepool {
+        size_t size = (size_t)side * side * 4;
+        NSBitmapImageRep *rep = cap < size ? nil : file_icon(text_of(path, path_len), side);
+        if (!rep) return 0;
+        const uint8_t *src = rep.bitmapData;
+        for (size_t i = 0; i < size; i += 4) {
+            uint8_t a = src[i + 3];
+            for (size_t c = 0; c < 3; c++) buf[i + c] = a ? (uint8_t)MIN(255, src[i + c] * 255 / a) : 0;
+            buf[i + 3] = a;
+        }
+        return 1;
     }
 }
 

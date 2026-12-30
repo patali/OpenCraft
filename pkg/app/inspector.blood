@@ -214,15 +214,19 @@ priv fn card_row(mut v: ui.View<Msg>, z: Studio, key: str, body: |mut ui.View<Ms
 }
 
 /// Name of a page or a folder. A click changes it.
-priv fn draw_name_row(mut v: ui.View<Msg>, p: Palette, z: Studio, name: str, rename: Msg) {
+priv fn draw_name_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, z: Studio, item: Named, name: str) {
     card_row(mut v, z, "a") { mut v =>
-        let well = studio_well_style(mut v, p, z, true, 8.0)
-        let txt = text_style(mut v, p.text_primary.to_ui(), z.font(TYPE_BODY, ui.FACE_REGULAR))
-        v.row("name", ui.Box { w: .Fill, h: z.fixed(CELL_H), align: .Center, style: well }) { mut v =>
-            v.on_click(rename.clone())
-            v.text("t", name, txt)
+        if s.editing_name(item, .Card) {
+            draw_name_field(mut v, s, p, z.fixed(CELL_H), z.font(TYPE_BODY, ui.FACE_REGULAR))
+        } else {
+            let well = studio_well_style(mut v, p, z, true, 8.0)
+            let txt = text_style(mut v, p.text_primary.to_ui(), z.font(TYPE_BODY, ui.FACE_REGULAR))
+            v.row("name", ui.Box { w: .Fill, h: z.fixed(CELL_H), align: .Center, style: well }) { mut v =>
+                v.on_click(.StartName { item: item.clone(), place: .Card })
+                oc_tooltip(mut v, "Change the name")
+                v.text("t", name, txt)
+            }
         }
-        studio_button(mut v, p, z, "rename", "Rename", .Standard, true, rename.clone())
     }
 }
 
@@ -230,7 +234,7 @@ priv fn draw_page_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Them
     let index = s.location.page
     let name = s.active_page_name()
     studio_card(mut v, p, mode, z, "page", "Page ${index + 1u64} of ${s.pages.len()}", .None) { mut v =>
-        draw_name_row(mut v, p, z, name, .OpenRenamePage { index, current: name.clone() })
+        draw_name_row(mut v, s, p, z, .Page { id: s.active_page_id() }, name)
         card_row(mut v, z, "b") { mut v =>
             studio_button(mut v, p, z, "back", "‹", .Standard, index > 0u64, .MovePage { from: index, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
             studio_button(mut v, p, z, "next", "›", .Standard, index + 1u64 < s.pages.len(), .MovePage { from: index, to: index + 1u64 })
@@ -245,7 +249,7 @@ priv fn draw_folder_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Th
     let index = for i in 0u64..s.folders.len() { if s.folders[i].id == id { break i } } else { return }
     let name = s.folders[index].name
     studio_card(mut v, p, mode, z, "page", "Folder ${index + 1u64} of ${s.folders.len()}", .None) { mut v =>
-        draw_name_row(mut v, p, z, name, .OpenRenameFolder { id, current: name.clone() })
+        draw_name_row(mut v, s, p, z, .Folder { id }, name)
         card_row(mut v, z, "b") { mut v =>
             studio_button(mut v, p, z, "back", "‹", .Standard, index > 0u64, .MoveFolder { id, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
             studio_button(mut v, p, z, "next", "›", .Standard, index + 1u64 < s.folders.len(), .MoveFolder { id, to: index + 1u64 })

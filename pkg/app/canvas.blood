@@ -14,6 +14,75 @@ priv fn Stage.x(t: Stage, u: f32, y: f32) -> f32 { t.z.mid_x + u * t.rig.scale_a
 
 priv fn Stage.y(t: Stage, y: f32) -> f32 { t.z.deck_y + y * t.z.f }
 
+/// Point at the distance `d` of a walk along a box with round corners. It starts at the top and
+/// goes clockwise. `half` is the distance from the edge of the box.
+priv fn edge_point(w: f32, h: f32, r: f32, half: f32, d: f32) -> ui.canvas.Pt {
+    let quarter = 1.5707963
+    let arc = r * quarter
+    let q = d
+    for side in 0u64..4u64 {
+        let line = if side % 2u64 == 0u64 { w - 2.0 * r } else { h - 2.0 * r }
+        if q <= line {
+            return match side {
+                0u64 => ui.canvas.Pt.new(r + q, half),
+                1u64 => ui.canvas.Pt.new(w - half, r + q),
+                2u64 => ui.canvas.Pt.new(w - r - q, h - half),
+                _ => ui.canvas.Pt.new(half, h - r - q),
+            }
+        }
+        q -= line
+        if q <= arc {
+            let a = (side.to_f32() - 1.0) * quarter + q / r
+            let cx = if side < 2u64 { w - r } else { r }
+            let cy = if side == 1u64 || side == 2u64 { h - r } else { r }
+            return ui.canvas.Pt.new(cx + (r - half) * std.f32.cos(a), cy + (r - half) * std.f32.sin(a))
+        }
+        q -= arc
+    }
+    ui.canvas.Pt.new(r, half)
+}
+
+/// Dashed line around a box with round corners.
+priv fn draw_dashed_line(mut v: ui.View<Msg>, key: str, w: f32, h: f32, r: f32, width: f32, dash: f32, ink: ui.Color) {
+    v.canvas_static("${key}_${w}_${h}_${ink.r}_${ink.g}_${ink.b}", ui.Size { w, h }, |mut c| {
+        let half = width * 0.5
+        let stroke = ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+        let total = 2.0 * (w + h) - 8.0 * r + 4.0 * r * 1.5707963
+        let count = std.f32.round(total / (dash * 2.0))
+        let step = total / count
+        for i in 0u64..count.to_u64() {
+            let from = i.to_f32() * step
+            let mid = edge_point(w, h, r, half, from + step * 0.25)
+            c.line(edge_point(w, h, r, half, from), mid, stroke)
+            c.line(mid, edge_point(w, h, r, half, from + step * 0.5), stroke)
+        }
+    })
+}
+
+/// "Drop here", with a dashed line, on the control that gets the thing in the drag.
+priv fn draw_drop_mark(mut v: ui.View<Msg>, p: Palette, t: Stage, w: f32, h: f32, r: f32) {
+    let cover = v.style(ui.Style { bg: .Some(p.glass_modal.to_ui()), radius: r })
+    let tint = v.style(ui.Style { bg: .Some(p.accent_tint.to_ui()), radius: r })
+    let txt = text_style(mut v, p.accent_text.to_ui(), t.z.font(TYPE_SMALL, ui.FACE_MEDIUM))
+    v.stack("drop", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: cover }) { mut v =>
+        v.rect("tint", ui.Box { w: .Fill, h: .Fill, style: tint })
+        draw_dashed_line(mut v, "drop_line", w, h, r, WIDTH_OUTLINE, 5.0, p.accent_line.to_ui())
+        v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("l", "Drop here", txt) }
+    }
+}
+
+/// Name of a control for VoiceOver and for the tooltip: "Key 2, “Mail”".
+pub fn ViewState.control_title(s: ViewState, cid: oc.core.ControlId) -> str {
+    let name = display_control_label(cid)
+    let surface: Option<oc.core.SurfaceId> = match s.control_layout(cid) { .Some(cl) => cl.surface, .None => .None }
+    if surface is .Some(sid) {
+        if s.surface_entry_idx(sid) is .Some(i) {
+            if s.surfaces[i].state.content.base.label is .Some(title) { if !title.trim().is_empty() { return "${name}, “${title}”" } }
+        }
+    }
+    match s.control_primary_action_name(cid) { .Some(action) => "${name}, ${action}", .None => name }
+}
+
 /// Artwork and marks of one key or panel. The click target covers the key only, because the
 /// texture is larger than the key by the space of its glow.
 priv fn draw_surface(mut v: ui.View<Msg>, s: ViewState, p: Palette, t: Stage, sid: oc.core.SurfaceId, slot: SurfaceSlot) {
@@ -29,26 +98,42 @@ priv fn draw_surface(mut v: ui.View<Msg>, s: ViewState, p: Palette, t: Stage, si
     let mid = row.y + row.h * 0.5
     let w = row.w * t.rig.scale_at(mid) * f
     let h = (row.h - row.wall) * f
-    let step_x = row.pitch * t.rig.scale_at(mid) * f
-    let step_y = (t.rig.key_bottom.y - t.rig.key_top.y) * f
     let hit = v.style(ui.Style {
         bg: .Some(p.transparent.to_ui()),
         hover_bg: .Some(p.key_hover.to_ui()),
+        border: .Some(p.transparent.to_ui()),
+        hover_border: .Some(p.accent_line.to_ui()),
+        border_w: WIDTH_HOVER_OUTLINE,
         radius: row.face_r * f,
     })
+    let is_empty = cid.kind == .Key && s.surface_texture(sid) is .Some(_) && !s.has_content(cid)
+    let is_target = s.is_drop_target(cid)
+    let can_drag = cid.kind == .Key && !is_empty
     placed(mut v, "hit_${sid.kind.name()}_${sid.number}", t.x(slot.u, mid) - w * 0.5, t.y(row.y)) { mut v =>
         v.stack("key", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: hit }) { mut v =>
             v.on_click(.SelectControl { id: cid })
-            v.on_drag(|ev| match ev.kind {
-                .Start => .Some(Msg.DragControlStart { id: cid }),
-                .Move => .Some(Msg.DragControlMove {
-                    id: cid,
-                    dcol: std.f32.round(ev.dx / step_x).to_i64(),
-                    drow: std.f32.round(ev.dy / step_y).to_i64(),
-                }),
-                .End | .Cancel => .Some(Msg.DragControlEnd),
-            })
+            oc_name(mut v, s.control_title(cid))
+            if can_drag {
+                v.on_drag(|ev| match ev.kind {
+                    .Start => .Some(Msg.DragControlStart { id: cid }),
+                    .Move => .Some(Msg.DragControlMove { x: ev.x, y: ev.y }),
+                    .End => .Some(Msg.DragControlEnd),
+                    .Cancel => .Some(Msg.DragControlCancel),
+                })
+            }
+            if is_target {
+                draw_drop_mark(mut v, p, t, w, h, row.face_r * f)
+            } else if s.feedback_panel_of_knob() == .Some(sid) {
+                draw_dashed_line(mut v, "feedback", w, h, row.face_r * f, WIDTH_OUTLINE, 5.0, p.accent_line.to_ui())
+            } else if is_empty {
+                let ink = p.device_key_empty_border.to_ui()
+                draw_dashed_line(mut v, "empty", w, h, row.face_r * f, HAIRLINE * 1.25, 4.0, ink)
+                v.row("plus", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    oc_symbol(mut v, "s", "plus", t.z.pt(GLYPH + 5.0), (GLYPH + 1.0) * f, 1u8, ink)
+                }
+            }
         }
+        on_context_menu(mut v, .Control { id: cid })
     }
 }
 
@@ -109,8 +194,11 @@ priv fn draw_knob(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode
     placed(mut v, "knob_${cid.number}", cx - size.w * 0.5, t.y(rig.knob_y - KNOB_CAP_Y)) { mut v =>
         v.stack("k", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: hit }) { mut v =>
             v.on_click(.SelectControl { id: cid })
+            oc_name(mut v, s.control_title(cid))
             if sprite != 0u32 { v.image("i", size, ui.ImageId { raw: sprite }) }
+            if s.is_drop_target(cid) { draw_drop_mark(mut v, p, t, size.w, size.h, SPACE_16) }
         }
+        on_context_menu(mut v, .Control { id: cid })
     }
     let label = text_style(mut v, if is_selected { p.key_ink_accent.to_ui() } else { p.deck_label.to_ui() }, t.z.font(rig.label_pt, ui.FACE_MONO))
     let label_w = rig.knob_pitch * f
@@ -150,10 +238,57 @@ priv fn draw_deck_outline(mut v: ui.View<Msg>, p: Palette, t: Stage) {
     }
 }
 
+/// Area that a click selects. It is not a stop of the Tab key.
+priv fn draw_ground(mut v: ui.View<Msg>, p: Palette, key: str, x: f32, y: f32, w: ui.Sizing, h: ui.Sizing, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(p.transparent.to_ui()) })
+    let sent = move msg
+    placed(mut v, key, x, y) { mut v =>
+        v.row("area", ui.Box { w, h, style: st }) { _ => }
+        v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+            match e.kind { .Down { button: .Left, clicks: _ } => .Send(sent.clone()), _ => .Pass }
+        })
+    }
+}
+
+/// Picture of the key in a drag, at the pointer.
+pub fn draw_key_chip(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let .Some(cid) = s.drag_control else { return }
+    let .Some(at) = s.drag_at else { return }
+    let .Some(cl) = s.control_layout(cid) else { return }
+    let .Some(sid) = cl.surface else { return }
+    let title = match s.surface_entry_idx(sid) { .Some(i) => s.surfaces[i].state.content.base.label.clone() ?? "", .None => "" }
+    draw_drag_chip(mut v, p, mode, at.0, at.1) { mut v =>
+        let txt = text_style(mut v, p.text_primary.to_ui(), font_label())
+        if s.surface_texture(sid) is .Some(tex) {
+            v.image("i", ui.Size { w: DRAG_KEY_H * tex.w.to_f32() / tex.h.to_f32(), h: DRAG_KEY_H }, ui.ImageId { raw: tex.id })
+        }
+        v.text("n", if title.trim().is_empty() { display_control_label(cid) } else { title }, txt)
+    }
+}
+
+/// The control at a point of the window.
+pub fn ViewState.control_at(s: ViewState, x: f32, y: f32) -> Option<oc.core.ControlId> {
+    if s.surface_at(s.view_size.w, s.view_size.h, x, y) is .Some(sid) { return s.control_of_surface(sid) }
+    let .Some(layout) = s.layout else { return .None }
+    let rig = deck_rig(s.theme_mode)
+    let t = Stage { rig, z: studio_of(s, s.view_size.w, s.view_size.h) }
+    let count = 0u64
+    for c in layout.controls { if c.id.kind == .Knob { count += 1u64 } }
+    let index = 0u64
+    for c in layout.controls {
+        if c.id.kind != .Knob { continue }
+        let dx = (x - t.x(row_center(index, count, rig.knob_pitch), rig.knob_y)) / t.z.f
+        let dy = (y - t.y(rig.ring_y)) / t.z.f
+        if std.f32.abs(dx) <= rig.ring_rx && std.f32.abs(dy) <= rig.ring_ry { return .Some(c.id) }
+        index += 1u64
+    }
+    .None
+}
+
 pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
     let .Some(layout) = s.layout else {
         v.col("canvas", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            oc_empty_state(mut v, p, "no_layout", "Waiting for device layout…")
+            oc_empty_state(mut v, p, "no_layout", "The device layout is not available yet.")
         }
         return
     }
@@ -161,6 +296,12 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
     let rig = t.rig
     let f = z.f
     v.stack("canvas", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        // The space around the deck and its display stand for the page. The body stands for the device.
+        draw_ground(mut v, p, "ground", 0.0, 0.0, .Fill, .Fill, .SelectPage)
+        let body_w = rig.half_w * 2.0 * f
+        draw_ground(mut v, p, "body", z.mid_x - body_w * 0.5, t.y(rig.top), .Fixed { pt: body_w }, .Fixed { pt: (rig.base - rig.top) * f }, .SelectDevice)
+        let pocket_w = rig.pocket_half_w * 2.0 * f
+        draw_ground(mut v, p, "display", z.mid_x - pocket_w * 0.5, t.y(rig.pocket_top), .Fixed { pt: pocket_w }, .Fixed { pt: (rig.pocket_bottom - rig.pocket_top) * f }, .SelectPage)
         if s.rig_textures.deck != 0u32 {
             placed(mut v, "deck", z.mid_x - RIG_W * 0.5 * f, z.deck_y) { mut v =>
                 v.image("i", ui.Size { w: RIG_W * f, h: RIG_H * f }, ui.ImageId { raw: s.rig_textures.deck })
@@ -194,6 +335,7 @@ pub fn draw_canvas(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMod
             placed(mut v, "strip", z.mid_x - w * 0.5, t.y(rig.groove_y) - h * 0.5) { mut v =>
                 v.row("touch_bar", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
                     v.on_click(.SelectPage)
+                    oc_name(mut v, "Touch bar: swipe gestures")
                 }
             }
         }

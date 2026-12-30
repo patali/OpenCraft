@@ -1,0 +1,131 @@
+/// Menus that macOS draws: the menus at the pointer, and the menus Edit and View of the application.
+namespace oc.app
+
+/// Thing that a menu at the pointer changes.
+@derive(Eq, Show)
+pub enum MenuTarget {
+    Control { id: oc.core.ControlId },
+    Profile { id: str },
+    Page { index: u64 },
+    Folder { id: u64 },
+    /// Item of a list in the action at a path.
+    Step { at: ActionPath, key: str, index: u64, count: u64 },
+    /// Ways to get a new profile.
+    NewProfile,
+    Devices,
+}
+
+/// Rows in the form of `oc.sys.popup_menu`, and what each row does.
+pub struct PopupMenu { rows: Vec<str> = [], msgs: Vec<Msg> = [] }
+
+priv fn PopupMenu.item(mut m: PopupMenu, title: str, enabled: bool, move msg: Msg) {
+    m.rows.push("item\t${one_line(title)}\t\t${if enabled { "row ${m.msgs.len()}" } else { "" }}")
+    m.msgs.push(move msg)
+}
+
+priv fn PopupMenu.separator(mut m: PopupMenu) { m.rows.push("separator") }
+
+/// The menu for a thing, with only the commands that it has.
+///
+/// `has_new_image`: the pasteboard has a file or an image that is newer than the copy of a control.
+pub fn popup_menu_of(s: ViewState, target: MenuTarget, has_new_image: bool) -> PopupMenu {
+    let m = PopupMenu {}
+    match target {
+        .Control { id } => {
+            m.item("Copy", true, .CopyControl)
+            let has_surface = match s.control_layout(id) { .Some(cl) => cl.surface is .Some(_), .None => false }
+            m.item("Paste", s.clipboard_kind == .Some(id.kind) || (has_new_image && has_surface), .PasteControl)
+            m.item("Clear", s.has_content(id), .ClearControl)
+            m.separator()
+            // A folder is not a page of the cycle, so the copy cannot go to all pages.
+            m.item("Copy to All Pages", s.location.open.is_empty(), .CopyToAllPages)
+        },
+        .Profile { id } => {
+            let name = for pe in s.profiles { if pe.id == id { break pe.name.clone() } } else { "" }
+            m.item("Rename", true, .StartName { item: .Profile { id: id.clone() }, place: .Sidebar })
+            m.item("Duplicate", true, .DuplicateProfile { id: id.clone() })
+            m.item("Profile Settings…", true, .OpenProfileSheet { id: id.clone() })
+            m.item("Export…", true, .PickExportProfile { id: id.clone(), name: name.clone() })
+            m.separator()
+            m.item("Remove “${name}”…", s.profiles.len() > 1u64, .AskRemoval { removal: .Profile { id: id.clone() } })
+        },
+        .Page { index } => {
+            let id = if index < s.page_ids.len() { s.page_ids[index] } else { 0u64 }
+            m.item("Rename", true, .StartName { item: .Page { id }, place: .Sidebar })
+            m.item("Duplicate", true, .DuplicatePage { index })
+            m.item("Move Up", index > 0u64, .MovePage { from: index, to: index.saturating_sub(1u64) })
+            m.item("Move Down", index + 1u64 < s.pages.len(), .MovePage { from: index, to: index + 1u64 })
+            m.item("Show First", index != s.first_page, .SetFirstPage { index })
+            m.separator()
+            m.item("Remove “${s.page_name(index)}”…", s.pages.len() > 1u64, .AskRemoval { removal: .Page { id } })
+        },
+        .Folder { id } => {
+            let index = for i in 0u64..s.folders.len() { if s.folders[i].id == id { break i } } else { return m }
+            m.item("Rename", true, .StartName { item: .Folder { id }, place: .Sidebar })
+            m.item("Duplicate", true, .DuplicateFolder { id })
+            m.item("Move Up", index > 0u64, .MoveFolder { id, to: index.saturating_sub(1u64) })
+            m.item("Move Down", index + 1u64 < s.folders.len(), .MoveFolder { id, to: index + 1u64 })
+            m.separator()
+            m.item("Remove “${s.folders[index].name}”…", true, .AskRemoval { removal: .Folder { id } })
+        },
+        .Step { at, key, index, count } => {
+            m.item("Move Up", index > 0u64, .MoveItem { at: at.clone(), key: key.clone(), from: index, to: index.saturating_sub(1u64) })
+            m.item("Move Down", index + 1u64 < count, .MoveItem { at: at.clone(), key: key.clone(), from: index, to: index + 1u64 })
+            m.separator()
+            m.item("Remove", true, .RemoveAction { at: at.child(PathStep.at(key, index)) })
+        },
+        .NewProfile => {
+            m.item("New Profile", true, .StartName { item: .NewProfile, place: .Sidebar })
+            m.item("Import a Profile…", true, .PickImportProfile)
+            m.separator()
+            m.rows.push("submenu\tReady Profiles")
+            for r in READY_PROFILES {
+                m.rows.push("choice\t${r.1}\t0\trow ${m.msgs.len()}")
+                m.msgs.push(.AddReadyProfile { id: r.0.clone() })
+            }
+        },
+        .Devices => {
+            m.rows.push("check\t${one_line(match s.layout { .Some(l) => l.name.clone(), .None => "Device" })}\t1\trow 0")
+            m.msgs.push(.ShowDevice)
+        },
+    }
+    m
+}
+
+/// State of the menus Edit and View. `edit` and `view` are rows, as in `oc.sys.app_menu`.
+@derive(Eq, Show)
+pub struct AppMenuState { undo: str, redo: str, has_control: bool, edit: str, view: str }
+
+pub fn app_menu_state(s: ViewState) -> AppMenuState {
+    let control: Option<oc.core.ControlId> = if s.modal == .None { s.clipboard_control() } else { .None }
+    let can_clear = match control { .Some(cid) => s.has_content(cid), .None => false }
+    AppMenuState {
+        undo: s.undo_label.clone() ?? "",
+        redo: s.redo_label.clone() ?? "",
+        has_control: control is .Some(_),
+        edit: "item\tClear\t\t${if can_clear { "command clear" } else { "" }}\nitem\tSearch…\tk\tcommand search",
+        view: "item\t${sidebar_title(s)}\t^s\tcommand sidebar\nitem\t${inspector_title(s)}\t~i\tcommand inspector",
+    }
+}
+
+/// What a command of the menus of the application does.
+pub fn command_msg(name: str) -> Option<Msg> {
+    match name {
+        "clear" => .Some(.ClearControl),
+        "search" => .Some(.OpenPalette),
+        "sidebar" => .Some(.ToggleSidebar),
+        "inspector" => .Some(.ToggleInspector),
+        _ => .None,
+    }
+}
+
+/// Send `msg` for a press of the right button on the control before this call.
+pub fn on_context_menu(mut v: ui.View<Msg>, target: MenuTarget) {
+    let kept = target.clone()
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind {
+            .Down { button: .Right, clicks: _ } => .Send(.OpenMenu { target: kept.clone() }),
+            _ => .Pass,
+        }
+    })
+}

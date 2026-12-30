@@ -752,7 +752,14 @@ pub const WIDTH_BORDER: f32 = 1.0
 pub const WIDTH_OUTLINE: f32 = 2.0
 pub const WIDTH_HOVER_OUTLINE: f32 = 1.0
 pub const WIDTH_PALETTE: f32 = 680.0
+/// Colour of a text that only VoiceOver reads.
+pub fn no_ink() -> ui.Color { ca(0x000000u32, 0.0).to_ui() }
+
 pub const HEIGHT_PALETTE: f32 = 460.0
+pub const PALETTE_TOP: f32 = 96.0
+pub const DRAG_KEY_H: f32 = 48.0
+pub const HEIGHT_ICON_GRID: f32 = 320.0
+pub const WIDTH_APP_ICON: f32 = 20.0
 pub const WIDTH_SETTINGS: f32 = 640.0
 pub const WIDTH_FIRST_START_LEFT: f32 = 300.0
 pub const WIDTH_PROFILE_SHEET: f32 = 560.0
@@ -761,6 +768,8 @@ pub const HEIGHT_SHEET_FORM: f32 = 420.0
 pub const HEIGHT_LIBRARY_SHEET: f32 = 560.0
 pub const WIDTH_PICKER: f32 = 340.0
 pub const HEIGHT_PICKER: f32 = 360.0
+/// Colour of the selected icon of the icon picker.
+pub const SELECTED_ICON_INK: u32 = 0xffffffu32
 pub const ICON_CELL_HEIGHT: f32 = 36.0
 pub const ICON_GRID_COLUMNS: u64 = 7u64
 pub const ICON_CELL_ICON: f32 = 20.0

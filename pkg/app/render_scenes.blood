@@ -58,6 +58,28 @@ pub fn ViewState.show_scene(mut s: ViewState, name: str) -> bool {
             s.modal = .Confirm
         },
         "sidebar" => s.shell.panes.sidebar_visible = true,
+        "sidebar-rename" => {
+            s.shell.panes.sidebar_visible = true
+            let _started = start_name(mut s, .Page { id: s.active_page_id() }, .Sidebar)
+        },
+        "permission" => {
+            s.permission_kind = "Keyboard shortcut"
+            s.modal = .Permission
+        },
+        "palette-search" => {
+            s.modal = .Palette
+            s.palette_query = "vol"
+        },
+        "drag-action" => {
+            s.modal = .ActionLibrary
+            s.action_drag = .Some(ActionDrag { kind: oc.actions.KIND_OPEN_APPLICATION, x: 560.0, y: 360.0, has_moved: true, over: .Some(key) })
+        },
+        "drag-key" => {
+            s.drag_control = .Some(key)
+            s.drag_at = .Some((560.0, 360.0))
+            s.drag_target_control = .Some(oc.core.ControlId.new(.Key, 8u8))
+        },
+        "message" => s.tell("Key 8 is copied"),
         "focus" => s.shell.panes.inspector_visible = false,
         "device" => s.select_device(),
         "page" => s.select_page(),

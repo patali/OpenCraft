@@ -56,12 +56,23 @@ pub extern service Native {
     fn pasteboard_set_text(text: [u8]) -> () = "oc_sys_pasteboard_set_text"
     fn pasteboard_change() -> i64 = "oc_sys_pasteboard_change"
     fn pasteboard_file(temp: [u8], mut buf: [u8]) -> i64 = "oc_sys_pasteboard_file"
+    fn pasteboard_has_file() -> i32 = "oc_sys_pasteboard_has_file"
     fn application_info(path: [u8], mut buf: [u8]) -> i64 = "oc_sys_application_info"
     fn file_icon_png(path: [u8], out: [u8], side: u32) -> i32 = "oc_sys_file_icon_png"
+    fn file_icon_rgba(path: [u8], side: u32, mut buf: [u8]) -> i32 = "oc_sys_file_icon_rgba"
     fn show_in_finder(path: [u8]) -> i32 = "oc_sys_show_in_finder"
+    fn popup_menu(rows: [u8]) -> () = "oc_sys_popup_menu"
+    fn app_menu(undo: [u8], redo: [u8], has_control: i32, edit: [u8], view: [u8]) -> () = "oc_sys_app_menu"
+    fn live_begin(tick: std.ffi.CFn<LiveTickAbi>, ctx: u64) -> () = "oc_sys_live_begin"
+    fn live_end() -> () = "oc_sys_live_end"
     fn system_version(mut buf: [u8]) -> i64 = "oc_sys_system_version"
     fn log_to_file(path: [u8], old: [u8], max_size: u64) -> i32 = "oc_sys_log_to_file"
 }
+
+/// Phantom tag of the C signature `void (*)(uint64_t)` of the function for `live_begin`.
+@derive(Copy)
+@repr(C, nopad)
+pub struct LiveTickAbi { priv tag: u8 }
 
 /// The text that `fill` writes into a buffer of `cap` bytes. `None` for no text or an error.
 priv fn native_text(cap: u64, fill: |mut [u8]| -> i64) -> Option<str> {
@@ -441,6 +452,10 @@ pub enum ShellEvent {
     Profile { index: u64 },
     Page { index: u64 },
     Brightness { percent: u8 },
+    /// Row of the menu that `popup_menu` showed last.
+    MenuRow { index: u64 },
+    /// Command of the menus of the application, with the name from its row.
+    Command { name: str },
     Power(oc.engine.PowerNotice),
     Appearance { dark: bool },
     /// `key` is `None` for modifiers alone, and the hotkey is `None` after Escape.
@@ -517,6 +532,8 @@ pub fn shell_event_of(line: str) -> Option<ShellEvent> {
         "profile" => .Some(.Profile { index: index_field(a)? }),
         "page" => .Some(.Page { index: index_field(a)? }),
         "brightness" => .Some(.Brightness { percent: std.num.min(index_field(a)?, 100u64).to_u8() }),
+        "row" => .Some(.MenuRow { index: index_field(a)? }),
+        "command" => .Some(.Command { name: move a }),
         "power" => .Some(.Power(power_notice(a)?)),
         "appearance" => .Some(.Appearance { dark: a == "dark" }),
         "hotkey" => .Some(.Hotkey(hotkey_of_event(index_field(a)?.to_u32(), int_field(b)?.to_i32()))),
@@ -566,6 +583,17 @@ pub fn menu_outline(rows: str) -> str needs { Native } {
     native_text(16384u64) { mut buf => Native.menu_outline(std.bytes.of_str(rows), mut buf) } ?? ""
 }
 
+/// Show the rows as a menu at the pointer. A choice sends the line of its row.
+pub fn popup_menu(rows: str) needs { Native } {
+    Native.popup_menu(std.bytes.of_str(rows))
+}
+
+/// Bring the menus Edit and View to the state of the window. `undo` and `redo` name the steps,
+/// and are empty for no step.
+pub fn app_menu(undo: str, redo: str, has_control: bool, edit: str, view: str) needs { Native } {
+    Native.app_menu(std.bytes.of_str(undo), std.bytes.of_str(redo), if has_control { 1 } else { 0 }, std.bytes.of_str(edit), std.bytes.of_str(view))
+}
+
 /// Ask the OpenCraft process `pid` to show its window.
 pub fn signal_open(pid: i32) -> bool needs { Native } {
     Native.signal_open(pid) != 0
@@ -600,6 +628,16 @@ pub fn pasteboard_change() -> i64 needs { Native } {
 /// pasteboard has no file and no image.
 pub fn pasteboard_file(temp_png: str) -> Option<str> needs { Native } {
     native_text(4096u64) { mut buf => Native.pasteboard_file(std.bytes.of_str(temp_png), mut buf) }
+}
+
+/// The pasteboard has a file or an image.
+pub fn pasteboard_has_file() -> bool needs { Native } { Native.pasteboard_has_file() != 0 }
+
+/// The icon that the Finder shows for a path, as RGBA texels of `side` by `side`.
+pub fn file_icon(path: str, side: u32) -> Option<Vec<u8>> needs { Native } {
+    let buf: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64() * 4u64, 0u8)
+    if Native.file_icon_rgba(std.bytes.of_str(path), side, mut buf[..]) == 0 { return .None }
+    .Some(move buf)
 }
 
 /// The name and the bundle identifier of the application at `path`.
@@ -641,4 +679,14 @@ pub fn log_to_file(path: str, old_path: str, max_size: u64) -> LogTarget needs {
         1 => .File,
         _ => .Failed,
     }
+}
+
+/// Call `tick` with `ctx` again and again while macOS tracks a menu, a slider of a menu, or a move
+/// of the window. The loop of the application stops for that time.
+pub fn live_begin(tick: std.ffi.CFn<LiveTickAbi>, ctx: u64) needs { Native } {
+    Native.live_begin(tick, ctx)
+}
+
+pub fn live_end() needs { Native } {
+    Native.live_end()
 }

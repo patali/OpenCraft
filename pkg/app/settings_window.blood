@@ -87,30 +87,14 @@ priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, p: Palette) {
     let group_st = oc_card_style(mut v, p, false)
     let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
 
-    let rows: [(str, str); 14] = [
-        ("Search and commands", "⌘K"),
-        ("Settings", "⌘,"),
-        ("Profile settings", "⌃⌘P"),
-        ("Show or hide the sidebar", "⌃⌘S"),
-        ("Show or hide the cards", "⌘\\"),
-        ("Undo", "⌘Z"),
-        ("Redo", "⇧⌘Z"),
-        ("Copy the control", "⌘C"),
-        ("Paste on the control", "⌘V"),
-        ("Clear the control", "⌫"),
-        ("Move the key", "⌥ and an arrow"),
-        ("Close the sheet", "⎋"),
-        ("Close the window", "⌘W"),
-        ("Quit OpenCraft", "⌘Q"),
-    ]
     v.col("shortcuts", ui.Box { w: .Fill, h: .Hug, gap: SPACE_3, style: group_st }) { mut v =>
-        for i in 0u64..rows.len() {
-            let (desc, combo) = rows[i]
+        for i in 0u64..SHORTCUTS.len() {
+            let (desc, combo) = SHORTCUTS[i]
             v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.text("d", desc, lbl_st)
                 oc_badge(mut v, p, "k", combo)
             }
-            if i + 1u64 < rows.len() { oc_divider_h(mut v, p, "div_${i}") }
+            if i + 1u64 < SHORTCUTS.len() { oc_divider_h(mut v, p, "div_${i}") }
         }
     }
 }

@@ -1,193 +1,212 @@
-/// Spotlight-style Liquid Glass command palette (`⌘K`).
+/// The search of the window (⌘K): actions, controls, pages, profiles and commands in one list.
 namespace oc.app
 
-/// The palette shows this many rows. More letters find the others.
-pub const PALETTE_ROWS_MAX: u64 = 60u64
+/// Name of the search for VoiceOver and for the tooltip of its field in the toolbar.
+pub const PALETTE_LABEL: str = "Search actions, controls, pages and commands"
+/// Rows of one group. More letters find the others.
+const GROUP_ROWS_MAX: u64 = 5u64
+
+@derive(Copy, Eq, Show)
+pub enum PaletteGroup { Actions, Controls, Pages, Profiles, Commands }
 
 pub struct PaletteItem {
-    group: str,
+    group: PaletteGroup,
     title: str,
+    hint: str,
+    symbol: str,
+    /// Kind of an action, for its tile.
+    kind: str,
     msg: Msg,
+    /// A second message, for a page of a different profile.
+    then: Option<Msg>,
 }
 
-priv fn palette_symbol(group: str) -> str {
-    if group == "Commands" { "command" }
-    else if group == "Profiles" { "square.stack.3d.up" }
-    else if group == "Pages" { "rectangle.stack" }
-    else if group == "Folders" { "folder.fill" }
-    else if group == "Controls" { "square.grid.2x2" }
-    else { "sparkles" }
+priv fn PaletteItem.new(group: PaletteGroup, title: str, hint: str, symbol: str, move msg: Msg) -> PaletteItem {
+    PaletteItem { group, title: title.clone(), hint: hint.clone(), symbol: symbol.clone(), kind: "", msg: move msg, then: .None }
 }
 
-priv fn command_row(title: str, move msg: Msg) -> PaletteItem {
-    PaletteItem { group: "Commands", title: title.clone(), msg: move msg }
+pub fn PaletteGroup.title(g: PaletteGroup) -> str {
+    match g { .Actions => "Actions", .Controls => "Controls", .Pages => "Pages", .Profiles => "Profiles", .Commands => "Commands" }
 }
 
-/// Commands that can do something now.
-priv fn palette_commands(s: ViewState) -> Vec<PaletteItem> {
-    let out: Vec<PaletteItem> = [
-        command_row("Open Settings…", .OpenSettings { pane: s.shell.settings_pane }),
-        command_row("Show or hide the sidebar", .ToggleSidebar),
-        command_row("Show or hide the cards", .ToggleInspector),
-        command_row("Add page…", .OpenAddPage),
-        command_row("Add folder…", .OpenAddFolder),
-        command_row("Add profile…", .OpenAddProfile),
-        command_row("Add a ready profile…", .OpenSheet { sheet: .ReadyProfiles }),
-        command_row("Import profile…", .PickImportProfile),
-        command_row("Page settings", .SelectPage),
-        command_row("Device settings", .SelectDevice),
-        command_row("Use the dark appearance", .SetShellAppearance { appearance: .Dark }),
-        command_row("Use the light appearance", .SetShellAppearance { appearance: .Light }),
-    ]
-    if s.active_profile is .Some(id) { out.push(command_row("Profile settings…", .OpenProfileSheet { id: id.clone() })) }
-    if s.undo_label is .Some(name) { out.push(command_row("Undo ${name}", .Undo)) }
-    if s.redo_label is .Some(name) { out.push(command_row("Redo ${name}", .Redo)) }
-    if !s.location.open.is_empty() { out.push(command_row("Close the folder", .CloseFolder)) }
-    if s.scope != .Control { return out }
-    let .Some(cid) = s.selected_control else { return out }
-    out.push(command_row("Choose an action…", .OpenSheet { sheet: .ActionLibrary }))
-    if s.selected_surface is .Some(_) { out.push(command_row("Appearance…", .OpenSheet { sheet: .KeyDesign })) }
-    out.push(command_row("Copy the control", .CopyControl))
-    out.push(command_row("Paste on the control", .PasteControl))
-    out.push(command_row("Clear the control", .ClearControl))
-    if s.location.open.is_empty() { out.push(command_row("Copy the control to all pages", .CopyToAllPages)) }
-    let moves: [(str, i64, i64); 4] = [("left", 0, -1), ("right", 0, 1), ("up", -1, 0), ("down", 1, 0)]
-    for m in moves {
-        if s.key_beside(m.1, m.2) is .Some(_) { out.push(command_row("Move the key ${m.0}", .MoveSelectedKey { drow: m.1, dcol: m.2 })) }
+/// Name of the action of the first gesture with an action.
+priv fn control_hint(s: ViewState, cid: oc.core.ControlId, title: Option<str>) -> str {
+    if title is .Some(t) { return t.clone() }
+    for g in gestures_for_control(s, cid) {
+        if s.root_action(cid, g) is .Some(a) {
+            return match s.kind_description(a.kind) { .Some(kd) => kd.name.clone(), .None => "Not available" }
+        }
     }
-    if s.root_action(cid, s.edited_gesture(cid)) is .Some(_) {
-        out.push(command_row("Test the action", .TestAction { control: cid, gesture: s.edited_gesture(cid) }))
-    }
-    out
+    "Empty"
 }
 
-/// Build the filtered command palette item list from current `ViewState`.
+priv fn control_symbol(kind: oc.core.ControlKind) -> str {
+    match kind { .Key => "square", .Knob => "dial.medium", .BarPanel | .TouchBar => "rectangle" }
+}
+
+/// Title that a control shows on its display, or on the panel of a knob.
+priv fn ViewState.control_label(s: ViewState, cl: oc.engine.ControlLayout) -> Option<str> {
+    let .Some(sid) = shown_surface(cl) else { return .None }
+    let .Some(i) = s.surface_entry_idx(sid) else { return .None }
+    match s.surfaces[i].state.content.base.label { .Some(t) if !t.trim().is_empty() => .Some(t.clone()), _ => .None }
+}
+
+/// The control that gets an action of the palette.
+pub fn ViewState.palette_control(s: ViewState) -> Option<oc.core.ControlId> { s.clipboard_control() }
+
+/// The rows for the text of the search, with at most five rows for each group.
 pub fn build_palette_items(s: ViewState) -> Vec<PaletteItem> {
     let out: Vec<PaletteItem> = []
     let q = s.palette_query
+    let target = s.palette_control()
+    let is_knob = match target { .Some(c) => c.kind == .Knob, .None => false }
 
-    let cmds = palette_commands(s)
-    for item in cmds {
-        if fuzzy_matches(q, item.title) || fuzzy_matches(q, item.group) {
-            out.push(item.clone())
+    let shown = 0u64
+    for g in kind_groups(s.kinds, q) {
+        for kd in s.kinds {
+            if shown >= GROUP_ROWS_MAX { break }
+            if group_of(kd) != g || (kd.knob_group && !is_knob) || !text_matches(q, kd.name) { continue }
+            let item = PaletteItem.new(.Actions, kd.name, "Action", "", .AssignSelected { kind: kd.kind.clone() })
+            item.kind = kd.kind.clone()
+            out.push(move item)
+            shown += 1u64
         }
     }
 
-    for pe in s.profiles {
-        let title = "Profile: ${pe.name}"
-        if fuzzy_matches(q, title) {
-            out.push(PaletteItem { group: "Profiles", title, msg: .SelectProfile { id: pe.id.clone() } })
-        }
-    }
-
-    for i in 0u64..s.pages.len() {
-        let title = "Page ${i + 1u64}: ${s.pages[i]}"
-        if fuzzy_matches(q, title) {
-            out.push(PaletteItem { group: "Pages", title, msg: .SelectPageIndex { index: i } })
-        }
-    }
-
-    for fe in s.folders {
-        let title = "Folder: ${fe.name}"
-        if fuzzy_matches(q, title) {
-            out.push(PaletteItem { group: "Folders", title, msg: .OpenFolder { id: fe.id } })
-        }
-    }
-
+    shown = 0u64
     if s.layout is .Some(l) {
         for c in l.controls {
-            let title = display_control_label(c.id)
-            if fuzzy_matches(q, title) {
-                out.push(PaletteItem { group: "Controls", title, msg: .SelectControl { id: c.id } })
-            }
+            // The touch bar is a part of the page.
+            if shown >= GROUP_ROWS_MAX || c.id.kind == .TouchBar { continue }
+            let name = display_control_label(c.id)
+            let label = s.control_label(c)
+            let found = text_matches(q, name) || (match label { .Some(t) => text_matches(q, t), .None => false })
+            if !found { continue }
+            out.push(PaletteItem.new(.Controls, name, control_hint(s, c.id, label), control_symbol(c.id.kind), .SelectControl { id: c.id }))
+            shown += 1u64
         }
     }
 
-    if s.selected_control is .Some(cid) {
-        let g = s.edited_gesture(cid)
-        for kd in s.kinds {
-            if kd.knob_group && cid.kind != .Knob { continue }
-            let title = "Assign ${kd.name}"
-            if fuzzy_matches(q, title) || fuzzy_matches(q, kd.group) {
-                out.push(PaletteItem { group: "Actions", title, msg: .AssignAction { control: cid, gesture: g, kind: kd.kind.clone() } })
-            }
+    shown = 0u64
+    for i in 0u64..s.pages.len() {
+        let name = s.page_name(i)
+        if shown >= GROUP_ROWS_MAX || !text_matches(q, name) { continue }
+        out.push(PaletteItem.new(.Pages, name, "${s.active_profile_name()} · page ${i + 1u64}", "rectangle.stack", .SelectPageIndex { index: i }))
+        shown += 1u64
+    }
+    for pe in s.profiles {
+        if s.active_profile == .Some(pe.id.clone()) { continue }
+        for i in 0u64..pe.pages.len() {
+            let name = if pe.pages[i].trim().is_empty() { "Page ${i + 1u64}" } else { pe.pages[i] }
+            if shown >= GROUP_ROWS_MAX || !text_matches(q, name) { continue }
+            let item = PaletteItem.new(.Pages, name, "${pe.name} · page ${i + 1u64}", "rectangle.stack", .SelectProfile { id: pe.id.clone() })
+            // The engine does the commands in their order, so the page is a page of the new profile.
+            item.then = .Some(.SelectPageIndex { index: i })
+            out.push(move item)
+            shown += 1u64
         }
     }
 
+    shown = 0u64
+    for pe in s.profiles {
+        if shown >= GROUP_ROWS_MAX || !text_matches(q, pe.name) { continue }
+        let is_active = s.active_profile == .Some(pe.id.clone())
+        out.push(PaletteItem.new(.Profiles, pe.name, if is_active { "On device" } else { "" }, "square.stack.3d.up", .SelectProfile { id: pe.id.clone() }))
+        shown += 1u64
+    }
+
+    shown = 0u64
+    for c in s.commands() {
+        if shown >= GROUP_ROWS_MAX || !text_matches(q, c.title) { continue }
+        out.push(PaletteItem.new(.Commands, c.title, c.keys, c.symbol, c.msg.clone()))
+        shown += 1u64
+    }
     out
 }
 
-pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dim_st = v.style(ui.Style {
-        bg: .Some(p.modal_dim.to_ui()),
-        overlay: true,
-        blocks_input: true,
-        frost: FROST_PANEL,
-    })
-    let card_st = v.style(ui.Style {
-        bg: .Some(p.glass_modal.to_ui()),
-        border: .Some(p.glass_rim_ink.to_ui()),
-        border_w: WIDTH_BORDER,
-        radius: RADIUS_MODAL,
-        corners: .Squircle,
-        glass: .Surface,
-        glass_rim: .Some(glass_rim_panel(mode)),
-        frost: FROST_MODAL,
-        fade_enter: true,
-        pad: ui.Insets.all(SPACE_14),
-        shadow_blur: SPACE_32,
-        shadow_dy: SPACE_12,
-        shadow_alpha: panel_shadow_alpha(mode) * 1.15,
-    })
-    let cap_st = text_style(mut v, p.text_tertiary.to_ui(), font_caption())
-    let items = build_palette_items(s)
+/// What Return does with the selected row.
+pub fn ViewState.main_operation(s: ViewState, item: PaletteItem) -> str {
+    match item.group {
+        .Actions => match s.palette_control() { .Some(cid) => "Assign to ${display_control_label(cid)}", .None => "Assign" },
+        .Controls | .Pages | .Profiles => "Select",
+        .Commands => "Do the command",
+    }
+}
 
-    v.col("palette_overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, pad: ui.Insets.xy(SPACE_16, SPACE_32 + SPACE_32 + SPACE_32), style: dim_st }) { mut v =>
-        v.col("palette", ui.Box { w: .Fixed { pt: WIDTH_PALETTE }, h: .Fixed { pt: HEIGHT_PALETTE }, gap: SPACE_10, style: card_st }) { mut v =>
-            v.row("search_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-                oc_symbol(mut v, "mag", "magnifyingglass", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.text_tertiary.to_ui())
-                oc_field(mut v, p, "q", "Search commands, pages, profiles, or actions…", s.palette_query, |move t| Msg.SetPaletteQuery { text: move t })
+/// ⌘↵ also shows the result in the cards.
+priv fn has_inspector_result(s: ViewState, item: PaletteItem) -> bool {
+    match item.group { .Actions => s.palette_control() is .Some(_), .Controls | .Pages => true, .Profiles | .Commands => false }
+}
+
+priv fn draw_palette_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, it: PaletteItem, index: u64) {
+    let is_sel = index == s.palette_cursor
+    let bg = if is_sel { p.menu_highlight.to_ui() } else { p.transparent.to_ui() }
+    let row = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(bg), radius: RADIUS_CARD, corners: .Squircle, pad: ui.Insets.xy(SPACE_10, SPACE_6) })
+    let tile = v.style(ui.Style { bg: .Some(p.studio_tile.to_ui()), radius: RADIUS_CONTROL, corners: .Squircle })
+    let name = text_style(mut v, p.text_primary.to_ui(), font_body())
+    let hint = text_style(mut v, if is_sel { p.text_primary.to_ui() } else { p.text_tertiary.to_ui() }, font_caption())
+    v.row("row_${index}", ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PALETTE_ROW }, gap: SPACE_10, align: .Center, style: row }) { mut v =>
+        v.on_click(.PaletteRun { index })
+        if s.kind_description(it.kind) is .Some(kd) {
+            draw_kind_tile(mut v, s, p, kd)
+        } else {
+            let side = WIDTH_KIND_TILE_LIBRARY + SPACE_2
+            v.row("tile", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: tile }) { mut v =>
+                oc_symbol(mut v, "s", it.symbol, SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_secondary.to_ui())
             }
-            oc_divider_h(mut v, p, "div")
-            v.scroll("results", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2 }) { mut v =>
-                if items.is_empty() {
-                    oc_empty_state(mut v, p, "empty", "No matching commands.")
-                } else {
-                    let max_show = std.num.min(items.len(), PALETTE_ROWS_MAX)
-                    for i in 0u64..max_show {
-                        let it = items[i]
-                        let is_sel = i == s.palette_cursor
-                        let rst = v.style(ui.Style {
-                            bg: .Some(if is_sel { p.menu_highlight.to_ui() } else { p.transparent.to_ui() }),
-                            hover_bg: .Some(if is_sel { p.menu_highlight.to_ui() } else { p.hover_row.to_ui() }),
-                            radius: RADIUS_CARD,
-                            corners: .Squircle,
-                            pad: ui.Insets.xy(SPACE_10, SPACE_6),
-                        })
-                        let ink = p.text_primary.to_ui()
-                        let sub_ink = if is_sel { p.text_primary.to_ui() } else { p.text_tertiary.to_ui() }
-                        let t_st = text_style(mut v, ink, font_body())
-                        let g_st = text_style(mut v, sub_ink, font_caption())
-                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_PALETTE_ROW }, gap: SPACE_8, align: .Center, justify: .SpaceBetween, style: rst }) { mut v =>
-                            v.on_click(.PaletteRun { index: i })
-                            v.row("l", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-                                oc_symbol(mut v, "ic", palette_symbol(it.group), SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, sub_ink)
-                                v.text("t", it.title, t_st)
+        }
+        v.row("t", ui.Box { w: .Fill, h: .Hug }) { mut v => v.text("n", shortened(it.title, 48u64), name) }
+        v.text("h", shortened(it.hint, 32u64), hint)
+    }
+    // The pointer selects the row below it, as in a menu of macOS.
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind { .Move if !is_sel => .Send(.PaletteSelect { index }), _ => .Pass }
+    })
+}
+
+pub fn draw_palette(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let dim = modal_overlay_style(mut v, p)
+    let card = modal_card_style(mut v, p, mode)
+    let quiet = text_style(mut v, p.text_tertiary.to_ui(), font_caption())
+    let head = text_style(mut v, p.text_tertiary.to_ui(), font_section())
+    let items = build_palette_items(s)
+    v.stack("palette_overlay", ui.Box { w: .Fill, h: .Fill, style: dim }) { mut v =>
+        draw_close_ground(mut v, p)
+        placed(mut v, "at", (v.width() - WIDTH_PALETTE) * 0.5, PALETTE_TOP) { mut v =>
+            v.col("palette", ui.Box { w: .Fixed { pt: WIDTH_PALETTE }, h: .Fixed { pt: HEIGHT_PALETTE }, gap: SPACE_10, style: card }) { mut v =>
+                v.row("search_row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                    oc_symbol(mut v, "mag", "magnifyingglass", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.text_tertiary.to_ui())
+                    oc_field(mut v, p, "q", PALETTE_LABEL, s.palette_query, |move t| Msg.SetPaletteQuery { text: move t })
+                    if s.palette_control() is .Some(cid) { oc_badge(mut v, p, "context", "${display_control_label(cid)} selected") }
+                }
+                oc_divider_h(mut v, p, "div")
+                v.scroll("results", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2 }) { mut v =>
+                    if items.is_empty() { oc_empty_state(mut v, p, "empty", "No result for “${s.palette_query.trim()}”.") }
+                    for i in 0u64..items.len() {
+                        if i == 0u64 || items[i - 1u64].group != items[i].group {
+                            v.row("head_${items[i].group}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SPACE_10, SPACE_4) }) { mut v =>
+                                v.text("t", items[i].group.title().upper(), head)
+                                v.describe_heading()
                             }
-                            v.text("g", it.group, g_st)
                         }
+                        draw_palette_row(mut v, s, p, items[i], i)
                     }
                 }
-            }
-            oc_divider_h(mut v, p, "foot_div")
-            v.row("footer", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.row("hints", ui.Box { w: .Hug, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
-                    oc_badge(mut v, p, "hk1", "↩")
-                    v.text("h1", "Run", cap_st)
-                    oc_badge(mut v, p, "hk2", "esc")
-                    v.text("h2", "Close", cap_st)
+                oc_divider_h(mut v, p, "foot_div")
+                v.row("footer", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                    if s.palette_cursor < items.len() {
+                        let it = items[s.palette_cursor]
+                        oc_badge(mut v, p, "k1", "↩")
+                        v.text("h1", s.main_operation(it), quiet)
+                        if has_inspector_result(s, it) {
+                            oc_badge(mut v, p, "k2", "⌘↩")
+                            v.text("h2", "Open in the inspector", quiet)
+                        }
+                    }
+                    v.row("gap", ui.Box { w: .Fill, h: .Hug }) { _ => }
+                    oc_badge(mut v, p, "k3", "esc")
+                    v.text("h3", "Close", quiet)
                 }
-                oc_button(mut v, p, "close", "Close", .Ghost, true, .CloseModal)
             }
         }
     }

@@ -1,0 +1,90 @@
+/// Names of the controls: VoiceOver reads them, and the window shows them as tooltips.
+namespace oc.app
+
+/// Time that the pointer must rest on a control before its name shows.
+pub const TOOLTIP_DELAY_NS: u64 = 600_000_000u64
+const TOOLTIP_W: f32 = 320.0
+const TOOLTIP_GAP: f32 = 6.0
+const TOOLTIP_H: f32 = 24.0
+/// Containers between the part under the pointer and the control that has the name.
+const NAME_LEVELS_MAX: u64 = 4u64
+
+pub struct Tooltip { text: str, rect: ui.Rect }
+
+/// Give the open control a name. A control that shows only a symbol needs one: the toolkit takes the
+/// name for VoiceOver from the texts in the control, so the name is also a text without a colour.
+pub fn oc_name(mut v: ui.View<Msg>, name: str) {
+    v.describe_click_label(name)
+    let st = v.style(ui.Style { color: .Some(no_ink()), font: font_badge() })
+    v.row("name", ui.Box { w: .Fixed { pt: 0.1 }, h: .Fixed { pt: 1.0 } }) { mut v => v.text("n", name, st) }
+}
+
+/// Give the open control a tooltip in addition to its visible text.
+pub fn oc_tooltip(mut v: ui.View<Msg>, text: str) { v.describe_click_label(text) }
+
+/// The name of the control under the pointer.
+pub fn tooltip_at(scene: ui.Scene<Msg>, id: ui.Id) -> Option<Tooltip> {
+    let decl = scene.slab.v.decl
+    let node = match decl.find(id) { .Some(n) => n, .None => return .None }
+    for _ in 0u64..NAME_LEVELS_MAX {
+        for mark in decl.marks {
+            if mark.node != node || mark.extra != ui.engine.MARK_CLICK_LABEL { continue }
+            let from = mark.value_at.to_u64()
+            let text = std.text.from_utf8_lossy(decl.bytes[from..from + mark.value_len.to_u64()])
+            let .Some(rect) = scene.rect_of(decl.id[node.to_u64()]) else { return .None }
+            return .Some(Tooltip { text, rect })
+        }
+        node = decl.parent[node.to_u64()]
+        if node == ui.NO_NODE { return .None }
+    }
+    .None
+}
+
+pub fn draw_tooltip(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let .Some(tip) = s.tooltip else { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let box_st = v.style(ui.Style {
+        bg: .Some(p.glass_modal.to_ui()),
+        border: .Some(p.studio_panel_line.to_ui()),
+        border_w: HAIRLINE,
+        radius: RADIUS_CONTROL,
+        shadow_blur: SPACE_10,
+        shadow_dy: SPACE_3,
+        shadow_alpha: panel_shadow_alpha(mode),
+        pad: ui.Insets.xy(SPACE_8, SPACE_3),
+    })
+    let txt = text_style(mut v, p.text_primary.to_ui(), font_help())
+    let mid = tip.rect.x + tip.rect.w * 0.5
+    let left = std.f32.clamp(mid - TOOLTIP_W * 0.5, STUDIO_GAP, std.f32.max(v.width() - TOOLTIP_W - STUDIO_GAP, STUDIO_GAP))
+    // A box that cannot be in the middle keeps its text at the side of the control.
+    let justify: ui.Justify = if left > mid - TOOLTIP_W * 0.5 { .Start } else if left < mid - TOOLTIP_W * 0.5 { .End } else { .Center }
+    let below = tip.rect.y + tip.rect.h + TOOLTIP_GAP
+    let y = if below + TOOLTIP_H > v.height() { tip.rect.y - TOOLTIP_GAP - TOOLTIP_H } else { below }
+    v.stack("tooltip", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v =>
+        placed(mut v, "at", left, y) { mut v =>
+            v.row("line", ui.Box { w: .Fixed { pt: TOOLTIP_W }, h: .Hug, justify }) { mut v =>
+                v.row("box", ui.Box { w: .Hug, h: .Hug, style: box_st }) { mut v => v.text("t", tip.text, txt) }
+            }
+        }
+    }
+}
+
+/// The pointer on a control, and the time since it is there.
+pub struct Hover { id: ui.Id = ui.Id.none(), since_ns: u64 = 0u64, is_done: bool = false }
+
+/// Show the name of the control after the pointer rests on it. True if the window must change.
+pub fn Hover.show_name(mut h: Hover, scene: ui.Scene<Msg>, mut s: ViewState, now_ns: u64) -> bool {
+    let id = scene.hovered()
+    if id != h.id {
+        h.id = id
+        h.since_ns = now_ns
+        h.is_done = id.is_none()
+        return std.mem.replace(mut s.tooltip, .None) is .Some(_)
+    }
+    if h.is_done || now_ns < h.since_ns + TOOLTIP_DELAY_NS { return false }
+    h.is_done = true
+    // A press and a drag have the attention of the user already.
+    if !scene.pressed().is_none() || scene.is_dragging() { return false }
+    s.tooltip = tooltip_at(scene, id)
+    s.tooltip is .Some(_)
+}

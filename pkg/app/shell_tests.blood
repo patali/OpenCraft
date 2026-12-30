@@ -246,21 +246,21 @@ test "the menu of the menu bar item shows the state and gives commands" {
 test "commands from the menu bar item change the state or go to the engine" {
     provide { oc.sys.Native } {
         let vs = make_sample_state()
-        assert !handle_shell_event(mut vs, .Profile { index: 1u64 }, (WINDOW_WIDTH, WINDOW_HEIGHT), "/tmp/none.png")
-        assert !handle_shell_event(mut vs, .Profile { index: 9u64 }, (WINDOW_WIDTH, WINDOW_HEIGHT), "/tmp/none.png")
-        assert !handle_shell_event(mut vs, .Power(.Locked), (WINDOW_WIDTH, WINDOW_HEIGHT), "/tmp/none.png")
+        assert !handle_shell_event(mut vs, .Profile { index: 1u64 }, "/tmp/none.png")
+        assert !handle_shell_event(mut vs, .Profile { index: 9u64 }, "/tmp/none.png")
+        assert !handle_shell_event(mut vs, .Power(.Locked), "/tmp/none.png")
         assert vs.pending_commands.len() == 2u64
         assert vs.pending_commands[0u64] is .SelectProfile { profile: "work" }
         assert vs.pending_commands[1u64] is .PowerNotice(.Locked)
 
-        assert handle_shell_event(mut vs, .Open, (WINDOW_WIDTH, WINDOW_HEIGHT), "/tmp/none.png")
+        assert handle_shell_event(mut vs, .Open, "/tmp/none.png")
         assert vs.modal == .None
-        assert handle_shell_event(mut vs, .About, (WINDOW_WIDTH, WINDOW_HEIGHT), "/tmp/none.png")
+        assert handle_shell_event(mut vs, .About, "/tmp/none.png")
         assert vs.modal == .Settings
         assert vs.shell.settings_pane == .About
 
         vs.shell.appearance = .System
-        let _ = handle_shell_event(mut vs, .Appearance { dark: false }, (WINDOW_WIDTH, WINDOW_HEIGHT), "/tmp/none.png")
+        let _ = handle_shell_event(mut vs, .Appearance { dark: false }, "/tmp/none.png")
         assert vs.theme_mode == .Light
     }
 }
@@ -273,7 +273,7 @@ test "a chosen file goes to the key that asked for it" {
         let _ = update(mut vs, .PickSurfaceImage, ui.Cmds.new<Msg>())
         vs.open_dialog = std.mem.replace(mut vs.pending_dialog, .None)
         vs.select_control(oc.core.ControlId.new(.Key, 5u8))
-        let _ = handle_shell_event(mut vs, .File { request: "panel", path: .Some("/tmp/a.png") }, (WINDOW_WIDTH, WINDOW_HEIGHT), "/tmp/none.png")
+        let _ = handle_shell_event(mut vs, .File { request: "panel", path: .Some("/tmp/a.png") }, "/tmp/none.png")
         assert vs.pending_commands.len() == 1u64
         match vs.pending_commands[0u64] {
             .AtPlace { place: _, commands } => match commands[0u64] {
@@ -287,7 +287,7 @@ test "a chosen file goes to the key that asked for it" {
         }
         // A cancel changes nothing.
         vs.open_dialog = .ImportProfile
-        let _ = handle_shell_event(mut vs, .File { request: "panel", path: .None }, (WINDOW_WIDTH, WINDOW_HEIGHT), "/tmp/none.png")
+        let _ = handle_shell_event(mut vs, .File { request: "panel", path: .None }, "/tmp/none.png")
         assert vs.pending_commands.len() == 1u64
         assert vs.open_dialog is .None
     }
