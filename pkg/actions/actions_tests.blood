@@ -347,7 +347,7 @@ test "key from a program: the description and the name" {
     assert d.fields[0].default.is_none()
     assert is_known_kind(KIND_LIVE_KEY)
 
-    assert read_live_key_name([("name", .Text("  rex:1 "))]) == .Ok("rex:1")
+    assert read_live_key_name([("name", .Text("  build:1 "))]) == .Ok("build:1")
     assert read_live_key_name([("name", .Text("build status"))]) == .Ok("build status")
     assert read_live_key_name([]) == .Err(setting_problem(KIND_LIVE_KEY, "name"))
     assert read_live_key_name([("name", .Text("   "))]) == .Err(setting_problem(KIND_LIVE_KEY, "name"))

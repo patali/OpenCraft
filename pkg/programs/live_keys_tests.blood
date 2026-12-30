@@ -33,12 +33,12 @@ priv fn shows(binding: oc.engine.BindingId, move feedback: Option<oc.engine.Feed
 
 test "the fields of a face line are optional, and a wrong value is absent" {
     let full = oc.engine.Feedback.empty()
-    full.label = .Some("2 wait\nrex")
+    full.label = .Some("2 wait\nbuild")
     full.fill = .Some(oc.engine.Color.rgb(0xD9u8, 0x77u8, 0x06u8))
     full.level = .Some(40u8)
     full.pulse = true
-    assert parse_program_line("face\trex:1\tlabel=2 wait\\nrex\tfill=D97706\tlevel=40\tpulse=1") ==
-        .Face { name: "rex:1", face: .Some(full) }
+    assert parse_program_line("face\tbuild:1\tlabel=2 wait\\nbuild\tfill=D97706\tlevel=40\tpulse=1") ==
+        .Face { name: "build:1", face: .Some(full) }
 
     // Each field alone.
     assert parse_program_line("face\ta\tlabel=x") == .Face { name: "a", face: .Some(label_only("x")) }
