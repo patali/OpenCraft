@@ -51,8 +51,6 @@ priv struct AudioKey {
 priv struct AudioGroup {
     kind: str,
     keys: Vec<AudioKey>,
-    /// The last problem, so that a check does not repeat it.
-    problem: Option<str>,
 }
 
 priv struct DueStep {
@@ -88,9 +86,9 @@ pub fn ActionDispatcher.new() -> ActionDispatcher {
         knobs: [],
         held_hotkeys: [],
         audio: [
-            AudioGroup { kind: KIND_VOLUME.clone(), keys: [], problem: .None },
-            AudioGroup { kind: KIND_MICROPHONE_MUTE.clone(), keys: [], problem: .None },
-            AudioGroup { kind: KIND_SOUND_OUTPUT.clone(), keys: [], problem: .None },
+            AudioGroup { kind: KIND_VOLUME.clone(), keys: [] },
+            AudioGroup { kind: KIND_MICROPHONE_MUTE.clone(), keys: [] },
+            AudioGroup { kind: KIND_SOUND_OUTPUT.clone(), keys: [] },
         ],
         timers: [],
         clocks: [],
@@ -275,30 +273,26 @@ priv fn audio_group(d: ActionDispatcher, kind: str) -> Option<u64> {
     .None
 }
 
-/// What the keys of `kind` must show, and the problem of the read.
-priv fn read_audio(kind: str) -> (Option<oc.engine.Feedback>, Option<str>) needs { SystemHost } {
-    if kind == KIND_VOLUME {
-        return match (try { SystemHost.volume()? }) {
-            .Ok(v) => (.Some(volume_feedback(v)), .None),
-            .Err(e) => (.None, .Some("Cannot read the sound volume: ${e.describe()}.")),
+/// What the keys of `kind` must show. A read that does not go well gives no message, because no
+/// person asked for it: a device goes away for a moment when a headset changes to a telephone.
+/// The next check shows the state again.
+priv fn read_audio(kind: str) -> oc.engine.Feedback needs { SystemHost } {
+    let now: Result<oc.engine.Feedback, SysError> = try {
+        if kind == KIND_VOLUME {
+            volume_feedback(SystemHost.volume()?)
+        } else if kind == KIND_MICROPHONE_MUTE {
+            mic_feedback(SystemHost.microphone_muted()?)
+        } else {
+            label_feedback(SystemHost.default_output()?.name.clone())
         }
     }
-    if kind == KIND_MICROPHONE_MUTE {
-        return match (try { SystemHost.microphone_muted()? }) {
-            .Ok(m) => (.Some(mic_feedback(m)), .None),
-            .Err(e) => (.Some(mic_feedback(.None)), .Some("Cannot read the microphone mute: ${e.describe()}.")),
-        }
-    }
+    match move now { .Ok(fb) => fb, .Err(_) => label_feedback("Not available") }
+}
+
+priv fn label_feedback(text: str) -> oc.engine.Feedback {
     let fb = oc.engine.Feedback.empty()
-    let problem: Option<str> = .None
-    match (try { SystemHost.default_output()? }) {
-        .Ok(dev) => fb.label = .Some(dev.name.clone()),
-        .Err(e) => {
-            fb.label = .Some("Not available")
-            problem = .Some(output_read_problem(e))
-        },
-    }
-    (.Some(move fb), move problem)
+    fb.label = .Some(text.clone())
+    fb
 }
 
 /// Bring the keys of a group to the state of the computer. `forced` always gets its feedback, also
@@ -308,10 +302,7 @@ priv fn refresh_audio(
     forced: Option<oc.engine.BindingId>,
     mut out: Vec<oc.engine.Message>,
 ) needs { SystemHost } {
-    let (next, problem) = read_audio(g.kind)
-    if problem is .Some(text) && g.problem != problem { out.push(.Problem(text.clone())) }
-    g.problem = move problem
-    let .Some(fb) = next else { return }
+    let fb = read_audio(g.kind)
     let is_visible = false
     for i in 0u64..g.keys.len() {
         let is_forced = forced == .Some(g.keys[i].binding)
@@ -337,11 +328,7 @@ priv fn invoke_audio(
     } else {
         invoke_sound_output(settings)
     }
-    if r is .Err(e) {
-        // The refresh below reads the volume again and must not repeat the same text.
-        if g.kind == KIND_VOLUME { g.problem = .Some(e.clone()) }
-        out.push(.Problem(e.clone()))
-    }
+    if r is .Err(e) { out.push(.Problem(e.clone())) }
     refresh_audio(mut g, .Some(binding), mut out)
 }
 

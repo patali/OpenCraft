@@ -4,6 +4,14 @@ This file lists the changes for each version. Its form follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.5] - 2026-12-30
+
+### Fixed
+
+- A sound device that goes away for a moment, for example when AirPods
+  change from the Mac to an iPhone, gives no message in the window. The
+  control shows **Not available** until the sound is back.
+
 ## [0.8.4] - 2026-12-30
 
 ### Added

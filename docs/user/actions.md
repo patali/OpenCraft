@@ -431,6 +431,9 @@ OpenCraft sends the media key, as the media keys of a keyboard do.
   at the bottom. When the sound is muted, it shows "Muted". OpenCraft reads
   the volume again each 2 seconds, thus the bar also shows a change that you
   make with a different method.
+- The control shows **Not available** while the Mac has no sound output with
+  a volume control, for example while AirPods change to an iPhone. A
+  message shows only when you operate the control at that time.
 - A good use is a knob: set **Sound volume** on "Turn", and Mute on "Push".
   "Turn" sets Up for a turn to the right and Down for a turn to the
   left. See [Turn](controls.md#turn). The bar shows on the

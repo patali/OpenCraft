@@ -600,12 +600,9 @@ test "keys follow the sound of the computer while they are visible" {
         assert told(d.handle_request(.Invoke { binding: key_binding(9u8), action: volume.clone() })) == ["press 75%", "press 75%"]
         assert take_calls(sys_mu) == ["set_volume:75", "set_muted:false"]
 
-        // A problem of the read comes one time.
+        // The key shows that the sound is not available. Only a push gives a message.
         sys_mu.with { mut s => s.default_output_id = "gone" }
-        assert told(d.tick(6_000_000_000u64)) == [
-            "Cannot read the sound output: the computer has no sound output with a volume control.",
-            "press \"Not available\"",
-        ]
+        assert told(d.tick(6_000_000_000u64)) == ["press \"Not available\""]
         assert d.tick(8_000_000_000u64).is_empty()
         assert told(d.handle_request(.Invoke { binding: key_binding(3u8), action: output })) == [
             "Cannot read the sound output: the computer has no sound output with a volume control.",
@@ -615,6 +612,28 @@ test "keys follow the sound of the computer while they are visible" {
         for i in 1u8..4u8 { assert d.handle_request(.Disappear { binding: key_binding(i) }).is_empty() }
         sys_mu.with { mut s => s.volume.level = 10u8 }
         assert d.tick(20_000_000_000u64).is_empty()
+    }
+}
+
+test "a sound device that goes away for a moment gives no message" {
+    let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
+    defer drop_sys_mu(move sys_mu)
+    let wall_mu = std.sync.Mutex.new(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))
+    defer drop_wall_mu(move wall_mu)
+    let clk_mu = std.sync.Mutex.new(oc.core.FakeClockState.new())
+    defer drop_clk_mu(move clk_mu)
+    provide { std.sys.Host, SystemHost.Fake(sys_mu), WallClock.Fake(wall_mu), oc.core.SleepClock.Fake(clk_mu) } {
+        // The system gives these errors while a headset changes to a different computer or telephone.
+        for case in [
+            (act(KIND_VOLUME, []), SysError.NoVolume, "press 50%"),
+            (act(KIND_MICROPHONE_MUTE, []), .System { code: 560947818 }, "press \"Microphone on\" Off"),
+        ] {
+            let d = started()
+            assert told(d.handle_request(.Appear { binding: key_binding(1u8), action: case.0.clone() })) == [case.2.clone()]
+            sys_mu.with { mut s => s.next_error = .Some(case.1.clone()) }
+            assert told(d.tick(2_000_000_000u64)) == ["press \"Not available\""]
+            assert told(d.tick(4_000_000_000u64)) == [case.2.clone()]
+        }
     }
 }
 
