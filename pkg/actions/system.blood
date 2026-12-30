@@ -187,8 +187,10 @@ pub service SystemHost {
     fn open_file(path: str) -> () fails { SysError }
     fn quit_application(application: str, force: bool) -> () fails { SysError }
     fn open_url(url: str, application: Option<str>) -> () fails { SysError }
-    fn run_shell_command(command: str) -> i32 fails { SysError }
-    fn sleep_ms(ms: u64) -> ()
+    /// Start a shell command and return its process number. It does not wait for the command.
+    fn start_shell_command(command: str) -> i32 fails { SysError }
+    /// The exit code of a started command, or `None` while it runs. Ask only one time after the end.
+    fn shell_command_end(pid: i32) -> Option<i32>
 }
 
 /// Recorded calls in `FakeSystemState` for deterministic action handler testing.
@@ -201,8 +203,8 @@ pub struct FakeSystemState {
     pub outputs: Vec<OutputDevice>,
     pub default_output_id: str,
     pub calls: Vec<str>,
-    pub sleeps_ms: Vec<u64>,
-    pub shell_exit_code: i32,
+    /// The exit code of the started shell commands. `None` while they run.
+    pub shell_exit_code: Option<i32>,
     pub next_error: Option<SysError>,
     pub app_copies: Vec<(str, Vec<str>)>,
 }
@@ -219,8 +221,7 @@ pub fn FakeSystemState.new() -> FakeSystemState {
         ],
         default_output_id: "built-in",
         calls: [],
-        sleeps_ms: [],
-        shell_exit_code: 0,
+        shell_exit_code: .Some(0),
         next_error: .None,
         app_copies: [],
     }
@@ -446,16 +447,17 @@ pub layer SystemHost.Fake(state: view std.sync.Mutex<FakeSystemState>): SystemHo
         if err is .Some(e) { fail e }
     }
 
-    fn run_shell_command(command: str) -> i32 fails { SysError } {
-        let (code, err) = state.with { mut s =>
+    fn start_shell_command(command: str) -> i32 fails { SysError } {
+        let err = state.with { mut s =>
             s.calls.push("shell:${command}")
-            (s.shell_exit_code, take_fake_err(mut s))
+            take_fake_err(mut s)
         }
         if err is .Some(e) { fail e }
-        code
+        1
     }
 
-    fn sleep_ms(ms: u64) -> () {
-        state.with { mut s => s.sleeps_ms.push(ms) }
+    fn shell_command_end(pid: i32) -> Option<i32> {
+        let _ = pid
+        state.with { s => s.shell_exit_code }
     }
 }

@@ -55,7 +55,7 @@ pub fn is_application_target(target: str) -> bool {
 /// Split shell-style arguments honoring quotes and backslash escapes.
 pub fn split_arguments(text: str) -> Option<Vec<str>> {
     let out: Vec<str> = []
-    let cur = ""
+    let cur: Vec<u8> = []
     let started = false
     let quote: u8 = 0u8
     let bs = std.bytes.of_str(text)
@@ -70,27 +70,27 @@ pub fn split_arguments(text: str) -> Option<Vec<str>> {
         } else if c == 92u8 && i + 1u64 < bs.len() {
             let next = bs[i + 1u64]
             if next == 34u8 || next == 39u8 || next == 92u8 || next == 32u8 {
-                cur.push(std.text.from_utf8_lossy([next]))
+                cur.push(next)
                 started = true
                 i += 1u64
             } else {
-                cur.push("\\")
+                cur.push(c)
             }
         } else if quote == 0u8 && (c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8) {
             if started || !cur.is_empty() {
-                out.push(move cur)
-                cur = ""
+                out.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur.clear()
                 started = false
             }
         } else {
-            cur.push(std.text.from_utf8_lossy([c]))
+            cur.push(c)
             started = true
         }
         i += 1u64
     }
     if quote != 0u8 { return .None }
     if started || !cur.is_empty() {
-        out.push(move cur)
+        out.push(std.text.from_utf8_lossy(cur.view_of()))
     }
     .Some(move out)
 }
@@ -180,15 +180,15 @@ pub fn invoke_open_url(settings: [(str, oc.engine.Value)]) -> Result<(), str> ne
     }
 }
 
-pub fn invoke_shell_command(settings: [(str, oc.engine.Value)]) -> Result<(), str> needs { SystemHost } {
+/// Start the command and return its process number.
+pub fn invoke_shell_command(settings: [(str, oc.engine.Value)]) -> Result<i32, str> needs { SystemHost } {
     let cmd = match read_nonblank(KIND_SHELL_COMMAND, settings, "command") {
         .Ok(s) => s,
         .Err(e) => return .Err(move e),
     }
-    let r = try { SystemHost.run_shell_command(cmd)? }
+    let r = try { SystemHost.start_shell_command(cmd)? }
     match move r {
-        .Ok(0) => .Ok(()),
-        .Ok(code) => .Err("The shell command ends with code ${code}."),
+        .Ok(pid) => .Ok(pid),
         .Err(e) => .Err("Cannot start the shell command: ${e.describe()}."),
     }
 }

@@ -7,6 +7,8 @@ pub extern service Native {
     fn read_timeout(handle: u64, mut buf: [u8], timeout_ms: u64) -> i64 = "oc_hid_read_timeout"
     fn get_feature_report(handle: u64, report_id: u8, mut buf: [u8]) -> i64 = "oc_hid_get_feature_report"
     fn close(handle: u64) -> () = "oc_hid_close"
+    fn wake_fd() -> i32 = "oc_hid_wake_fd"
+    fn take_wake() -> i32 = "oc_hid_take_wake"
     fn uptime_ns() -> u64 = "oc_clock_uptime_ns"
     fn monotonic_ns() -> u64 = "oc_clock_monotonic_ns"
     fn sleep_ms(ms: u64) -> () = "oc_clock_sleep_ms"
@@ -123,6 +125,17 @@ pub layer HidTransport.Live: oc.core.HidTransport needs { Native } {
         handle.release()
         Native.close(id)
     }
+}
+
+/// A file descriptor that becomes readable when a report or a removal waits. An event loop can
+/// thus sleep, and it does not have to ask the device again and again.
+pub fn wake_fd() -> i32 needs { Native } {
+    Native.wake_fd()
+}
+
+/// Empty the descriptor of `wake_fd`. True if something waited.
+pub fn take_wake() -> bool needs { Native } {
+    Native.take_wake() != 0
 }
 
 /// Live macOS sleep-aware clock layer (`CLOCK_UPTIME_RAW` + `CLOCK_MONOTONIC_RAW`).

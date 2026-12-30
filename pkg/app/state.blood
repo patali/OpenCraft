@@ -38,8 +38,8 @@ pub struct IconThumbSlot {
 /// Native file dialog requested by `update` and executed by the live shell loop.
 pub enum PendingDialog {
     None,
-    SurfaceImage,
-    BackgroundImage,
+    SurfaceImage { place: oc.engine.Place, surface: oc.core.SurfaceId },
+    BackgroundImage { profile: str, page: u64 },
     ImportProfile,
     ExportProfile { profile: str, default_name: str },
 }
@@ -217,6 +217,8 @@ pub struct ViewState {
     // Commands produced by `update` to be executed on the live engine loop.
     pending_commands: Vec<oc.engine.Command> = [],
     pending_dialog: PendingDialog = .None,
+    /// The file panel that is open.
+    open_dialog: PendingDialog = .None,
     // Dirty flags watched by the live shell loop.
     control_toggle_dirty: bool = false,
     dock_toggle_dirty: bool = false,
@@ -594,6 +596,29 @@ pub fn ViewState.expire_highlights(mut s: ViewState, now_ns: u64) -> bool {
     changed
 }
 
+/// Use the file of a panel for the item that asked for it. The selection can be different now.
+pub fn ViewState.use_chosen_file(mut s: ViewState, move dlg: PendingDialog, move path: str) {
+    match move dlg {
+        .None => {},
+        .SurfaceImage { place, surface } => {
+            s.queue(oc.engine.Command.at_place(place, .SetImage { surface, path: .Some(path) }))
+        },
+        .BackgroundImage { profile, page } => {
+            if s.active_profile != .Some(profile) { return }
+            let fit: oc.engine.BackgroundFit = match s.background {
+                .Some(bs) => match bs.background {
+                    .Some(.Image { image: _, fit: f }) => f,
+                    _ => .Fill,
+                },
+                .None => .Fill,
+            }
+            s.queue(.SetBackground { page, background: .Some(.Image { path, fit }) })
+        },
+        .ImportProfile => s.queue(.ImportProfile { path }),
+        .ExportProfile { profile, default_name: _ } => s.queue(.ExportProfile { profile, path }),
+    }
+}
+
 pub fn ViewState.queue(mut s: ViewState, move cmd: oc.engine.Command) {
     s.pending_commands.push(move cmd)
 }
@@ -756,6 +781,7 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
         },
         .Step { binding: _, step: _ } => {},
         .Status { kind, status } => {
+            s.menubar_dirty = true
             let found_idx: Option<u64> = .None
             for i in 0u64..s.statuses.len() {
                 if s.statuses[i].kind == kind {
@@ -781,12 +807,16 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
         },
         .FollowFrontApplication(enabled) => {
             s.follow_front = enabled
+            s.menubar_dirty = true
         },
         .ProfileRead { id: _, profile: _ } => {},
         .Choices { id: _, options: _ } => {},
         .Counters(_) => {},
-        .ProfileExported { profile: _, path: _ } => {},
-        .ProfileImported { profile: _ } => {},
+        .ProfileExported { profile: _, path } => s.status_notice = .Some("The profile is in ${path}."),
+        .ProfileImported { profile } => {
+            let name = for pe in s.profiles { if pe.id == profile { break pe.name.clone() } } else { profile }
+            s.status_notice = .Some("OpenCraft imported the profile “${name}”.")
+        },
     }
 }
 

@@ -52,6 +52,15 @@ test "hotkey parse, format, keycode mapping, and rejections" {
     assert key_name_to_keycode("f12") == .Some(111u16)
     assert key_name_to_keycode("left") == .Some(123u16)
     assert key_name_to_keycode("unknown").is_none()
+    for code in [0u16, 36u16, 111u16, 123u16, 50u16, 90u16] {
+        let name = keycode_to_key_name(code)
+        assert name is .Some(_)
+        assert key_name_to_keycode(name ?? "") == .Some(code)
+    }
+    assert keycode_to_key_name(200u16).is_none()
+    assert parse_hotkey("shift+cmd+4")?.symbols() == "⇧⌘4"
+    assert parse_hotkey("rightctrl+fn+f5")?.symbols() == "R⌃FnF5"
+    assert parse_hotkey("alt+left")?.symbols() == "⌥←"
 
     assert (try { parse_hotkey("")? }) is .Err(.NoKey)
     assert (try { parse_hotkey(" + ")? }) is .Err(.NoKey)
@@ -59,6 +68,13 @@ test "hotkey parse, format, keycode mapping, and rejections" {
     for bad in ["cmd+f0", "f21", "f01", "win+a", "ab"] {
         assert (try { parse_hotkey(bad)? }) is .Err(.UnknownKey { .. })
     }
+}
+
+test "arguments keep quotes, escapes, and text that is not ASCII" {
+    assert split_arguments("--new \"hello world\" a\\ b") == .Some(["--new", "hello world", "a b"])
+    assert split_arguments("'Übersicht über Käse' 日本") == .Some(["Übersicht über Käse", "日本"])
+    assert split_arguments("\"\"") == .Some([""])
+    assert split_arguments("\"open").is_none()
 }
 
 test "all 27 built-in kinds are registered with unique IDs" {
@@ -147,6 +163,25 @@ test "open, key (with accessibility denied), audio, and sound actions" {
         }
         assert saw_needs
         assert saw_prob
+
+        // A shell command does not block, and its bad exit code shows when it ends.
+        sys_mu.with { mut s => s.shell_exit_code = .None }
+        let started = d.handle_request(.Invoke {
+            binding: b,
+            action: oc.engine.Action { kind: KIND_SHELL_COMMAND, settings: [("command", .Text("exit 7"))] },
+        })
+        assert started.is_empty()
+        assert d.runs_shell_command()
+        assert d.tick(1u64).is_empty()
+        sys_mu.with { mut s => s.shell_exit_code = .Some(7) }
+        let ended = d.tick(2u64)
+        assert ended.len() == 1u64
+        match ended[0] {
+            .Problem(text) => assert text == "The shell command ends with code 7.",
+            _ => assert false,
+        }
+        assert !d.runs_shell_command()
+        assert d.tick(3u64).is_empty()
 
         // Re-grant permission and send hotkey.
         sys_mu.with { mut s => s.can_keys = true }
@@ -238,8 +273,14 @@ test "flow, toggle, sequence, cycle, knob functions, timer, and clock actions" {
                 ],
             },
         })
-        assert sm.len() == 2u64
-        assert sys_mu.with { s => s.sleeps_ms.len() } == 1u64
+        // The first step runs at once. The second step waits for its delay, and nothing blocks.
+        assert sm.len() == 1u64
+        assert d.next_step_ns() == .Some(50_000_000u64)
+        assert d.tick(49_000_000u64).is_empty()
+        let due = d.tick(50_000_000u64)
+        assert due.len() == 1u64
+        assert due[0] is .Engine(.Invoke { .. })
+        assert d.next_step_ns().is_none()
 
         // Clock formatting.
         let cf = ClockFormat.Hours24.format_time(sample_time(14u8, 5u8, 11u8, 22u8, 6u8))

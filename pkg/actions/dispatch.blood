@@ -43,6 +43,12 @@ priv struct ClockBinding {
     last_text: str,
 }
 
+priv struct DueStep {
+    binding: oc.engine.BindingId,
+    action: oc.engine.Action,
+    due_ns: u64,
+}
+
 /// Stateful dispatcher implementing all 27 built-in OpenCraft action kinds.
 /// Zero FFI: calls `SystemHost`, `WallClock`, and `oc.core.SleepClock`.
 pub struct ActionDispatcher {
@@ -52,6 +58,10 @@ pub struct ActionDispatcher {
     held_hotkeys: Vec<HeldHotkey>,
     timers: Vec<TimerState>,
     clocks: Vec<ClockBinding>,
+    /// Steps of sequences that wait for their delay.
+    steps: Vec<DueStep>,
+    /// Process numbers of the shell commands that run.
+    shells: Vec<i32>,
     last_can_keys: Option<bool>,
 }
 
@@ -63,6 +73,8 @@ pub fn ActionDispatcher.new() -> ActionDispatcher {
         held_hotkeys: [],
         timers: [],
         clocks: [],
+        steps: [],
+        shells: [],
         last_can_keys: .None,
     }
 }
@@ -360,7 +372,10 @@ pub fn ActionDispatcher.handle_request(
             } else if k == KIND_OPEN_URL {
                 push_problem(mut out, invoke_open_url(action.settings))
             } else if k == KIND_SHELL_COMMAND {
-                push_problem(mut out, invoke_shell_command(action.settings))
+                match invoke_shell_command(action.settings) {
+                    .Ok(pid) => d.shells.push(pid),
+                    .Err(e) => out.push(.Problem(move e)),
+                }
             } else if k == KIND_HOTKEY {
                 push_problem(mut out, invoke_hotkey(action.settings, keys_allowed))
             } else if k == KIND_HOLD_HOTKEY {
@@ -440,9 +455,14 @@ pub fn ActionDispatcher.handle_request(
             } else if k == KIND_SEQUENCE {
                 match read_sequence_steps(action.settings) {
                     .Ok(steps) => {
+                        let due_ns = now_ns
                         for pair in steps {
-                            if pair.1 > 0u64 { SystemHost.sleep_ms(pair.1) }
-                            out.push(.Engine(.Invoke { binding, action: pair.0.clone() }))
+                            due_ns += pair.1 * 1_000_000u64
+                            if due_ns == now_ns {
+                                out.push(.Engine(.Invoke { binding, action: pair.0.clone() }))
+                            } else {
+                                d.steps.push(DueStep { binding, action: pair.0.clone(), due_ns })
+                            }
                         }
                     },
                     .Err(e) => out.push(.Problem(move e)),
@@ -554,14 +574,44 @@ pub fn ActionDispatcher.handle_request(
     out
 }
 
-/// Periodic tick updating active timers (and ringing expired countdowns) and clock displays.
+/// The time of the next sequence step, if one waits.
+pub fn ActionDispatcher.next_step_ns(d: ActionDispatcher) -> Option<u64> {
+    let next: Option<u64> = .None
+    for s in d.steps {
+        if s.due_ns < (next ?? 0xFFFF_FFFF_FFFF_FFFFu64) { next = .Some(s.due_ns) }
+    }
+    next
+}
+
+/// True while a shell command runs.
+pub fn ActionDispatcher.runs_shell_command(d: ActionDispatcher) -> bool {
+    !d.shells.is_empty()
+}
+
+/// Periodic tick: due sequence steps, ends of shell commands, timers (and the bell of a countdown),
+/// and clocks.
 pub fn ActionDispatcher.tick(
     mut d: ActionDispatcher,
     now_ns: u64,
 ) -> Vec<oc.engine.Message> needs { SystemHost, WallClock } {
     let out: Vec<oc.engine.Message> = []
-    if d.timers.is_empty() && d.clocks.is_empty() {
-        return out
+    let i = 0u64
+    while i < d.steps.len() {
+        if d.steps[i].due_ns > now_ns {
+            i += 1u64
+        } else if oc.engine.vec_take(mut d.steps, i) is .Some(s) {
+            out.push(.Engine(.Invoke { binding: s.binding, action: s.action.clone() }))
+        }
+    }
+    i = 0u64
+    while i < d.shells.len() {
+        match SystemHost.shell_command_end(d.shells[i]) {
+            .None => i += 1u64,
+            .Some(code) => {
+                let _ = oc.engine.vec_drop(mut d.shells, i)
+                if code != 0 { out.push(.Problem("The shell command ends with code ${code}.")) }
+            },
+        }
     }
     for i in 0u64..d.timers.len() {
         if d.timers[i].running {

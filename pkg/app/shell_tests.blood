@@ -222,3 +222,74 @@ test "LaunchAgent plist XML matches decision 0021 and toggles cleanly" {
         assert login_turn_off(dir) is .Ok(())
     }
 }
+
+test "the menu of the menu bar item shows the state and gives commands" {
+    let vs = make_sample_state()
+    vs.follow_front = true
+    let rows = menu_rows(vs)
+    assert rows.contains("device\t")
+    assert rows.contains(" · connected\t1")
+    assert rows.contains("submenu\tProfile: Everyday\nchoice\tEveryday\t1\tprofile 0\nchoice\tWork\t0\tprofile 1")
+    assert rows.contains("check\tFollow the Front Application\t1\tfollow 0")
+    assert rows.contains("submenu\tPage: Home\nchoice\tHome\t1\tpage 0\nchoice\tMedia\t0\tpage 1")
+    assert rows.contains("brightness\t80\t15")
+    assert !rows.contains("Accessibility")
+    assert rows.ends_with("item\tQuit OpenCraft\tq\tquit")
+
+    vs.apply_event(.Status { kind: "opencraft.hotkey", status: .NeedsUser { text: "no", button: "Open Settings" } }, 200u64)
+    vs.apply_event(.Disconnected, 200u64)
+    let later = menu_rows(vs)
+    assert later.contains("item\tAccessibility Permission Not Given…\t\tpermission")
+    assert later.contains(" · not connected\t0")
+}
+
+test "commands from the menu bar item change the state or go to the engine" {
+    let vs = make_sample_state()
+    assert !handle_shell_event(mut vs, .Profile { index: 1u64 })
+    assert !handle_shell_event(mut vs, .Profile { index: 9u64 })
+    assert !handle_shell_event(mut vs, .Power(.Locked))
+    assert vs.pending_commands.len() == 2u64
+    assert vs.pending_commands[0u64] is .SelectProfile { profile: "work" }
+    assert vs.pending_commands[1u64] is .PowerNotice(.Locked)
+
+    assert handle_shell_event(mut vs, .Open)
+    assert vs.modal == .None
+    assert handle_shell_event(mut vs, .About)
+    assert vs.modal == .Settings
+    assert vs.shell.settings_pane == .About
+
+    vs.shell.appearance = .System
+    let _ = handle_shell_event(mut vs, .Appearance { dark: false })
+    assert vs.theme_mode == .Light
+}
+
+test "a chosen file goes to the key that asked for it" {
+    let vs = make_sample_state()
+    let key = oc.core.ControlId.new(.Key, 2u8)
+    vs.select_control(key)
+    let _ = update(mut vs, .PickSurfaceImage, ui.Cmds.new<Msg>())
+    vs.open_dialog = std.mem.replace(mut vs.pending_dialog, .None)
+    vs.select_control(oc.core.ControlId.new(.Key, 5u8))
+    let _ = handle_shell_event(mut vs, .File { request: "panel", path: .Some("/tmp/a.png") })
+    assert vs.pending_commands.len() == 1u64
+    match vs.pending_commands[0u64] {
+        .AtPlace { place: _, commands } => match commands[0u64] {
+            .SetImage { surface, path } => {
+                assert vs.control_of_surface(surface) == .Some(key)
+                assert path == .Some("/tmp/a.png")
+            },
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    // A cancel changes nothing.
+    vs.open_dialog = .ImportProfile
+    let _ = handle_shell_event(mut vs, .File { request: "panel", path: .None })
+    assert vs.pending_commands.len() == 1u64
+    assert vs.open_dialog is .None
+}
+
+test "a log line has the local time and stays on one line" {
+    let at = oc.actions.LocalTime { year: 2026, month: 3u8, day: 9u8, weekday: 0u8, hour: 7u8, minute: 5u8, second: 30u8 }
+    assert log_line(at, "Cannot open\nthe device.") == "2026-03-09 07:05:30 Cannot open the device."
+}

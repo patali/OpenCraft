@@ -9,6 +9,8 @@
 #include <errno.h>
 #include <time.h>
 #include <pthread.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -51,6 +53,32 @@ typedef struct {
     pthread_cond_t ready_cv;
     int ready;
 } oc_hid_handle_t;
+
+// The write end tells the event loop of the application that a report or a removal waits.
+static int g_wake_pipe[2] = { -1, -1 };
+
+int32_t oc_hid_wake_fd(void) {
+    if (g_wake_pipe[0] < 0 && pipe(g_wake_pipe) == 0) {
+        for (int i = 0; i < 2; i++) {
+            fcntl(g_wake_pipe[i], F_SETFD, FD_CLOEXEC);
+            fcntl(g_wake_pipe[i], F_SETFL, O_NONBLOCK);
+        }
+    }
+    return g_wake_pipe[0];
+}
+
+// Returns 1 if something woke the pipe since the last call.
+int32_t oc_hid_take_wake(void) {
+    char buf[64];
+    int woke = 0;
+    while (g_wake_pipe[0] >= 0 && read(g_wake_pipe[0], buf, sizeof(buf)) > 0) woke = 1;
+    return woke;
+}
+
+static void wake_loop(void) {
+    // A full pipe is already readable, so a failed write is no loss.
+    if (g_wake_pipe[1] >= 0) (void)!write(g_wake_pipe[1], "", 1);
+}
 
 static int get_cf_int(IOHIDDeviceRef dev, CFStringRef key, int32_t *out) {
     CFTypeRef val = IOHIDDeviceGetProperty(dev, key);
@@ -237,6 +265,7 @@ static void on_input_report(
         pthread_cond_signal(&h->cv);
     }
     pthread_mutex_unlock(&h->mu);
+    wake_loop();
 }
 
 static void on_device_removed(void *ctx, IOReturn result, void *sender) {
@@ -248,6 +277,7 @@ static void on_device_removed(void *ctx, IOReturn result, void *sender) {
     if (h->run_loop) CFRunLoopStop(h->run_loop);
     pthread_cond_broadcast(&h->cv);
     pthread_mutex_unlock(&h->mu);
+    wake_loop();
 }
 
 static void *run_loop_thread(void *arg) {

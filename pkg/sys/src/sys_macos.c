@@ -96,7 +96,8 @@ static size_t cfstr_to_utf8_buf(CFStringRef s, char *out, size_t cap) {
     return strlen(out);
 }
 
-static int run_wait_cmd(const char *path, char *const argv[]) {
+// Returns the process number, or a negative error.
+static pid_t start_cmd(const char *path, char *const argv[]) {
     pid_t pid = 0;
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
@@ -105,14 +106,23 @@ static int run_wait_cmd(const char *path, char *const argv[]) {
     posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
     int rc = posix_spawn(&pid, path, &fa, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
-    if (rc != 0) return -rc;
+    return rc != 0 ? -rc : pid;
+}
+
+static int exit_code_of(int status) {
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
+}
+
+static int run_wait_cmd(const char *path, char *const argv[]) {
+    pid_t pid = start_cmd(path, argv);
+    if (pid < 0) return pid;
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return -1;
     }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return -1;
+    return exit_code_of(status);
 }
 
 static int str_eq_ci(const char *a, const char *b) {
@@ -826,7 +836,7 @@ int32_t oc_sys_stop_sounds(void) {
     return OC_SYS_OK;
 }
 
-// --- Applications, Files, URLs, Shell, Frontmost App -------------------------
+// --- Applications, Files, URLs, Shell  -------------------------
 
 int32_t oc_sys_open_application(const uint8_t *app_ptr, size_t app_len, const uint8_t *args_ptr, size_t args_len) {
     char *app = dup_cstr(app_ptr, app_len);
@@ -937,41 +947,24 @@ int32_t oc_sys_quit_application(const uint8_t *q_ptr, size_t q_len, int32_t forc
     return sent ? OC_SYS_OK : OC_SYS_ERR_IO;
 }
 
-int32_t oc_sys_run_shell_command(const uint8_t *cmd_ptr, size_t cmd_len) {
+// Returns the process number of the shell, or a negative error.
+int32_t oc_sys_start_shell_command(const uint8_t *cmd_ptr, size_t cmd_len) {
     char *cmd = dup_cstr(cmd_ptr, cmd_len);
     if (!cmd) return OC_SYS_ERR_IO;
     char *argv[] = { "/bin/sh", "-c", cmd, NULL };
-    int rc = run_wait_cmd("/bin/sh", argv);
+    pid_t pid = start_cmd("/bin/sh", argv);
     free(cmd);
-    return rc;
+    return (int32_t)pid;
 }
 
-void oc_sys_sleep_ms(uint64_t ms) {
-    struct timespec req;
-    req.tv_sec = (time_t)(ms / 1000ULL);
-    req.tv_nsec = (long)((ms % 1000ULL) * 1000000ULL);
-    nanosleep(&req, NULL);
-}
-
-int64_t oc_sys_front_application_tsv(uint8_t *buf, size_t cap) {
-    void *pool = objc_autoreleasePoolPush();
-    Class cls_ws = objc_getClass("NSWorkspace");
-    id ws = ((id (*)(id, SEL))objc_msgSend)((id)cls_ws, sel_registerName("sharedWorkspace"));
-    id app = ws ? ((id (*)(id, SEL))objc_msgSend)(ws, sel_registerName("frontmostApplication")) : NULL;
-    id ns_bid = app ? ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("bundleIdentifier")) : NULL;
-    int64_t written = 0;
-    if (ns_bid) {
-        const char *bid = ((const char *(*)(id, SEL))objc_msgSend)(ns_bid, sel_registerName("UTF8String"));
-        if (bid) {
-            size_t bl = strlen(bid);
-            if (bl <= cap) {
-                memcpy(buf, bid, bl);
-                written = (int64_t)bl;
-            }
-        }
-    }
-    objc_autoreleasePoolPop(pool);
-    return written;
+// Returns 1 and the exit code if the process ended, 0 if it runs, or -1 if it is not a child.
+int32_t oc_sys_shell_command_end(int32_t pid, int32_t *code_out) {
+    int status = 0;
+    pid_t r = waitpid((pid_t)pid, &status, WNOHANG);
+    if (r == 0 || (r < 0 && errno == EINTR)) return 0;
+    if (r < 0) return -1;
+    *code_out = exit_code_of(status);
+    return 1;
 }
 
 // --- Single-instance process lock and system appearance ---------------------
@@ -1061,7 +1054,7 @@ int32_t oc_sys_system_is_dark(void) {
     return (int32_t)dark;
 }
 
-// --- Executable path, read-only volume, Dock policy, dialogs, menu bar ------
+// --- Executable path, read-only volume ----------------------------------------
 
 static id nsstr_from_cstr(const char *s) {
     Class cls = objc_getClass("NSString");
@@ -1097,346 +1090,6 @@ int32_t oc_sys_on_read_only_volume(const uint8_t *path_ptr, size_t path_len) {
     }
     free(path);
     return (int32_t)ro;
-}
-
-void oc_sys_set_dock_visible(int32_t visible) {
-    void *pool = objc_autoreleasePoolPush();
-    id app = shared_nsapp();
-    if (app) {
-        // 0 = NSApplicationActivationPolicyRegular, 1 = Accessory
-        NSInteger policy = visible ? 0 : 1;
-        ((BOOL (*)(id, SEL, NSInteger))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), policy);
-    }
-    objc_autoreleasePoolPop(pool);
-}
-
-void oc_sys_activate_app(void) {
-    void *pool = objc_autoreleasePoolPush();
-    id app = shared_nsapp();
-    if (app) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(app, sel_registerName("activateIgnoringOtherApps:"), (BOOL)1);
-    }
-    objc_autoreleasePoolPop(pool);
-}
-
-static int64_t write_panel_url_path(id panel, uint8_t *out_buf, size_t out_cap) {
-    id url = ((id (*)(id, SEL))objc_msgSend)(panel, sel_registerName("URL"));
-    if (!url) return 0;
-    id path = ((id (*)(id, SEL))objc_msgSend)(url, sel_registerName("path"));
-    if (!path) return 0;
-    const char *s = ((const char *(*)(id, SEL))objc_msgSend)(path, sel_registerName("UTF8String"));
-    if (!s) return 0;
-    size_t n = strlen(s);
-    if (n > out_cap) return -1;
-    memcpy(out_buf, s, n);
-    return (int64_t)n;
-}
-
-int64_t oc_sys_open_file_dialog(
-    const uint8_t *title_ptr,
-    size_t title_len,
-    const uint8_t *exts_ptr,
-    size_t exts_len,
-    uint8_t *out_buf,
-    size_t out_cap
-) {
-    char *title = dup_cstr(title_ptr, title_len);
-    char *exts = dup_cstr(exts_ptr, exts_len);
-    void *pool = objc_autoreleasePoolPush();
-    int64_t result = 0;
-
-    Class cls_panel = objc_getClass("NSOpenPanel");
-    id panel = cls_panel ? ((id (*)(id, SEL))objc_msgSend)((id)cls_panel, sel_registerName("openPanel")) : NULL;
-    if (panel) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setCanChooseFiles:"), (BOOL)1);
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setCanChooseDirectories:"), (BOOL)0);
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setAllowsMultipleSelection:"), (BOOL)0);
-        if (title && title[0] != '\0') {
-            id nt = nsstr_from_cstr(title);
-            if (nt) ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setTitle:"), nt);
-        }
-        if (exts && exts[0] != '\0') {
-            Class cls_arr = objc_getClass("NSMutableArray");
-            id arr = cls_arr ? ((id (*)(id, SEL))objc_msgSend)((id)cls_arr, sel_registerName("array")) : NULL;
-            if (arr) {
-                char *saveptr = NULL;
-                char *tok = strtok_r(exts, ",", &saveptr);
-                while (tok) {
-                    while (*tok == ' ' || *tok == '\t') tok++;
-                    size_t tl = strlen(tok);
-                    while (tl > 0 && (tok[tl - 1] == ' ' || tok[tl - 1] == '\t')) tok[--tl] = '\0';
-                    if (tl > 0) {
-                        id ns_ext = nsstr_from_cstr(tok);
-                        if (ns_ext) ((void (*)(id, SEL, id))objc_msgSend)(arr, sel_registerName("addObject:"), ns_ext);
-                    }
-                    tok = strtok_r(NULL, ",", &saveptr);
-                }
-                if (((NSUInteger (*)(id, SEL))objc_msgSend)(arr, sel_registerName("count")) > 0) {
-                    ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setAllowedFileTypes:"), arr);
-                }
-            }
-        }
-        NSInteger resp = ((NSInteger (*)(id, SEL))objc_msgSend)(panel, sel_registerName("runModal"));
-        // NSModalResponseOK == 1
-        if (resp == 1) {
-            result = write_panel_url_path(panel, out_buf, out_cap);
-        }
-    }
-
-    objc_autoreleasePoolPop(pool);
-    free(title);
-    free(exts);
-    return result;
-}
-
-int64_t oc_sys_save_file_dialog(
-    const uint8_t *title_ptr,
-    size_t title_len,
-    const uint8_t *name_ptr,
-    size_t name_len,
-    uint8_t *out_buf,
-    size_t out_cap
-) {
-    char *title = dup_cstr(title_ptr, title_len);
-    char *defname = dup_cstr(name_ptr, name_len);
-    void *pool = objc_autoreleasePoolPush();
-    int64_t result = 0;
-
-    Class cls_panel = objc_getClass("NSSavePanel");
-    id panel = cls_panel ? ((id (*)(id, SEL))objc_msgSend)((id)cls_panel, sel_registerName("savePanel")) : NULL;
-    if (panel) {
-        if (title && title[0] != '\0') {
-            id nt = nsstr_from_cstr(title);
-            if (nt) ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setTitle:"), nt);
-        }
-        if (defname && defname[0] != '\0') {
-            id nn = nsstr_from_cstr(defname);
-            if (nn) ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setNameFieldStringValue:"), nn);
-        }
-        NSInteger resp = ((NSInteger (*)(id, SEL))objc_msgSend)(panel, sel_registerName("runModal"));
-        if (resp == 1) {
-            result = write_panel_url_path(panel, out_buf, out_cap);
-        }
-    }
-
-    objc_autoreleasePoolPop(pool);
-    free(title);
-    free(defname);
-    return result;
-}
-
-// --- NSStatusItem menu bar --------------------------------------------------
-
-static pthread_mutex_t g_mb_lock = PTHREAD_MUTEX_INITIALIZER;
-static int32_t g_mb_queue[64];
-static size_t g_mb_head = 0;
-static size_t g_mb_tail = 0;
-static id g_status_item = NULL;
-static id g_menu_target = NULL;
-
-static void mb_push_tag(int32_t tag) {
-    if (tag == 0) return;
-    pthread_mutex_lock(&g_mb_lock);
-    size_t next = (g_mb_tail + 1) % 64;
-    if (next != g_mb_head) {
-        g_mb_queue[g_mb_tail] = tag;
-        g_mb_tail = next;
-    }
-    pthread_mutex_unlock(&g_mb_lock);
-}
-
-static void oc_mb_action_imp(id self, SEL _cmd, id sender) {
-    (void)self;
-    (void)_cmd;
-    if (!sender) return;
-    NSInteger tag = ((NSInteger (*)(id, SEL))objc_msgSend)(sender, sel_registerName("tag"));
-    mb_push_tag((int32_t)tag);
-}
-
-static id mb_target_instance(void) {
-    if (g_menu_target) return g_menu_target;
-    Class cls = objc_getClass("OCMenuBarTarget");
-    if (!cls) {
-        Class super_cls = objc_getClass("NSObject");
-        if (!super_cls) return NULL;
-        cls = objc_allocateClassPair(super_cls, "OCMenuBarTarget", 0);
-        if (!cls) return NULL;
-        class_addMethod(cls, sel_registerName("menuAction:"), (IMP)oc_mb_action_imp, "v@:@");
-        objc_registerClassPair(cls);
-    }
-    id inst = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc"));
-    g_menu_target = ((id (*)(id, SEL))objc_msgSend)(inst, sel_registerName("init"));
-    return g_menu_target;
-}
-
-static void mb_add_item(id menu, const char *title, int32_t tag, int enabled, int checked, id target) {
-    Class cls_mi = objc_getClass("NSMenuItem");
-    if (!cls_mi || !menu) return;
-    id empty = nsstr_from_cstr("");
-    id nt = nsstr_from_cstr(title ? title : "");
-    id item = ((id (*)(id, SEL))objc_msgSend)((id)cls_mi, sel_registerName("alloc"));
-    item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
-        item,
-        sel_registerName("initWithTitle:action:keyEquivalent:"),
-        nt,
-        enabled ? sel_registerName("menuAction:") : NULL,
-        empty
-    );
-    if (!item) return;
-    ((void (*)(id, SEL, NSInteger))objc_msgSend)(item, sel_registerName("setTag:"), (NSInteger)tag);
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(item, sel_registerName("setEnabled:"), (BOOL)(enabled ? 1 : 0));
-    if (enabled && target) {
-        ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setTarget:"), target);
-    }
-    if (checked) {
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(item, sel_registerName("setState:"), (NSInteger)1);
-    }
-    ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), item);
-}
-
-static void mb_add_sep(id menu) {
-    Class cls_mi = objc_getClass("NSMenuItem");
-    if (!cls_mi || !menu) return;
-    id sep = ((id (*)(id, SEL))objc_msgSend)((id)cls_mi, sel_registerName("separatorItem"));
-    if (sep) ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), sep);
-}
-
-static void mb_add_tsv_rows(id menu, const char *tsv, int32_t base_tag, id target) {
-    if (!tsv || tsv[0] == '\0') return;
-    char *copy = strdup(tsv);
-    if (!copy) return;
-    int32_t idx = 0;
-    char *saveptr = NULL;
-    char *line = strtok_r(copy, "\n", &saveptr);
-    while (line && idx < 64) {
-        // Format: "label\tactive(0|1)"
-        char *tab = strchr(line, '\t');
-        int checked = 0;
-        if (tab) {
-            *tab = '\0';
-            checked = (tab[1] == '1');
-        }
-        if (line[0] != '\0') {
-            mb_add_item(menu, line, base_tag + idx, 1, checked, target);
-        }
-        idx++;
-        line = strtok_r(NULL, "\n", &saveptr);
-    }
-    free(copy);
-}
-
-int32_t oc_sys_menubar_init(void) {
-    void *pool = objc_autoreleasePoolPush();
-    if (g_status_item) {
-        objc_autoreleasePoolPop(pool);
-        return 1;
-    }
-    Class cls_sb = objc_getClass("NSStatusBar");
-    id sb = cls_sb ? ((id (*)(id, SEL))objc_msgSend)((id)cls_sb, sel_registerName("systemStatusBar")) : NULL;
-    if (!sb) {
-        objc_autoreleasePoolPop(pool);
-        return 0;
-    }
-    // NSVariableStatusItemLength == -1.0
-    id item = ((id (*)(id, SEL, double))objc_msgSend)(sb, sel_registerName("statusItemWithLength:"), -1.0);
-    if (!item) {
-        objc_autoreleasePoolPop(pool);
-        return 0;
-    }
-    g_status_item = ((id (*)(id, SEL))objc_msgSend)(item, sel_registerName("retain"));
-    id button = ((id (*)(id, SEL))objc_msgSend)(g_status_item, sel_registerName("button"));
-    if (button) {
-        Class cls_img = objc_getClass("NSImage");
-        id sym_name = nsstr_from_cstr("square.grid.3x2");
-        id desc = nsstr_from_cstr("OpenCraft");
-        id img = NULL;
-        if (cls_img && sym_name) {
-            SEL sel_sym = sel_registerName("imageWithSystemSymbolName:accessibilityDescription:");
-            if (((BOOL (*)(id, SEL, SEL))objc_msgSend)((id)cls_img, sel_registerName("respondsToSelector:"), sel_sym)) {
-                img = ((id (*)(id, SEL, id, id))objc_msgSend)((id)cls_img, sel_sym, sym_name, desc);
-            }
-        }
-        if (img) {
-            ((void (*)(id, SEL, id))objc_msgSend)(button, sel_registerName("setImage:"), img);
-        } else {
-            ((void (*)(id, SEL, id))objc_msgSend)(button, sel_registerName("setTitle:"), desc);
-        }
-    }
-    (void)mb_target_instance();
-    objc_autoreleasePoolPop(pool);
-    return 1;
-}
-
-void oc_sys_menubar_update(
-    int32_t connected,
-    const uint8_t *prof_ptr,
-    size_t prof_len,
-    const uint8_t *page_ptr,
-    size_t page_len,
-    uint8_t brightness
-) {
-    if (!g_status_item) return;
-    char *profs = dup_cstr(prof_ptr, prof_len);
-    char *pages = dup_cstr(page_ptr, page_len);
-    void *pool = objc_autoreleasePoolPush();
-    Class cls_menu = objc_getClass("NSMenu");
-    id target = mb_target_instance();
-    id menu = cls_menu ? ((id (*)(id, SEL))objc_msgSend)((id)cls_menu, sel_registerName("alloc")) : NULL;
-    if (menu) {
-        menu = ((id (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("initWithTitle:"), nsstr_from_cstr("OpenCraft"));
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(menu, sel_registerName("setAutoenablesItems:"), (BOOL)0);
-        mb_add_item(menu, connected ? "Connected" : "Not connected", 0, 0, 0, target);
-        mb_add_sep(menu);
-        mb_add_item(menu, "Open OpenCraft", 1, 1, 0, target);
-        mb_add_item(menu, "Settings…", 2, 1, 0, target);
-        if (profs && profs[0] != '\0') {
-            mb_add_sep(menu);
-            mb_add_item(menu, "Profiles", 0, 0, 0, target);
-            mb_add_tsv_rows(menu, profs, 100, target);
-        }
-        if (pages && pages[0] != '\0') {
-            mb_add_sep(menu);
-            mb_add_item(menu, "Pages", 0, 0, 0, target);
-            mb_add_tsv_rows(menu, pages, 200, target);
-        }
-        mb_add_sep(menu);
-        mb_add_item(menu, "Brightness", 0, 0, 0, target);
-        mb_add_item(menu, "25%", 325, 1, brightness == 25, target);
-        mb_add_item(menu, "50%", 350, 1, brightness == 50, target);
-        mb_add_item(menu, "75%", 375, 1, brightness == 75, target);
-        mb_add_item(menu, "100%", 400, 1, brightness == 100, target);
-        mb_add_sep(menu);
-        mb_add_item(menu, "Quit OpenCraft", 9, 1, 0, target);
-        ((void (*)(id, SEL, id))objc_msgSend)(g_status_item, sel_registerName("setMenu:"), menu);
-        ((void (*)(id, SEL))objc_msgSend)(menu, sel_registerName("release"));
-    }
-    objc_autoreleasePoolPop(pool);
-    free(profs);
-    free(pages);
-}
-
-int32_t oc_sys_menubar_poll(void) {
-    pthread_mutex_lock(&g_mb_lock);
-    int32_t tag = 0;
-    if (g_mb_head != g_mb_tail) {
-        tag = g_mb_queue[g_mb_head];
-        g_mb_head = (g_mb_head + 1) % 64;
-    }
-    pthread_mutex_unlock(&g_mb_lock);
-    return tag;
-}
-
-void oc_sys_menubar_destroy(void) {
-    if (!g_status_item) return;
-    void *pool = objc_autoreleasePoolPush();
-    Class cls_sb = objc_getClass("NSStatusBar");
-    id sb = cls_sb ? ((id (*)(id, SEL))objc_msgSend)((id)cls_sb, sel_registerName("systemStatusBar")) : NULL;
-    if (sb) {
-        ((void (*)(id, SEL, id))objc_msgSend)(sb, sel_registerName("removeStatusItem:"), g_status_item);
-    }
-    ((void (*)(id, SEL))objc_msgSend)(g_status_item, sel_registerName("release"));
-    g_status_item = NULL;
-    objc_autoreleasePoolPop(pool);
 }
 
 // The allocator caches a large block after `free`, and its pages stay in the footprint of the

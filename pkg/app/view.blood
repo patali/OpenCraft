@@ -227,7 +227,11 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
             }
         },
         .SelectIconColor { hex } => s.selected_icon_color = hex,
-        .PickSurfaceImage => s.pending_dialog = .SurfaceImage,
+        .PickSurfaceImage => {
+            if s.selected_surface is .Some(surface) {
+                s.pending_dialog = .SurfaceImage { place: current_place(s), surface }
+            }
+        },
         .ClearSurfaceImage => {
             if s.selected_surface is .Some(sid) {
                 queue_at_place(mut s, .SetImage { surface: sid, path: .None })
@@ -334,7 +338,11 @@ pub fn update(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cm
         .SetBackgroundFill { hex } => {
             s.queue(.SetBackground { page: s.location.page, background: .Some(.Color(rgb_of_hex(hex))) })
         },
-        .PickBackgroundImage => s.pending_dialog = .BackgroundImage,
+        .PickBackgroundImage => {
+            if s.active_profile is .Some(profile) {
+                s.pending_dialog = .BackgroundImage { profile: profile.clone(), page: s.location.page }
+            }
+        },
         .SetBackgroundFit { fit } => {
             s.queue(.SetBackgroundFit { page: s.location.page, fit })
         },

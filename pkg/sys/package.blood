@@ -9,7 +9,8 @@ Package {
     ffi: Ffi {
         symbols: ["oc_sys_*"]
         macos: Link {
-            c_sources: ["src/sys_macos.c"]
+            c_sources: ["src/sys_macos.c", "src/shell_macos.m"]
+            c_flags: ["-fobjc-arc"]
             frameworks: [
                 "ApplicationServices",
                 "CoreGraphics",
@@ -19,6 +20,7 @@ Package {
                 "AppKit",
                 "IOKit",
                 "CoreFoundation",
+                "UniformTypeIdentifiers",
             ]
         }
     }

@@ -16,11 +16,11 @@ test "macos wall clock returns valid local time" {
 }
 
 test "macos system host safe read-only queries and shell exit codes" {
-    provide { Native } {
+    provide { Native, std.sys.Host } {
         provide { SystemHost.Live } {
             // Must not panic or prompt.
             let _ = oc.actions.SystemHost.can_send_keys()
-            let _ = front_application_bundle_id()
+            let _ = front_application()
 
             // Safe output device listing (succeeds on normal Mac, clean SysError on headless host).
             let devs_res = try { oc.actions.SystemHost.output_devices()? }
@@ -33,11 +33,27 @@ test "macos system host safe read-only queries and shell exit codes" {
             let q = try { oc.actions.SystemHost.quit_application("OpenCraft Test App That Does Not Exist", false)? }
             assert q is .Err(.NotRunning)
 
-            // Shell command exit codes.
-            assert oc.actions.SystemHost.run_shell_command("true")? == 0
-            assert oc.actions.SystemHost.run_shell_command("exit 7")? == 7
+            // Shell commands run without a wait, and give their exit code one time.
+            let long = oc.actions.SystemHost.start_shell_command("sleep 0.2; exit 7")?
+            assert oc.actions.SystemHost.shell_command_end(long).is_none()
+            assert wait_for_end(long) == 7
+            assert wait_for_end(oc.actions.SystemHost.start_shell_command("true")?) == 0
+
+            // Each Mac has the Finder one time.
+            let finder = oc.actions.SystemHost.application_copies("com.apple.finder")
+            assert finder.len() == 1u64
+            assert application_info(finder[0]) is .Some((_, "com.apple.finder"))
+            assert oc.actions.SystemHost.application_copies("none.opencraft.test").is_empty()
         }
     }
+}
+
+priv fn wait_for_end(pid: i32) -> i32 needs { oc.actions.SystemHost, std.sys.Clock } {
+    for _ in 0u64..500u64 {
+        if oc.actions.SystemHost.shell_command_end(pid) is .Some(code) { return code }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    -99
 }
 
 priv fn read_lock_pid(path: str) -> Option<str> needs { std.sys.Fs } {
@@ -85,5 +101,49 @@ test "process lock acquires exclusively and releases cleanly" {
         let exe = executable_path()
         assert exe is .Some(_)
         assert !on_read_only_volume("/tmp")
+    }
+}
+
+test "a line of the native queue becomes one shell event" {
+    assert shell_event_of("open") == .Some(.Open)
+    assert shell_event_of("profile\t2") == .Some(.Profile { index: 2u64 })
+    assert shell_event_of("brightness\t45") == .Some(.Brightness { percent: 45u8 })
+    assert shell_event_of("power\tlocked") == .Some(.Power(.Locked))
+    assert shell_event_of("drop\t12\t-3\t/tmp/a\tb.png") == .Some(.Drop { x: 12, y: -3, path: "/tmp/a\tb.png" })
+    assert shell_event_of("file\tpanel\t") == .Some(.File { request: "panel", path: .None })
+    assert shell_event_of("profile\tx").is_none()
+    assert shell_event_of("later version").is_none()
+}
+
+priv fn recorded(line: str) -> str {
+    match shell_event_of(line) {
+        .Some(.Hotkey(.Some(hk))) => hk.format(),
+        .Some(.Hotkey(.None)) => "cancel",
+        _ => "none",
+    }
+}
+
+test "a recorded key press becomes the hotkey that OpenCraft sends" {
+    assert recorded("hotkey\t80\t21") == "shift+cmd+4"
+    assert recorded("hotkey\t2\t-1") == "rightctrl"
+    assert recorded("hotkey\t0\t123") == "left"
+    assert recorded("hotkey-cancel") == "cancel"
+    assert recorded("hotkey\t0\t200") == "cancel"
+}
+
+test "macOS builds the menu of the menu bar item from its rows" {
+    provide { Native } {
+        let rows = [
+            "device\tN4 Pro · connected\t1",
+            "separator",
+            "submenu\tProfile: Work",
+            "choice\tHome\t0\tprofile 0",
+            "choice\tWork\t1\tprofile 1",
+            "check\tFollow\t1\tfollow 0",
+            "brightness\t80\t15",
+            "item\tQuit\tq\tquit",
+        ]
+        let text = menu_outline(std.text.join(rows.to_vec(), "\n"))
+        assert text == "● N4 Pro · connected (off)\n-\nProfile: Work\n  Home > profile 0\n  *Work > profile 1\n*Follow\nBrightness (off)\nQuit\n"
     }
 }

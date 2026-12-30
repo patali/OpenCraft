@@ -1,0 +1,96 @@
+/// Operation without the window: the menu of the menu bar item, and the log file.
+namespace oc.app
+
+pub const LOG_FILE_NAME: str = "opencraft.log"
+pub const OLD_LOG_FILE_NAME: str = "opencraft.log.1"
+pub const LOG_MAX_SIZE: u64 = 1_048_576u64
+
+/// True if an action kind of the layout waits for the Accessibility permission.
+pub fn ViewState.permission_missing(s: ViewState) -> bool {
+    for e in s.statuses {
+        if e.status is .NeedsUser { .. } { return true }
+    }
+    false
+}
+
+/// Lowest brightness that the device accepts.
+pub fn ViewState.lowest_brightness(s: ViewState) -> u8 {
+    match s.layout { .Some(l) => l.settings.lowest_brightness, .None => 0u8 }
+}
+
+priv fn one_line(text: str) -> str {
+    text.replace("\t", " ").replace("\n", " ")
+}
+
+/// Rows of the menu bar item, in the form of `oc.sys.menu_show`.
+pub fn menu_rows(s: ViewState) -> str {
+    let rows: Vec<str> = []
+    let device = match s.layout { .Some(l) => l.name.clone(), .None => "Device" }
+    let link = if s.connected { "connected\t1" } else { "not connected\t0" }
+    rows.push("device\t${one_line(device)} · ${link}")
+    rows.push("separator")
+    if !s.profiles.is_empty() {
+        let active = s.active_profile.clone() ?? ""
+        let title = for pe in s.profiles { if pe.id == active { break "Profile: ${pe.name}" } } else { "Profile" }
+        rows.push("submenu\t${one_line(title)}")
+        for i in 0u64..s.profiles.len() {
+            let on = if s.profiles[i].id == active { "1" } else { "0" }
+            rows.push("choice\t${one_line(s.profiles[i].name)}\t${on}\tprofile ${i}")
+        }
+    }
+    rows.push("check\tFollow the Front Application\t${if s.follow_front { "1" } else { "0" }}\tfollow ${if s.follow_front { "0" } else { "1" }}")
+    if s.location.page < s.pages.len() {
+        rows.push("submenu\tPage: ${one_line(s.pages[s.location.page])}")
+        for i in 0u64..s.pages.len() {
+            let on = if i == s.location.page { "1" } else { "0" }
+            rows.push("choice\t${one_line(s.pages[i])}\t${on}\tpage ${i}")
+        }
+    }
+    rows.push("separator")
+    if s.device_settings is .Some(ds) {
+        rows.push("brightness\t${ds.brightness}\t${s.lowest_brightness()}")
+        rows.push("separator")
+    }
+    if s.permission_missing() {
+        rows.push("item\tAccessibility Permission Not Given…\t\tpermission")
+        rows.push("separator")
+    }
+    rows.push("item\tOpen OpenCraft\to\topen")
+    rows.push("item\tWake Device\t\twake")
+    rows.push("item\tSettings…\t,\tsettings")
+    rows.push("separator")
+    rows.push("item\tAbout and licence notices\t\tabout")
+    rows.push("separator")
+    rows.push("item\tQuit OpenCraft\tq\tquit")
+    std.text.join(rows, "\n")
+}
+
+priv fn two(n: u8) -> str {
+    if n < 10u8 { "0${n}" } else { "${n}" }
+}
+
+/// One line of the log, with the local time.
+pub fn log_line(at: oc.actions.LocalTime, text: str) -> str {
+    "${at.year}-${two(at.month)}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}:${two(at.second)} ${one_line(text)}"
+}
+
+priv fn log(text: str) needs { std.sys.Stdio, oc.actions.WallClock } {
+    std.sys.Stdio.eprintln(log_line(oc.actions.WallClock.local_now(), text))
+}
+
+/// Log the events that explain a fault. The log has no gesture of the user.
+priv fn log_event(ev: oc.engine.Event) needs { std.sys.Stdio, oc.actions.WallClock } {
+    match ev {
+        .Connected => log("The device connected."),
+        .Disconnected => log("The device disconnected."),
+        .Firmware(.Some(v)) => log("Firmware ${v}."),
+        .Problem(text) => log(text),
+        _ => {},
+    }
+}
+
+/// Send the text output to the log file for a start from the Finder, the Dock, or at login.
+priv fn start_log(config_dir: str) needs { std.sys.Stdio, oc.actions.WallClock, oc.sys.Native } {
+    let target = oc.sys.log_to_file("${config_dir}/${LOG_FILE_NAME}", "${config_dir}/${OLD_LOG_FILE_NAME}", LOG_MAX_SIZE)
+    if target == .File { log("OpenCraft ${APP_VERSION} starts.") }
+}

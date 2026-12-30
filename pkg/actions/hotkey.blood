@@ -45,6 +45,13 @@ pub fn HotkeyError.describe(e: HotkeyError) -> str {
     }
 }
 
+priv const NAMED_KEYS: [str; 25] = [
+    "return", "tab", "space", "delete", "forwarddelete", "escape",
+    "left", "right", "up", "down", "home", "end", "pageup", "pagedown",
+    "minus", "equal", "leftbracket", "rightbracket", "backslash",
+    "semicolon", "quote", "comma", "period", "slash", "grave",
+]
+
 /// True when `name` is a valid non-modifier key name (`a`-`z`, `0`-`9`, `f1`-`f20`, or one of the 25 named keys).
 pub fn is_key_name(name: str) -> bool {
     let bs = std.bytes.of_str(name)
@@ -58,13 +65,7 @@ pub fn is_key_name(name: str) -> bool {
             return true
         }
     }
-    let named = [
-        "return", "tab", "space", "delete", "forwarddelete", "escape",
-        "left", "right", "up", "down", "home", "end", "pageup", "pagedown",
-        "minus", "equal", "leftbracket", "rightbracket", "backslash",
-        "semicolon", "quote", "comma", "period", "slash", "grave",
-    ]
-    for k in named {
+    for k in NAMED_KEYS {
         if name == k { return true }
     }
     false
@@ -198,4 +199,61 @@ pub fn key_name_to_keycode(name: str) -> Option<u16> {
         "up" => .Some(126u16),
         _ => .None,
     }
+}
+
+/// The key name of a macOS virtual keycode. `None` for a key that has no name here.
+pub fn keycode_to_key_name(code: u16) -> Option<str> {
+    let names: Vec<str> = []
+    let letters = "abcdefghijklmnopqrstuvwxyz0123456789"
+    for i in 0u64..letters.len() { names.push(letters[i..i + 1u64].clone()) }
+    for n in 1u64..=20u64 { names.push("f${n}") }
+    for k in NAMED_KEYS { names.push(k.clone()) }
+    for name in names {
+        if key_name_to_keycode(name) == .Some(code) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+/// The hotkey as macOS shows it in a menu, for example "⇧⌘4". `R` marks a modifier of the right side.
+pub fn Hotkey.symbols(hk: Hotkey) -> str {
+    let out = ""
+    if hk.ctrl { out.push("⌃") }
+    if hk.right_ctrl { out.push("R⌃") }
+    if hk.alt { out.push("⌥") }
+    if hk.right_alt { out.push("R⌥") }
+    if hk.shift { out.push("⇧") }
+    if hk.right_shift { out.push("R⇧") }
+    if hk.cmd { out.push("⌘") }
+    if hk.right_cmd { out.push("R⌘") }
+    if hk.function { out.push("Fn") }
+    let key = match hk.key {
+        "return" => "↩",
+        "tab" => "⇥",
+        "space" => "Space",
+        "delete" => "⌫",
+        "forwarddelete" => "⌦",
+        "escape" => "⎋",
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Page Up",
+        "pagedown" => "Page Down",
+        "minus" => "-",
+        "equal" => "=",
+        "leftbracket" => "[",
+        "rightbracket" => "]",
+        "backslash" => "\\",
+        "semicolon" => ";",
+        "quote" => "'",
+        "comma" => ",",
+        "period" => ".",
+        "slash" => "/",
+        "grave" => "`",
+        other => other.upper(),
+    }
+    out.push(key)
+    out
 }
