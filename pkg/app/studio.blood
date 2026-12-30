@@ -130,6 +130,7 @@ pub fn studio_segment(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: Studi
         v.on_click(move msg)
         v.text("l", label, txt)
     }
+    v.describe_radio(selected)
 }
 
 pub fn studio_track(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, w: ui.Sizing, body: |mut ui.View<Msg>| -> ()) {
@@ -159,6 +160,24 @@ pub fn studio_button(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, label
     v.row(key, ui.Box { w: .Hug, h: z.fixed(CELL_H), align: .Center, justify: .Center, style: st }) { mut v =>
         if enabled { v.on_click(move msg) }
         v.text("l", label, txt)
+    }
+}
+
+/// Button with a symbol. `name` is its tooltip.
+pub fn studio_symbol_button(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, symbol: str, name: str, enabled: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.studio_tile.to_ui()),
+        hover_bg: .Some(if enabled { p.studio_tile_hover.to_ui() } else { p.studio_tile.to_ui() }),
+        border: .Some(p.studio_tile_line.to_ui()),
+        border_w: HAIRLINE,
+        radius: z.pt(CELL_RADIUS),
+        opacity: if enabled { 1.0 } else { 0.42 },
+        group_opacity: !enabled,
+    })
+    v.row(key, ui.Box { w: z.fixed(CELL_H), h: z.fixed(CELL_H), align: .Center, justify: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        oc_name(mut v, name)
+        oc_symbol(mut v, "s", symbol, z.pt(GLYPH), GLYPH * 0.8 * z.f, 1u8, p.text_primary.to_ui())
     }
 }
 
@@ -197,8 +216,8 @@ pub fn studio_glyph(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, symbol
     }
 }
 
-/// Colour circle. The selected one has a ring with a gap.
-pub fn studio_swatch(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, fill: ui.Color, selected: bool, move msg: Msg) {
+/// Colour circle. The selected one has a ring with a gap. `name` is its tooltip.
+pub fn studio_swatch(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, name: str, fill: ui.Color, selected: bool, move msg: Msg) {
     let ring = v.style(ui.Style {
         bg: .Some(p.transparent.to_ui()),
         border: .Some(if selected { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
@@ -215,8 +234,10 @@ pub fn studio_swatch(mut v: ui.View<Msg>, p: Palette, z: Studio, key: str, fill:
     let d = if selected { SWATCH_D - 1.5 } else { SWATCH_D }
     v.row(key, ui.Box { w: z.fixed(SWATCH_RING), h: z.fixed(SWATCH_RING), align: .Center, justify: .Center, style: ring }) { mut v =>
         v.on_click(move msg)
+        oc_name(mut v, name)
         v.rect("dot", ui.Box { w: z.fixed(d), h: z.fixed(d), style: dot })
     }
+    v.describe_radio(selected)
 }
 
 /// Card with a quiet title, and a button for the full set of tools behind it.
@@ -233,6 +254,9 @@ pub fn studio_card(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: Studio, 
         v.col("body", ui.Box { w: .Fill, h: .Hug, gap: z.pt(CELL_GAP) }, body)
     }
 }
+
+/// Change of a slider for one push of an arrow key.
+priv const SLIDER_STEP: u8 = 5u8
 
 /// Slider with its name and its value. A click or a drag on the track sets the value.
 pub fn studio_slider(mut v: ui.View<Msg>, p: Palette, z: Studio, width: f32, key: str, label: str, min: u8, max: u8, value: u8, on_set: |u8| -> Msg) {
@@ -255,6 +279,13 @@ pub fn studio_slider(mut v: ui.View<Msg>, p: Palette, z: Studio, width: f32, key
                 v.rect("fill", ui.Box { w: z.fixed(width * part), h: z.fixed(SLIDER_H), style: fill })
             }
         }
+        let less = on_set(if value < min + SLIDER_STEP { min } else { value - SLIDER_STEP })
+        let more = on_set(if value + SLIDER_STEP > max { max } else { value + SLIDER_STEP })
+        v.describe_range(value.to_f32(), min.to_f32(), max.to_f32(), true, true)
+        v.on_key(.Left, ui.Mods {}, less.clone())
+        v.on_key(.Down, ui.Mods {}, move less)
+        v.on_key(.Right, ui.Mods {}, more.clone())
+        v.on_key(.Up, ui.Mods {}, move more)
         v.text("v", "${value}%", ink)
     }
 }

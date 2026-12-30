@@ -1,92 +1,288 @@
-/// Sleek 2-column Liquid Glass First Start welcome sheet.
+/// First start: the device, the starter profiles, and the ready profiles.
 namespace oc.app
 
-pub fn draw_first_start(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
-    let dim_st = v.style(ui.Style {
-        bg: .Some(p.stage_top.to_ui()),
-        gradient: .Some(stage_gradient(p)),
-        overlay: true,
-        blocks_input: true,
-    })
-    let sheet_st = oc_floating_panel_style(mut v, p, mode)
-    let left_st = v.style(ui.Style {
-        bg: .Some(p.glass_card.to_ui()),
-        pad: ui.Insets.all(SPACE_28),
-    })
-    let right_st = v.style(ui.Style {
-        pad: ui.Insets.all(SPACE_28),
-    })
-    let disp_st = text_style(mut v, p.text_primary.to_ui(), font_display())
-    let sub_st = text_style(mut v, p.text_secondary.to_ui(), font_device_state())
-    let name_st = text_style(mut v, p.text_primary.to_ui(), font_label())
-    let cap_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
+priv const STARTER_COLUMNS: u64 = 2u64
+priv const INTRO: str = "Choose a profile to start with. You can change each key later."
+priv const READY_HELP: str = "Turn on a profile to add it when you click Start. Each profile links to its application."
+priv const COUNT_WORDS: [str; 5] = ["One action needs", "Two actions need", "Three actions need", "Four actions need", "Five actions need"]
 
-    v.col("first_start", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(SPACE_32), style: dim_st }) { mut v =>
-        v.row("fs_sheet", ui.Box { w: .Fixed { pt: 920.0 }, h: .Fixed { pt: 580.0 }, style: sheet_st }) { mut v =>
-            // Left hero column
-            v.col("fs_left", ui.Box { w: .Fixed { pt: WIDTH_FIRST_START_LEFT + SPACE_20 }, h: .Fill, gap: SPACE_16, align: .Center, justify: .Center, style: left_st }) { mut v =>
-                let dev_st = v.style(ui.Style {
-                    bg: .Some(p.device_body.to_ui()),
-                    gradient: .Some(device_body_gradient(p)),
-                    border: .Some(p.device_bezel_rim.to_ui()),
-                    border_w: WIDTH_BORDER,
-                    radius: RADIUS_MODAL,
-                    corners: .Squircle,
-                    glass: .Surface,
-                    glass_rim: .Some(glass_rim_hardware()),
-                    shadow_blur: SPACE_24,
-                    shadow_dy: SPACE_12,
-                    shadow_alpha: 0.45,
-                    pad: ui.Insets.all(SPACE_24),
-                })
-                v.col("pic", ui.Box { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 96.0 }, align: .Center, justify: .Center, style: dev_st }) { mut v =>
-                    oc_symbol(mut v, "g", "square.grid.3x2.fill", SYMBOL_BOX_XL + SPACE_12, SYMBOL_SIZE_XL + SPACE_8, 1u8, p.device_accent_text.to_ui())
+/// Count of the starter profiles. They come before the ready profiles.
+pub fn ViewState.starter_count(s: ViewState) -> u64 {
+    let n = 0u64
+    for st in s.starters { if !st.is_ready { n += 1u64 } }
+    n
+}
+
+/// Move the selection in the grid of the cards, without a step over an edge.
+pub fn ViewState.move_starter(mut s: ViewState, dx: i64, dy: i64) {
+    if s.ready_open { return }
+    let columns = STARTER_COLUMNS.to_i64()
+    let now = s.first_start_selected.to_i64()
+    let column = now % columns + dx
+    let next = now + dx + dy * columns
+    if column < 0i64 || column >= columns || next < 0i64 || next >= s.starter_count().to_i64() { return }
+    s.first_start_selected = next.to_u64()
+}
+
+/// "Four actions need the Accessibility permission: …", for the kinds that need it for every use.
+/// `None` if macOS gave the permission, or if no kind needs it.
+pub fn ViewState.permission_note(s: ViewState) -> Option<str> {
+    if !s.permission_missing() { return .None }
+    let names: Vec<str> = []
+    for kd in s.kinds { if kd.needs_accessibility { names.push(kd.name.clone()) } }
+    if names.is_empty() { return .None }
+    let count = names.len()
+    let words = if count <= COUNT_WORDS.len() { COUNT_WORDS[count - 1u64].clone() } else { "${count} actions need" }
+    .Some("${words} the Accessibility permission: ${names_text(names)}. OpenCraft asks for it when you add the first one.")
+}
+
+pub fn ready_button_text(count: u64) -> str {
+    match count {
+        0u64 => "Ready profiles…",
+        1u64 => "1 ready profile…",
+        _ => "${count} ready profiles…",
+    }
+}
+
+/// Controls of one kind in the order of their places.
+priv fn placed_controls(s: ViewState, kind: oc.core.ControlKind) -> Vec<oc.engine.ControlLayout> {
+    let out: Vec<oc.engine.ControlLayout> = []
+    let .Some(l) = s.layout else { return out }
+    for c in l.controls { if c.id.kind == kind { out.push(c) } }
+    out.sort_by_key(|c| c.row.to_u64() * 256u64 + c.column.to_u64())
+    out
+}
+
+priv fn picture_of(s: ViewState, surface: Option<oc.core.SurfaceId>) -> Option<u32> {
+    let .Some(id) = surface else { return .None }
+    for f in s.starter_faces {
+        if f.starter != s.first_start_selected { continue }
+        for pair in f.pictures { if pair.0 == id { return .Some(pair.1) } }
+    }
+    .None
+}
+
+priv fn fill_of(s: ViewState, starter: u64, surface: Option<oc.core.SurfaceId>) -> Option<oc.engine.Color> {
+    let .Some(id) = surface else { return .None }
+    for f in s.starter_faces {
+        if f.starter != starter { continue }
+        for pair in f.fills { if pair.0 == id { return .Some(pair.1) } }
+    }
+    .None
+}
+
+priv fn draw_face(mut v: ui.View<Msg>, s: ViewState, p: Palette, c: oc.engine.ControlLayout, w: f32, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(p.picture_panel_empty.to_ui()), radius: RADIUS_PICTURE_KEY, clip_children: true })
+    v.row("face_${c.id.kind.name()}_${c.id.number}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
+        if picture_of(s, c.surface) is .Some(tex) { v.image("i", ui.Size { w, h }, ui.ImageId { raw: tex }) }
+    }
+}
+
+priv fn panel_ratio(s: ViewState, panel: oc.engine.ControlLayout) -> f32 {
+    if s.layout is .Some(l) { for f in l.surfaces { if panel.surface == .Some(f.id) { return f.height.to_f32() / f.width.to_f32() } } }
+    1.0
+}
+
+/// Small picture of the device with the faces of the selected starter profile.
+priv fn draw_device_picture(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let body = v.style(ui.Style {
+        bg: .Some(p.device_body.to_ui()),
+        gradient: .Some(device_body_gradient(p)),
+        border: .Some(p.device_bezel_rim.to_ui()),
+        border_w: WIDTH_BORDER,
+        radius: RADIUS_PICTURE,
+        corners: .Squircle,
+        shadow_blur: SPACE_24,
+        shadow_dy: SPACE_12,
+        shadow_alpha: 0.28,
+        pad: ui.Insets.all(SPACE_16),
+        opacity: if s.connected { 1.0 } else { PICTURE_DIM },
+        group_opacity: !s.connected,
+    })
+    let keys = placed_controls(s, .Key)
+    let panels = placed_controls(s, .BarPanel)
+    let knobs = placed_controls(s, .Knob)
+    v.stack("picture", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.col("body", ui.Box { w: .Fixed { pt: WIDTH_PICTURE }, h: .Hug, gap: SPACE_8, style: body }) { mut v =>
+            let inner = WIDTH_PICTURE - 2.0 * SPACE_16
+            let at = 0u64
+            while at < keys.len() {
+                let end = at
+                while end < keys.len() && keys[end].row == keys[at].row { end += 1u64 }
+                let n = (end - at).to_f32()
+                let side = (inner - (n - 1.0) * SPACE_6) / n
+                v.row("row_${keys[at].row}", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+                    for i in at..end { draw_face(mut v, s, p, keys[i], side, side) }
                 }
-                let dev_name = match s.layout {
-                    .Some(l) => l.name.clone(),
-                    .None => "OpenCraft",
-                }
-                v.text("title", dev_name, disp_st)
-                if s.no_device_mode {
-                    oc_simulated_pill(mut v, p, "state", "Simulated mode")
-                } else {
-                    oc_pill(mut v, p, "state", if s.connected { "Device connected" } else { "Connect your device" }, s.connected)
+                at = end
+            }
+            if !panels.is_empty() {
+                let n = panels.len().to_f32()
+                let w = (inner - (n - 1.0) * SPACE_6) / n
+                let ratio = panel_ratio(s, panels[0u64])
+                v.row("panels", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6 }) { mut v =>
+                    for c in panels { draw_face(mut v, s, p, c, w, w * ratio) }
                 }
             }
-            oc_divider_v(mut v, p, "fs_div")
-            // Right starter choices column
-            v.col("fs_right", ui.Box { w: .Fill, h: .Fill, gap: SPACE_16, style: right_st }) { mut v =>
-                v.col("intro", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
-                    v.text("heading", "Choose a starting profile", disp_st)
-                    v.text("lead", "Pick a starter layout or a ready-made profile. Every key can be customized later.", cap_st)
-                }
-                v.scroll("starter_list", ui.Box { w: .Fill, h: .Fill, gap: SPACE_8 }) { mut v =>
-                    if s.starters.is_empty() {
-                        oc_empty_state(mut v, p, "no_st", "Start with an empty profile.")
-                    } else {
-                        for i in 0u64..s.starters.len() {
-                            let st_opt = s.starters[i]
-                            let is_sel = i == s.first_start_selected
-                            let card_st = oc_card_style(mut v, p, is_sel)
-                            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, style: card_st }) { mut v =>
-                                v.on_click(.SelectStarter { index: i })
-                                v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
-                                    v.text("n", st_opt.name, name_st)
-                                    v.text("s", st_opt.summary, cap_st)
-                                }
-                                if st_opt.is_ready {
-                                    oc_badge(mut v, p, "rdy", "Ready")
-                                }
-                            }
+            if !knobs.is_empty() {
+                v.row("knobs", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    for i in 0u64..knobs.len() {
+                        let ring = match s.device_settings {
+                            .Some(ds) if ds.knob_lights.mode == .Colors && i < ds.knob_lights.colors.len() => engine_color(ds.knob_lights.colors[i]),
+                            _ => p.device_bezel_rim.to_ui(),
+                        }
+                        let knob = v.style(ui.Style { bg: .Some(p.device_knob.to_ui()), border: .Some(ring), border_w: WIDTH_OUTLINE, corners: .Circle })
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                            v.rect("k", ui.Box { w: .Fixed { pt: SPACE_24 }, h: .Fixed { pt: SPACE_24 }, style: knob })
                         }
                     }
                 }
-                v.row("btns", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, justify: .End }) { mut v =>
-                    oc_button(mut v, p, "skip", "Start empty", .Standard, true, .SkipFirstStart)
-                    oc_button(mut v, p, "apply", "Use selected profile", .Primary, !s.starters.is_empty(), .ApplyStarter)
+            }
+        }
+        if s.connected {
+            let badge = v.style(ui.Style { bg: .Some(p.success.to_ui()), border: .Some(p.glass_modal.to_ui()), border_w: WIDTH_OUTLINE, corners: .Circle })
+            v.row("top", ui.Box { w: .Fixed { pt: WIDTH_PICTURE }, h: .Hug, justify: .End }) { mut v =>
+                v.row("badge", ui.Box { w: .Fixed { pt: SPACE_24 }, h: .Fixed { pt: SPACE_24 }, align: .Center, justify: .Center, style: badge }) { mut v =>
+                    oc_symbol(mut v, "check", "checkmark", SYMBOL_BOX_SM, SYMBOL_SIZE_SM - SPACE_2, 2u8, p.text_on_accent.to_ui())
                 }
             }
         }
     }
-    let _ = sub_st
+    v.describe_image("Picture of the device")
+}
+
+/// Card with the fill colours of the keys of a starter profile.
+priv fn draw_starter_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, index: u64) {
+    let st = s.starters[index]
+    let is_on = index == s.first_start_selected
+    let card = oc_card_style(mut v, p, is_on)
+    let name = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let quiet = text_style(mut v, p.text_secondary.to_ui(), font_caption())
+    v.col(st.id, ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, style: card }) { mut v =>
+        v.on_click(.SelectStarter { index })
+        v.col("cells", ui.Box { w: .Fill, h: .Hug, gap: SPACE_3 }) { mut v =>
+            let keys = placed_controls(s, .Key)
+            let at = 0u64
+            while at < keys.len() {
+                let row = keys[at].row
+                v.row("r_${row}", ui.Box { w: .Fill, h: .Hug, gap: SPACE_3 }) { mut v =>
+                    while at < keys.len() && keys[at].row == row {
+                        let fill = match fill_of(s, index, keys[at].surface) { .Some(c) => engine_color(c), .None => p.picture_panel_empty.to_ui() }
+                        let cell = v.style(ui.Style { bg: .Some(fill), border: .Some(p.studio_field_line.to_ui()), border_w: HAIRLINE, radius: SPACE_3 })
+                        v.rect("c_${at}", ui.Box { w: .Fill, h: .Fixed { pt: SPACE_16 }, style: cell })
+                        at += 1u64
+                    }
+                }
+            }
+        }
+        v.text("n", st.name, name)
+        v.text("s", st.summary, quiet)
+    }
+    v.describe_radio(is_on)
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind {
+            .Down { button: .Left, clicks } if clicks >= 2 => .Send(.ApplyStarter),
+            _ => .Pass,
+        }
+    })
+}
+
+priv fn draw_ready_list(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let panel = v.style(ui.Style {
+        bg: .Some(p.glass_modal.to_ui()),
+        border: .Some(p.studio_panel_line.to_ui()),
+        border_w: HAIRLINE,
+        radius: RADIUS_CARD,
+        shadow_blur: SPACE_24,
+        shadow_dy: SPACE_8,
+        shadow_alpha: panel_shadow_alpha(mode),
+        pad: ui.Insets.all(SPACE_14),
+        blocks_input: true,
+    })
+    let head = text_style(mut v, p.text_primary.to_ui(), font_heading())
+    let quiet = text_style(mut v, p.text_secondary.to_ui(), font_help())
+    v.col("ready_list", ui.Box { w: .Fixed { pt: WIDTH_READY_LIST }, h: .Hug, gap: SPACE_8, style: panel }) { mut v =>
+        v.text("t", "Ready profiles", head)
+        v.describe_heading()
+        v.text_box("h", READY_HELP, .Fill, .Hug, quiet)
+        for st in s.starters {
+            if !st.is_ready { continue }
+            let is_on = for id in s.ready_on { if id == st.id { break true } } else { false }
+            oc_switch_help_row(mut v, p, st.id, st.name, st.summary, is_on, .ToggleReady { id: st.id.clone() })
+        }
+    }
+    v.describe_dialog()
+}
+
+priv fn draw_device_state(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
+    let head = text_style(mut v, p.text_primary.to_ui(), font_device_state())
+    let quiet = text_style(mut v, p.text_secondary.to_ui(), font_help())
+    let title = match s.layout { .Some(l) if s.connected => "${l.name} found", _ => "Connect your device" }
+    v.col("state", ui.Box { w: .Fixed { pt: WIDTH_PICTURE }, h: .Hug, gap: SPACE_4, align: .Center }) { mut v =>
+        v.text("t", title, head)
+        v.text_box("s", if s.connected { "Connected by USB" } else { "OpenCraft finds it when you connect it. You can also continue now." }, .Hug, .Hug, quiet)
+    }
+    v.describe_live_polite()
+}
+
+pub fn draw_first_start(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {
+    let ground = v.style(ui.Style { bg: .Some(p.stage_top.to_ui()), gradient: .Some(stage_gradient(p)), overlay: true, blocks_input: true })
+    let sheet = oc_floating_panel_style(mut v, p, mode)
+    let left = v.style(ui.Style { bg: .Some(p.glass_card.to_ui()) })
+    let right = v.style(ui.Style { pad: ui.Insets.all(SPACE_28) })
+    let title = text_style(mut v, p.text_primary.to_ui(), font_display())
+    let quiet = text_style(mut v, p.text_secondary.to_ui(), font_help())
+    v.key(.Left, ui.Mods {}, .MoveStarter { dx: -1, dy: 0 })
+    v.key(.Right, ui.Mods {}, .MoveStarter { dx: 1, dy: 0 })
+    v.key(.Up, ui.Mods {}, .MoveStarter { dx: 0, dy: -1 })
+    v.key(.Down, ui.Mods {}, .MoveStarter { dx: 0, dy: 1 })
+    if !s.ready_open { v.key(.Enter, ui.Mods {}, .ApplyStarter) }
+
+    v.col("first_start", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: ground }) { mut v =>
+        v.stack("sheet", ui.Box { w: .Fixed { pt: WIDTH_FIRST_START }, h: .Fixed { pt: HEIGHT_FIRST_START }, style: sheet }) { mut v =>
+            v.row("columns", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("device", ui.Box { w: .Fixed { pt: WIDTH_FIRST_START_LEFT }, h: .Fill, gap: SPACE_24, align: .Center, justify: .Center, style: left }) { mut v =>
+                    draw_device_picture(mut v, s, p)
+                    draw_device_state(mut v, s, p)
+                }
+                oc_divider_v(mut v, p, "line")
+                v.col("choice", ui.Box { w: .Fill, h: .Fill, gap: SPACE_16, justify: .SpaceBetween, style: right }) { mut v =>
+                    v.col("top", ui.Box { w: .Fill, h: .Hug, gap: SPACE_16 }) { mut v =>
+                        v.col("intro", ui.Box { w: .Fill, h: .Hug, gap: SPACE_4 }) { mut v =>
+                            v.text("t", if s.connected { "Your device is ready" } else { "Welcome to OpenCraft" }, title)
+                            v.describe_heading()
+                            v.text("i", INTRO, quiet)
+                        }
+                        v.col("cards", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12 }) { mut v =>
+                            let count = s.starter_count()
+                            for r in 0u64..(count + 1u64) / STARTER_COLUMNS {
+                                v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: SPACE_12 }) { mut v =>
+                                    for i in r * STARTER_COLUMNS..std.num.min((r + 1u64) * STARTER_COLUMNS, count) { draw_starter_card(mut v, s, p, i) }
+                                }
+                            }
+                        }
+                    }
+                    v.col("bottom", ui.Box { w: .Fill, h: .Hug, gap: SPACE_14 }) { mut v =>
+                        if s.permission_note() is .Some(note) {
+                            let box = oc_card_style(mut v, p, false)
+                            v.row("permission", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: box }) { mut v =>
+                                oc_symbol(mut v, "shield", "shield", SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, p.text_secondary.to_ui())
+                                v.text_box("t", note, .Fill, .Hug, quiet)
+                            }
+                        }
+                        v.row("buttons", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                            oc_button(mut v, p, "ready", ready_button_text(s.ready_on.len()), .Standard, true, .ToggleReadyList)
+                            oc_button(mut v, p, "start", "Start", .Primary, s.starter_count() > 0u64, .ApplyStarter)
+                        }
+                    }
+                }
+            }
+            if s.ready_open {
+                let foot = SPACE_28 + HEIGHT_CONTROL + SPACE_8
+                v.col("ready_place", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: WIDTH_FIRST_START_LEFT + SPACE_28, top: 0.0, right: 0.0, bottom: foot, specified: true } }) { mut v =>
+                    draw_ready_list(mut v, s, p, mode)
+                }
+            }
+        }
+    }
 }

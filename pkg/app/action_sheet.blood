@@ -29,6 +29,7 @@ pub fn oc_choice(mut v: ui.View<Msg>, p: Palette, key: str, names: [str], select
                 for i in (r * columns)..((r + 1u64) * columns) {
                     if i < names.len() {
                         oc_segment_btn(mut v, p, "opt_${i}", names[i], selected == .Some(i), on_pick(i))
+                        if selected is .Some(at) { segment_keys(mut v, at, names.len(), on_pick) }
                     } else {
                         v.row("empty", ui.Box { w: .Fill, h: .Hug }) { _ => }
                     }
@@ -38,9 +39,9 @@ pub fn oc_choice(mut v: ui.View<Msg>, p: Palette, key: str, names: [str], select
     }
 }
 
-priv fn row_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+priv fn row_style(mut v: ui.View<Msg>, p: Palette, is_target: bool) -> ui.StyleId {
     v.style(ui.Style {
-        bg: .Some(p.studio_tile.to_ui()),
+        bg: .Some(if is_target { p.accent_tint.to_ui() } else { p.studio_tile.to_ui() }),
         radius: RADIUS_CONTROL,
         corners: .Squircle,
         pad: ui.Insets.xy(SPACE_8, SPACE_4),
@@ -136,6 +137,9 @@ pub fn oc_number(mut v: ui.View<Msg>, s: ViewState, p: Palette, key: str, field:
     }
 }
 
+/// Padding of a row and the space to the next row, in addition to the handle.
+priv const ROW_SPACE: f32 = 12.0
+
 priv fn draw_picked(mut v: ui.View<Msg>, p: Palette, at: ActionPath, key: str, options: [(str, str)], current: str) {
     let names: Vec<str> = []
     let selected: Option<u64> = .None
@@ -151,10 +155,11 @@ priv fn draw_picked(mut v: ui.View<Msg>, p: Palette, at: ActionPath, key: str, o
 /// Row of an action in a list. A click on the text opens its form.
 priv fn draw_action_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath, key: str, index: u64, count: u64, a: oc.engine.Action, mark: Option<str>) {
     let (name, value) = action_name_and_value(s, a)
-    let row = row_style(mut v, p)
+    let row = row_style(mut v, p, s.is_step_target(at, key, index))
     let main = text_style(mut v, p.text_primary.to_ui(), font_label())
     let quiet = text_style(mut v, p.text_secondary.to_ui(), font_caption())
     v.row_ix(index, ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center, style: row }) { mut v =>
+        draw_step_handle(mut v, p, at, key, index, count)
         v.col("text", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
             v.on_click(.EnterAction { step: PathStep.at(key, index) })
             v.text("n", "${index + 1u64}. ${name}", main)
@@ -162,6 +167,26 @@ priv fn draw_action_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Actio
         }
         if mark is .Some(m) { oc_badge(mut v, p, "mark", m) }
         draw_item_buttons(mut v, p, at, key, index, count, PathStep.at(key, index))
+    }
+    on_context_menu(mut v, .Step { at: at.clone(), key: key.clone(), index, count })
+}
+
+/// Handle at the start of a row. A drag moves the row over the other rows of the list.
+priv fn draw_step_handle(mut v: ui.View<Msg>, p: Palette, at: ActionPath, key: str, index: u64, count: u64) {
+    if count < 2u64 { return }
+    v.row("handle", ui.Box { w: .Fixed { pt: SPACE_16 }, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .Center }) { mut v =>
+        oc_name(mut v, "Drag to reorder")
+        v.on_drag(|ev| match ev.kind {
+            .Start => .None,
+            .Move => {
+                let rows = std.f32.round(ev.dy / (ev.rect.h + ROW_SPACE)).to_i64()
+                let over = std.num.clamp(index.to_i64() + rows, 0i64, count.to_i64() - 1i64).to_u64()
+                .Some(Msg.DragStep { at: at.clone(), key: key.clone(), from: index, over })
+            },
+            .End => .Some(.DropStep),
+            .Cancel => .Some(.CancelStepDrag),
+        })
+        oc_symbol(mut v, "s", "line.3.horizontal", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_tertiary.to_ui())
     }
 }
 
@@ -186,11 +211,12 @@ priv fn marked_item(s: ViewState, at: ActionPath, kd: oc.engine.KindDescription,
 }
 
 priv fn draw_function_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: ActionPath, key: str, index: u64, count: u64, f: oc.engine.TurnFunction, is_active: bool) {
-    let row = row_style(mut v, p)
+    let row = row_style(mut v, p, s.is_step_target(at, key, index))
     let quiet = text_style(mut v, p.text_secondary.to_ui(), font_caption())
     let is_pair = turn_pair(.Some(f.left.clone()), .Some(f.right.clone()), s.kinds) is .Some(_)
     v.col_ix(index, ui.Box { w: .Fill, h: .Hug, gap: SPACE_4, style: row }) { mut v =>
         v.row("top", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+            draw_step_handle(mut v, p, at, key, index, count)
             oc_field(mut v, p, "title", "Title of function ${index + 1u64}", f.label.clone() ?? "", |move t| Msg.SetFunctionTitle { at: at.clone(), key: key.clone(), index, text: move t })
             if is_active { oc_badge(mut v, p, "mark", "Active") }
             draw_item_buttons(mut v, p, at, key, index, count, PathStep.turn(key, index, .Pair))
@@ -232,7 +258,7 @@ priv fn draw_runtime_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Ac
     for i in 0u64..shown.len() {
         let place: Option<u64> = for n in 0u64..listed.len() { if listed[n] == shown[i].value { break .Some(n) } } else { .None }
         let label = match place { .Some(n) => "${n + 1u64}. ${shown[i].label}", .None => shown[i].label.clone() }
-        oc_switch_row(mut v, p, s.theme_mode, "v_${i}", label, place is .Some(_), .ToggleListed { at: at.clone(), key: f.key.clone(), value: shown[i].value.clone() })
+        oc_switch_row(mut v, p, "v_${i}", label, place is .Some(_), .ToggleListed { at: at.clone(), key: f.key.clone(), value: shown[i].value.clone() })
     }
 }
 
@@ -258,7 +284,7 @@ priv fn draw_form_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Actio
                 .Some(.Boolean(b)) => b,
                 _ => f.default == .Some(.Boolean(true)),
             }
-            oc_switch_row(mut v, p, s.theme_mode, "toggle", f.label, on, .SetSetting { at: at.clone(), key: key.clone(), value: .Some(.Boolean(!on)) })
+            oc_switch_row(mut v, p, "toggle", f.label, on, .SetSetting { at: at.clone(), key: key.clone(), value: .Some(.Boolean(!on)) })
         },
         .Text => oc_field(mut v, p, "text", f.label, saved, |move t| Msg.TypeSetting { at: at.clone(), key: key.clone(), text: move t }),
         .LongText => {
@@ -298,6 +324,7 @@ priv fn draw_form_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Actio
         .Hotkey => draw_hotkey_field(mut v, s, p, at, key, saved),
         .Path { kind } => {
             v.row("path", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, align: .Center }) { mut v =>
+                if kind is .Application { .. } { if s.app_of_text(saved) is .Some(ap) { draw_app_icon(mut v, s, p, ap.path, ap.name) } }
                 oc_field(mut v, p, "text", f.label, saved, |move t| Msg.TypeSetting { at: at.clone(), key: key.clone(), text: move t })
                 if kind is .Application { .. } {
                     oc_button(mut v, p, "app", "Application…", .Standard, true, .OpenAppPicker { target: .Setting { at: at.clone(), key: key.clone() } })
@@ -323,7 +350,7 @@ priv fn draw_form_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Actio
                 let mark: Option<str> = if marked == .Some(i) { .Some("Next") } else { .None }
                 draw_action_row(mut v, s, p, at, key, i, list.len(), list[i], mark)
             }
-            oc_symbol_label_button(mut v, p, "add", "plus", "Add a step…", .Standard, true, .ChooseActionFor { at: at.child(PathStep.at(key, list.len())) })
+            oc_symbol_label_button(mut v, p, "add", "plus", "Add a step", .Standard, true, .ChooseActionFor { at: at.child(PathStep.at(key, list.len())) })
         },
         .TurnList => {
             let functions = contained_functions(a, key)
@@ -331,7 +358,7 @@ priv fn draw_form_field(mut v: ui.View<Msg>, s: ViewState, p: Palette, at: Actio
             for i in 0u64..functions.len() {
                 draw_function_row(mut v, s, p, at, key, i, functions.len(), functions[i], marked == .Some(i))
             }
-            oc_symbol_label_button(mut v, p, "add", "plus", "Add a function…", .Standard, true, .ChooseActionFor { at: at.child(PathStep.turn(key, functions.len(), .Pair)) })
+            oc_symbol_label_button(mut v, p, "add", "plus", "Add a function", .Standard, true, .ChooseActionFor { at: at.child(PathStep.turn(key, functions.len(), .Pair)) })
         },
     }
 }
@@ -447,8 +474,8 @@ pub fn draw_action_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Th
             v.scroll("form", ui.Box { w: .Fill, h: .Hug, max_h: HEIGHT_SHEET_FORM, gap: SPACE_12 }) { mut v => draw_form(mut v, s, p, at, a) }
             v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
                 if at.steps.is_empty() {
-                    oc_symbol_label_button(mut v, p, "rm", "trash", "Remove", .Destructive, true, .RemoveAction { at: at.clone() })
-                    oc_symbol_label_button(mut v, p, "test", "play.fill", "Test", .Primary, true, .TestAction { control: at.control, gesture: at.gesture })
+                    oc_symbol_label_button(mut v, p, "rm", "trash", "Remove the action", .Destructive, true, .RemoveAction { at: at.clone() })
+                    oc_symbol_label_button(mut v, p, "test", "play.fill", "Test the action", .Primary, true, .TestAction { control: at.control, gesture: at.gesture })
                 }
             }
         } else {

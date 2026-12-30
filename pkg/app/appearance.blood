@@ -100,19 +100,22 @@ pub fn ViewState.set_crop(mut s: ViewState, crop: oc.engine.ImageCrop) {
     s.edit_face(.SetImageCrop { crop: .Some(crop.clamped()) })
 }
 
-/// True if the image of the face has fewer pixels than the display shows with this zoom.
-pub fn ViewState.image_is_small(s: ViewState) -> bool {
-    let .Some(sid) = s.selected_surface else { return false }
-    let .Some(l) = s.layout else { return false }
-    let .Some(surface) = l.surface(sid) else { return false }
+/// Warning if the image of the face has fewer pixels than the display shows with this zoom.
+pub fn ViewState.small_image_text(s: ViewState) -> Option<str> {
+    let .Some(sid) = s.selected_surface else { return .None }
+    let .Some(l) = s.layout else { return .None }
+    let .Some(surface) = l.surface(sid) else { return .None }
     for e in s.surfaces {
         if e.id != sid { continue }
         let size = if s.is_on_face() && e.state.content.on_face is .Some(_) { e.state.on_image_size } else { e.state.image_size }
-        let .Some(px) = size else { return false }
+        let .Some(px) = size else { return .None }
         let zoom = s.shown_crop().zoom.to_u32()
-        return px.0 * 100u32 < surface.width.to_u32() * zoom || px.1 * 100u32 < surface.height.to_u32() * zoom
+        let is_small = px.0 * 100u32 < surface.width.to_u32() * zoom || px.1 * 100u32 < surface.height.to_u32() * zoom
+        if !is_small { return .None }
+        let area = match sid.kind { .KeyFace => "key face", .BarPanel => "bar panel", .Background => "background" }
+        return .Some("This image has ${px.0} × ${px.1} pixels. At ${zoom} % it is smaller than the ${area}, thus it will look soft.")
     }
-    false
+    .None
 }
 
 /// Colour that a picker shows as the current one. `None` is the automatic colour, or no colour.

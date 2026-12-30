@@ -340,6 +340,33 @@ priv fn upload_state_faces(mut s: ViewState, mut sh: ui.Window) -> bool needs { 
     true
 }
 
+/// Upload the pictures of the starter profiles while the first start shows. True if they changed.
+priv fn upload_starter_faces(mut s: ViewState, set: oc.engine.IconSet, mut sh: ui.Window) -> bool needs { ui.WindowHost, oc.engine.TextRenderer } {
+    if s.in_first_start() == !s.starter_faces.is_empty() { return false }
+    if !s.starter_faces.is_empty() {
+        for f in s.starter_faces { for pair in f.pictures { sh.release_image(ui.ImageId { raw: pair.1 }) } }
+        s.starter_faces = []
+        return true
+    }
+    let .Some(layout) = s.layout.clone() else { return false }
+    let all: Vec<StarterFaces> = []
+    for i in 0u64..s.starter_count() {
+        let faces = StarterFaces { starter: i, pictures: [], fills: [] }
+        if try { oc.engine.profile_from_text(s.starters[i].toml_text)? } is .Ok(profile) {
+            let page = profile.pages[profile.first_page()]
+            for face in oc.engine.page_preview(page, profile.default_label_style, layout, set) {
+                let content = page.content(face.0)
+                if content.is_empty() { continue }
+                faces.pictures.push((face.0, sh.upload_image(face.1.pixels.view_of(), face.1.w.to_u64(), face.1.h.to_u64()).raw))
+                if content.base.color is .Some(c) { faces.fills.push((face.0, c)) }
+            }
+        }
+        all.push(move faces)
+    }
+    s.starter_faces = move all
+    true
+}
+
 /// Open the file panel that the window asked for. Its answer is a `ShellEvent.File`.
 priv fn open_pending_panel(mut s: ViewState) needs { oc.sys.Native } {
     let dlg = std.mem.replace(mut s.pending_dialog, .None)
@@ -508,6 +535,7 @@ priv fn run_gui_app(
     state.no_device_mode = no_device
     state.control_socket_path = sock_path.clone()
     state.profiles_dir = profiles_dir.clone()
+    state.profiles_dir_text = with_tilde(profiles_dir, home)
     state.log_path = "${config_dir}/${LOG_FILE_NAME}"
     let notices = "${assets_dir}/../THIRD-PARTY-NOTICES.txt"
     if oc.engine.fs_exists(notices) { state.notices_path = .Some(notices) }
@@ -682,6 +710,7 @@ priv fn run_gui_app(
             if app.icons is .Some(set) {
                 if show_icon_rows(mut app.state, set, scene) { dirty = true }
                 if upload_icons(mut app.state, set, mut sh) { dirty = true }
+                if upload_starter_faces(mut app.state, set, mut sh) { dirty = true }
             }
             if upload_app_icons(mut app.state, mut sh) { dirty = true }
             if app.state.modal == .None && app.state.action_drag is .None { release_icons(mut app.state, mut sh) }
@@ -904,6 +933,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     let set = load_icon_set(assets_dir)
     let _rows = show_icon_rows(mut state, set, scene)
     while upload_icons(mut state, set, mut sh) {}
+    let _starters = upload_starter_faces(mut state, set, mut sh)
     while upload_app_icons(mut state, mut sh) {}
 
     let k1 = scene.step_host_with(state, mut sh, draw)

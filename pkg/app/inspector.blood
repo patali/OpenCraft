@@ -135,21 +135,29 @@ priv fn draw_fill_swatches(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: 
     let current: Option<u32> = match fill { .Some(c) if !oc.engine.is_neutral_fill(c) => .Some(hex_of(c)), _ => .None }
     let is_quick = for hex in quick { if current == .Some(hex) { break true } } else { false }
     v.row("fills", ui.Box { w: .Fill, h: .Hug, gap: z.pt(3.6), align: .Center }) { mut v =>
-        studio_swatch(mut v, p, z, "theme", p.accent.to_ui(), current.is_none(), .PickColour { target: .Fill, hex: .None })
+        studio_swatch(mut v, p, z, "theme", "No fill", p.accent.to_ui(), current.is_none(), .PickColour { target: .Fill, hex: .None })
         for i in 0u64..quick.len() {
-            studio_swatch(mut v, p, z, "q_${i}", sample_color(quick[i]), current == .Some(quick[i]), .PickColour { target: .Fill, hex: .Some(quick[i]) })
+            studio_swatch(mut v, p, z, "q_${i}", "Fill ${rgb_of_hex(quick[i]).to_hex()}", sample_color(quick[i]), current == .Some(quick[i]), .PickColour { target: .Fill, hex: .Some(quick[i]) })
         }
         // The last circle holds any other colour, and opens all colours.
         let other = if !is_quick && current is .Some(hex) { sample_color(hex) } else { p.studio_field.to_ui() }
-        studio_swatch(mut v, p, z, "other", other, current.is_some() && !is_quick, .OpenColourPicker { target: .Fill })
+        studio_swatch(mut v, p, z, "other", "All colours", other, current.is_some() && !is_quick, .OpenColourPicker { target: .Fill })
     }
 }
 
 priv fn draw_gesture_track(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio, cid: oc.core.ControlId) {
     let current = s.edited_gesture(cid)
+    let cards = s.gesture_cards(cid)
+    let at = for i in 0u64..cards.len() { if cards[i].0 == current { break i } } else { 0u64 }
     studio_track(mut v, p, z, "gestures", .Fill) { mut v =>
-        for c in s.gesture_cards(cid) {
+        for c in cards {
             studio_segment(mut v, p, mode, z, "g_${c.0.key()}", c.1, c.0 == current, true, .SelectGesture { gesture: c.0 })
+            segment_keys(mut v, at, cards.len(), |i| Msg.SelectGesture { gesture: cards[i].0 })
+        }
+        // The panel of a knob is below the finger too, so its tap belongs to the knob for the user.
+        if s.panel_of_knob(cid) is .Some(panel) {
+            studio_segment(mut v, p, mode, z, "panel", "Tap ›", false, true, .SelectControl { id: panel })
+            oc_tooltip(mut v, "The tap of ${display_control_label(panel).lower()}")
         }
     }
 }
@@ -236,8 +244,8 @@ priv fn draw_page_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Them
     studio_card(mut v, p, mode, z, "page", "Page ${index + 1u64} of ${s.pages.len()}", .None) { mut v =>
         draw_name_row(mut v, s, p, z, .Page { id: s.active_page_id() }, name)
         card_row(mut v, z, "b") { mut v =>
-            studio_button(mut v, p, z, "back", "‹", .Standard, index > 0u64, .MovePage { from: index, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
-            studio_button(mut v, p, z, "next", "›", .Standard, index + 1u64 < s.pages.len(), .MovePage { from: index, to: index + 1u64 })
+            studio_symbol_button(mut v, p, z, "back", "chevron.left", "Move the page up", index > 0u64, .MovePage { from: index, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
+            studio_symbol_button(mut v, p, z, "next", "chevron.right", "Move the page down", index + 1u64 < s.pages.len(), .MovePage { from: index, to: index + 1u64 })
             studio_button(mut v, p, z, "first", if index == s.first_page { "First" } else { "Make first" }, .Standard, index != s.first_page, .SetFirstPage { index })
             studio_button(mut v, p, z, "copy", "Duplicate", .Standard, true, .DuplicatePage { index })
             studio_button(mut v, p, z, "delete", "Remove…", .Ghost, s.pages.len() > 1u64, .AskRemoval { removal: .Page { id: s.active_page_id() } })
@@ -251,8 +259,8 @@ priv fn draw_folder_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Th
     studio_card(mut v, p, mode, z, "page", "Folder ${index + 1u64} of ${s.folders.len()}", .None) { mut v =>
         draw_name_row(mut v, s, p, z, .Folder { id }, name)
         card_row(mut v, z, "b") { mut v =>
-            studio_button(mut v, p, z, "back", "‹", .Standard, index > 0u64, .MoveFolder { id, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
-            studio_button(mut v, p, z, "next", "›", .Standard, index + 1u64 < s.folders.len(), .MoveFolder { id, to: index + 1u64 })
+            studio_symbol_button(mut v, p, z, "back", "chevron.left", "Move the folder up", index > 0u64, .MoveFolder { id, to: if index > 0u64 { index - 1u64 } else { 0u64 } })
+            studio_symbol_button(mut v, p, z, "next", "chevron.right", "Move the folder down", index + 1u64 < s.folders.len(), .MoveFolder { id, to: index + 1u64 })
             studio_button(mut v, p, z, "copy", "Duplicate", .Standard, true, .DuplicateFolder { id })
             studio_button(mut v, p, z, "delete", "Remove…", .Ghost, true, .AskRemoval { removal: .Folder { id } })
         }
@@ -277,18 +285,23 @@ priv fn draw_page_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: The
     studio_card(mut v, p, mode, z, "background", "Background", .None) { mut v =>
         v.row("fills", ui.Box { w: .Fill, h: z.fixed(CELL_H), align: .Center, justify: .SpaceBetween }) { mut v =>
             for i in 0u64..(FILL_COLOURS.len() - 1u64) {
-                studio_swatch(mut v, p, z, "bg_${i}", sample_color(FILL_COLOURS[i]), current == .Some(FILL_COLOURS[i]), .PickColour { target: .Background, hex: .Some(FILL_COLOURS[i]) })
+                studio_swatch(mut v, p, z, "bg_${i}", "Background ${rgb_of_hex(FILL_COLOURS[i]).to_hex()}", sample_color(FILL_COLOURS[i]), current == .Some(FILL_COLOURS[i]), .PickColour { target: .Background, hex: .Some(FILL_COLOURS[i]) })
             }
             let is_sample = for hex in FILL_COLOURS[0u64..(FILL_COLOURS.len() - 1u64)] { if current == .Some(hex) { break true } } else { false }
             // The last circle holds any other colour, and opens the picker.
             let other = match current { .Some(hex) if !is_sample => sample_color(hex), _ => p.studio_field.to_ui() }
-            studio_swatch(mut v, p, z, "other", other, current is .Some(_) && !is_sample, .OpenColourPicker { target: .Background })
+            studio_swatch(mut v, p, z, "other", "All colours", other, current is .Some(_) && !is_sample, .OpenColourPicker { target: .Background })
         }
         card_row(mut v, z, "b") { mut v =>
             studio_button(mut v, p, z, "image", "Image…", .Standard, true, .PickBackgroundImage)
-            studio_track(mut v, p, z, "fit", .Fill) { mut v =>
-                studio_segment(mut v, p, mode, z, "fill", "Fill", fit == .Fill, true, .SetBackgroundFit { fit: .Fill })
-                studio_segment(mut v, p, mode, z, "fit", "Fit", fit == .Fit, true, .SetBackgroundFit { fit: .Fit })
+            if has_background && current is .None {
+                studio_track(mut v, p, z, "fit", .Fill) { mut v =>
+                    studio_segment(mut v, p, mode, z, "fill", "Fill", fit == .Fill, true, .SetBackgroundFit { fit: .Fill })
+                    studio_segment(mut v, p, mode, z, "fit", "Fit", fit == .Fit, true, .SetBackgroundFit { fit: .Fit })
+                }
+            } else {
+                let quiet = text_style(mut v, p.studio_quiet.to_ui(), z.font(TYPE_SMALL, ui.FACE_REGULAR))
+                v.row("state", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => v.text("t", if has_background { "A colour" } else { "No background" }, quiet) }
             }
             studio_button(mut v, p, z, "clear", "Clear", .Ghost, has_background, .ClearBackground)
         }
@@ -296,6 +309,9 @@ priv fn draw_page_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: The
 
     if s.touch_bar_control() is .Some(cid) { draw_action_card(mut v, s, p, mode, z, cid) }
 }
+
+/// Time without an input that makes the device dark.
+pub fn screen_off_text(minutes: u16) -> str { match minutes { 0u16 => "Never", 1u16 => "1 minute", _ => "${minutes} minutes" } }
 
 priv fn draw_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio) {
     let device = match s.layout { .Some(l) => l.name.clone(), .None => "Device" }
@@ -315,21 +331,25 @@ priv fn draw_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
                     studio_segment(mut v, p, mode, z, "on", "On", ds.haptic, true, if ds.haptic { .Noop } else { .ToggleHaptic })
                     studio_segment(mut v, p, mode, z, "off", "Off", !ds.haptic, true, if ds.haptic { .ToggleHaptic } else { .Noop })
                 }
+                oc_tooltip(mut v, "The device vibrates a little when you operate a control.")
             }
         }
     }
 
-    studio_card(mut v, p, mode, z, "display", "Brightness and sleep", .None) { mut v =>
+    studio_card(mut v, p, mode, z, "display", "Brightness · Screen off after", .None) { mut v =>
         if settings is .Some(ds) {
             studio_slider(mut v, p, z, SLIDER_W, "bright", "Brightness", s.lowest_brightness(), 100u8, ds.brightness) { n => Msg.SetBrightness { value: n } }
             studio_track(mut v, p, z, "sleep", .Fill) { mut v =>
                 let times: [(u16, str); 7] = [(0u16, "Never"), (1u16, "1"), (5u16, "5"), (10u16, "10"), (15u16, "15"), (30u16, "30"), (60u16, "60 min")]
+                let at = for i in 0u64..times.len() { if times[i].0 == ds.screen_off_minutes { break i } } else { 0u64 }
                 for t in times {
                     studio_segment(mut v, p, mode, z, "s_${t.0}", t.1, ds.screen_off_minutes == t.0, true, .SetScreenOff { minutes: t.0 })
+                    segment_keys(mut v, at, times.len(), |i| Msg.SetScreenOff { minutes: times[i].0 })
+                    oc_tooltip(mut v, "Screen off after: ${screen_off_text(t.0)}")
                 }
             }
         } else {
-            v.text("none", "No settings loaded.", quiet)
+            v.text("none", "The device settings are not available yet.", quiet)
         }
     }
 
@@ -346,7 +366,7 @@ priv fn draw_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
                 }
                 v.row("rings", ui.Box { w: .Fill, h: z.fixed(CELL_H), gap: z.pt(10.0), align: .Center }) { mut v =>
                     for k in 0u64..ds.knob_lights.colors.len() {
-                        studio_swatch(mut v, p, z, "k_${k}", engine_color(ds.knob_lights.colors[k]), now == .Colors, .OpenColourPicker { target: .Knob { index: k } })
+                        studio_swatch(mut v, p, z, "k_${k}", "Knob ${k + 1u64} light colour ${ds.knob_lights.colors[k].to_hex()}", engine_color(ds.knob_lights.colors[k]), now == .Colors, .OpenColourPicker { target: .Knob { index: k } })
                     }
                     if now != .Off {
                         studio_slider(mut v, p, z, SLIDER_W_SHORT, "light", "Light", 1u8, 100u8, ds.knob_lights.brightness) { n => Msg.SetKnobLightBrightness { value: n } }
@@ -354,7 +374,7 @@ priv fn draw_device_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: T
                 }
             }
         } else {
-            v.text("none", "No settings loaded.", quiet)
+            v.text("none", "The device settings are not available yet.", quiet)
         }
     }
 }

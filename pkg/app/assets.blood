@@ -59,20 +59,20 @@ priv fn load_starter_file(path: str, id: str, name: str, summary: str, is_ready:
     }
 }
 
-/// Load the 4 starter profiles and 6 ready-made profiles from `assets/`.
+/// The starter profiles in the order of their cards, and then the ready profiles.
 pub fn load_starters(assets_dir: str) -> Vec<StarterOption> needs { std.sys.Fs } {
     let out: Vec<StarterOption> = []
     let specs: [(str, str, str, str, bool); 10] = [
-        ("starters/empty.toml", "empty", "Empty", "Blank layout ready to customize", false),
-        ("starters/everyday-mac.toml", "everyday-mac", "Everyday Mac", "Quick launch, tabs, screenshots, and window controls", false),
-        ("starters/media-and-sound.toml", "media-and-sound", "Media and sound", "Volume, mute, playback, and output switching", false),
-        ("starters/video-calls.toml", "video-calls", "Video calls", "Mic mute, camera, screen share, and quick replies", false),
-        ("ready/final-cut-pro.toml", "final-cut-pro", "Final Cut Pro", "Timeline, blade, playback, and grading", true),
-        ("ready/finder.toml", "finder", "Finder", "File navigation and previews", true),
-        ("ready/keynote.toml", "keynote", "Keynote", "Presentations, slides, and rehearsal", true),
-        ("ready/safari.toml", "safari", "Safari", "Tabs, bookmarks, and reader mode", true),
-        ("ready/xcode.toml", "xcode", "Xcode", "Build, run, debug, and navigation", true),
-        ("ready/zoom.toml", "zoom", "Zoom", "Meeting audio, video, and reactions", true),
+        ("starters/everyday-mac.toml", "everyday-mac", "Everyday Mac", "Apps, web pages, sleep, page change", false),
+        ("starters/media-and-sound.toml", "media-and-sound", "Media and sound", "Play, next track, volume on the knobs", false),
+        ("starters/video-calls.toml", "video-calls", "Video calls", "Mute toggle, camera, leave the call", false),
+        ("starters/empty.toml", "empty", "Empty", "One empty page", false),
+        ("ready/safari.toml", "safari", "Safari", "Tabs, find, and page zoom", true),
+        ("ready/finder.toml", "finder", "Finder", "Files, views, and the sound volume", true),
+        ("ready/zoom.toml", "zoom", "Zoom", "Mute, video, share, and close", true),
+        ("ready/keynote.toml", "keynote", "Keynote", "Play, slides, and the arrow keys", true),
+        ("ready/xcode.toml", "xcode", "Xcode", "Run, test, stop, and the navigators", true),
+        ("ready/final-cut-pro.toml", "final-cut-pro", "Final Cut Pro", "Play, edit, and clip volume", true),
     ]
     for sp in specs {
         if load_starter_file("${assets_dir}/${sp.0}", sp.1, sp.2, sp.3, sp.4) is .Some(opt) {

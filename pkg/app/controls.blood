@@ -350,17 +350,15 @@ pub fn oc_divider_v(mut v: ui.View<Msg>, p: Palette, key: str) {
     v.rect(key, ui.Box { w: .Fixed { pt: WIDTH_BORDER }, h: .Fill, style: st })
 }
 
-/// Cohesive macOS-style pill toggle switch using design tokens (accent fill, white knob).
-pub fn oc_switch_row(
-    mut v: ui.View<Msg>,
-    p: Palette,
-    _mode: ThemeMode,
-    key: str,
-    label: str,
-    checked: bool,
-    move msg: Msg,
-) {
+/// Row with a switch at its end.
+pub fn oc_switch_row(mut v: ui.View<Msg>, p: Palette, key: str, label: str, checked: bool, move msg: Msg) {
+    oc_switch_help_row(mut v, p, key, label, "", checked, move msg)
+}
+
+/// Row with a switch, and a help text below its label.
+pub fn oc_switch_help_row(mut v: ui.View<Msg>, p: Palette, key: str, label: str, help: str, checked: bool, move msg: Msg) {
     let lbl_st = text_style(mut v, p.text_primary.to_ui(), font_label())
+    let help_st = text_style(mut v, p.text_tertiary.to_ui(), font_help())
     let track_st = v.style(ui.Style {
         bg: .Some(if checked { p.accent.to_ui() } else { p.switch_off.to_ui() }),
         corners: .Capsule,
@@ -373,9 +371,12 @@ pub fn oc_switch_row(
         shadow_dy: SPACE_1,
         shadow_alpha: 0.28,
     })
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: HEIGHT_CONTROL }, align: .Center, justify: .SpaceBetween }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Hug, min_h: HEIGHT_CONTROL, gap: SPACE_12, align: .Center }) { mut v =>
         v.on_click(move msg)
-        v.text("lbl", label, lbl_st)
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+            v.text("lbl", label, lbl_st)
+            if !help.is_empty() { v.text_box("help", help, .Fill, .Hug, help_st) }
+        }
         v.row("sw", ui.Box {
             w: .Fixed { pt: SPACE_32 + SPACE_6 },
             h: .Fixed { pt: SPACE_22 },
@@ -386,6 +387,7 @@ pub fn oc_switch_row(
             v.rect("knob", ui.Box { w: .Fixed { pt: SPACE_18 }, h: .Fixed { pt: SPACE_18 }, style: knob_st })
         }
     }
+    v.describe_switch(checked)
 }
 
 /// Styled single-line text input field.
@@ -469,6 +471,13 @@ pub fn oc_segment_btn(
         v.on_click(move msg)
         v.text("lbl", label, lbl_st)
     }
+    v.describe_radio(selected)
+}
+
+/// The arrow keys change the choice while the keyboard is on the segment before this call.
+pub fn segment_keys(mut v: ui.View<Msg>, selected: u64, count: u64, on_pick: |u64| -> Msg) {
+    if selected > 0u64 { v.on_key(.Left, ui.Mods {}, on_pick(selected - 1u64)) }
+    if selected + 1u64 < count { v.on_key(.Right, ui.Mods {}, on_pick(selected + 1u64)) }
 }
 
 /// Wrapped swatch colour grid (`cols` items per row) so palettes never overflow narrow cards/modals.

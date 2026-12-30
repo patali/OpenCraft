@@ -1,14 +1,11 @@
 /// Frosted Liquid Glass Settings modal (`General`, `Shortcuts`, `About`).
 namespace oc.app
 
-/// Names of the action kinds that wait for the Accessibility permission.
-pub fn ViewState.kinds_without_permission(s: ViewState) -> Vec<str> {
+/// Names of the action kinds that need the Accessibility permission, always or for one of their
+/// settings.
+pub fn ViewState.kinds_with_permission(s: ViewState) -> Vec<str> {
     let out: Vec<str> = []
-    for e in s.statuses {
-        if e.status is .NeedsUser { .. } {
-            if s.kind_description(e.kind) is .Some(kd) { out.push(kd.name.clone()) }
-        }
-    }
+    for kd in s.kinds { if kd.needs_accessibility || kd.permission_when is .Some(_) { out.push(kd.name.clone()) } }
     out
 }
 
@@ -29,7 +26,10 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
     v.col("general", ui.Box { w: .Fill, h: .Hug, gap: SPACE_12 }) { mut v =>
         v.col("grp_app", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, style: group_st }) { mut v =>
             v.row("row_app", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("lbl", "Appearance", lbl_st)
+                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                    v.text("lbl", "Appearance", lbl_st)
+                    v.text("help", "System follows the appearance of macOS.", help_st)
+                }
                 v.row("seg", ui.Box { w: .Fixed { pt: WIDTH_TOOLBAR_SEARCH }, h: .Hug, gap: SPACE_2, style: track_st }) { mut v =>
                     oc_segment_btn(mut v, p, "sys", "System", s.shell.appearance == .System, .SetShellAppearance { appearance: .System })
                     oc_segment_btn(mut v, p, "lt", "Light", s.shell.appearance == .Light, .SetShellAppearance { appearance: .Light })
@@ -37,9 +37,9 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
                 }
             }
             oc_divider_h(mut v, p, "d1")
-            oc_switch_row(mut v, p, mode, "show_win", "Show the window at start", s.shell.show_window_at_start, .ToggleShowWindowAtStart)
+            oc_switch_help_row(mut v, p, "show_win", "Show the window at start", "Off: the window opens from the menu bar item", s.shell.show_window_at_start, .ToggleShowWindowAtStart)
             oc_divider_h(mut v, p, "d2")
-            oc_switch_row(mut v, p, mode, "show_dock", "Show the Dock icon", s.shell.show_dock_icon, .ToggleShowDockIcon)
+            oc_switch_help_row(mut v, p, "show_dock", "Show the Dock icon", "Off: OpenCraft is only in the menu bar", s.shell.show_dock_icon, .ToggleShowDockIcon)
             oc_divider_h(mut v, p, "d3")
             if s.login_read_only {
                 v.row("login_ro", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -47,40 +47,53 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
                     v.text("ro", "Unavailable from read-only volume", help_st)
                 }
             } else {
-                oc_switch_row(mut v, p, mode, "start_login", "Start at login", s.start_at_login, .ToggleStartAtLogin)
+                oc_switch_help_row(mut v, p, "start_login", "Start at login", "The device operates after you log in, with no window", s.start_at_login, .ToggleStartAtLogin)
             }
         }
 
         v.col("grp_ctl", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
-            oc_switch_row(mut v, p, mode, "allow_ctl", "Allow control by other programs", s.shell.allow_control, .ToggleAllowControl)
+            oc_switch_help_row(mut v, p, "allow_ctl", "Allow control by other programs", "Programs of this user can read and change the profiles.", s.shell.allow_control, .ToggleAllowControl)
             if s.shell.allow_control {
                 v.text("sock", "Socket: ${s.control_socket_path}", help_st)
             } else {
                 v.text("note", "Off by default. Turn this on to use opencraft ctl or opencraft mcp.", help_st)
             }
             oc_divider_h(mut v, p, "d1")
-            oc_switch_row(mut v, p, mode, "follow", "Change the profile with the front application", s.follow_front, .ToggleFollowFront)
+            oc_switch_help_row(mut v, p, "follow", "Change the profile with the front application", "OpenCraft changes the profile when you go to an application that needs a different profile.", s.follow_front, .ToggleFollowFront)
         }
 
         v.col("grp_mac", ui.Box { w: .Fill, h: .Hug, gap: SPACE_8, style: group_st }) { mut v =>
-            let waiting = s.kinds_without_permission()
+            let is_missing = s.permission_missing()
+            let kinds = s.kinds_with_permission()
             v.row("permission", ui.Box { w: .Fill, h: .Hug, gap: SPACE_10, align: .Center }) { mut v =>
+                oc_symbol(mut v, "shield", if is_missing { "exclamationmark.shield" } else { "checkmark.shield" }, SYMBOL_BOX_MD, SYMBOL_SIZE_MD, 1u8, if is_missing { p.warning.to_ui() } else { p.success.to_ui() })
                 v.col("t", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
-                    v.text("l", "Accessibility permission: ${if waiting.is_empty() { "given" } else { "not given" }}", lbl_st)
-                    if !waiting.is_empty() { v.text_box("h", "Necessary for ${names_text(waiting)}", .Fill, .Hug, help_st) }
+                    v.text("l", "Accessibility permission: ${if is_missing { "not given" } else { "given" }}", lbl_st)
+                    if !kinds.is_empty() { v.text_box("h", "Necessary for ${names_text(kinds)}", .Fill, .Hug, help_st) }
                 }
-                if !waiting.is_empty() { oc_button(mut v, p, "open", "Open System Settings", .Standard, true, .OpenLink { url: LINK_ACCESSIBILITY }) }
+                if is_missing { oc_button(mut v, p, "open", "Open System Settings", .Standard, true, .OpenLink { url: LINK_ACCESSIBILITY }) }
             }
             oc_divider_h(mut v, p, "d1")
-            let files: [(str, str); 2] = [("Profiles folder", s.profiles_dir.clone()), ("Log file", s.log_path.clone())]
+            let files: [(str, str, str); 2] = [("Profiles folder", s.profiles_dir.clone(), s.profiles_dir_text.clone()), ("Log file", s.log_path.clone(), "Attach it when you report a fault")]
             for i in 0u64..2u64 {
                 v.row_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                    v.text("l", files[i].0, lbl_st)
+                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2 }) { mut v =>
+                        v.text("l", files[i].0, lbl_st)
+                        v.text_box("h", files[i].2, .Fill, .Hug, help_st)
+                    }
                     oc_button(mut v, p, "show", "Show in Finder", .Standard, !files[i].1.is_empty(), .ShowFile { path: files[i].1.clone() })
                 }
             }
         }
     }
+}
+
+/// Path with "~" in place of the home folder.
+pub fn with_tilde(path: str, home: str) -> str {
+    if home.is_empty() { return path.clone() }
+    if path == home { return "~" }
+    if !path.starts_with("${home}/") { return path.clone() }
+    "~${path[home.len()..path.len()]}"
 }
 
 priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, p: Palette) {

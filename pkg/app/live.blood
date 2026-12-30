@@ -165,7 +165,7 @@ fn LiveApp.serve_programs(mut a: LiveApp, now_ns: u64) needs {
         a.set_listening()
         a.dirty = true
     }
-    let needs_icons = a.state.modal == .IconPicker || !a.state.wanted_icons().is_empty() || a.state.shell.allow_control
+    let needs_icons = a.state.modal == .IconPicker || a.state.in_first_start() || !a.state.wanted_icons().is_empty() || a.state.shell.allow_control
     if needs_icons && a.icons is .None {
         a.icons = .Some(load_icon_set(a.assets_dir))
     } else if !needs_icons && a.icons is .Some(_) {

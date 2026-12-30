@@ -122,11 +122,14 @@ pub fn ViewState.move_action_drag(mut s: ViewState, x: f32, y: f32) {
     next.x = x
     next.y = y
     next.over = s.control_at(x, y)
-    if next.over is .Some(cid) {
-        let is_group = match s.kind_description(next.kind) { .Some(kd) => kd.knob_group, .None => false }
-        if is_group && cid.kind != .Knob { next.over = .None }
-    }
     s.action_drag = .Some(move next)
+}
+
+/// Name of the card of a gesture: "Press", "Turn" for the two turns together, or "Functions".
+pub fn ViewState.gesture_words(s: ViewState, cid: oc.core.ControlId, gesture: oc.engine.GestureKind) -> str {
+    if s.has_knob_group(cid) { return "Functions" }
+    if is_turn(gesture) && s.joined_turn(cid) is .Some(_) { return "Turn" }
+    gesture_display_name(gesture)
 }
 
 /// Message after an action went to a control.
@@ -145,6 +148,10 @@ pub fn ViewState.drop_action(mut s: ViewState, kind: str, over: Option<oc.core.C
     let .Some(kd) = s.kind_description(kind) else { return }
     let is_group = kd.knob_group
     let has_form = !kd.fields.is_empty()
+    if is_group && cid.kind != .Knob {
+        s.tell("“${kd.name}” is for a knob only")
+        return
+    }
     s.library_for = .None
     s.close_all_modals()
     s.select_control(cid)
@@ -163,7 +170,7 @@ pub fn ViewState.drop_action(mut s: ViewState, kind: str, over: Option<oc.core.C
     s.pending_commands = move kept
     if !parts.is_empty() { queue_at_place(mut s, .Group { name: "Drop Action", commands: move parts }) }
     s.set_open_card(cid, .Some(gesture))
-    s.tell_assigned(cid, kind, if is_group { "Functions" } else if cid.kind == .Knob { "Turn" } else { gesture_display_name(gesture) })
+    s.tell_assigned(cid, kind, s.gesture_words(cid, gesture))
     if has_form && s.modal == .None { s.open_modal(.ActionDetails) }
 }
 

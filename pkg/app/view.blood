@@ -44,7 +44,7 @@ priv fn show_action_sheet(mut s: ViewState) {
 
 /// Set the kind of an action, and show its form if it has one.
 priv fn use_kind(mut s: ViewState, at: ActionPath, kind: str) {
-    let _changed = s.choose_kind(at, kind)
+    if s.choose_kind(at, kind) && at.steps.is_empty() { s.tell_assigned(at.control, kind, s.gesture_words(at.control, at.gesture)) }
     // A knob group and its turns use other cards.
     if at.steps.is_empty() { s.set_open_card(at.control, .Some(at.gesture)) }
     s.sheet_steps = at.steps.clone()
@@ -373,6 +373,11 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
                 s.write_action(at, .Some(with_item_moved(a, key, from, to)), "Move Step")
             }
         },
+        .DragStep { at, key, from, over } => s.step_drag = .Some(StepDrag { at, key, from, over }),
+        .CancelStepDrag => s.step_drag = .None,
+        .DropStep => if std.mem.replace(mut s.step_drag, .None) is .Some(d) {
+            if d.from != d.over { cmds.send(.MoveItem { at: d.at.clone(), key: d.key.clone(), from: d.from, to: d.over }) }
+        },
         .SetFunctionTitle { at, key, index, text } => s.set_function_title(at, key, index, text),
         .SetDirection { at, reversed } => {
             if s.action_of(at) is .Some(a) { s.write_action(at, .Some(with_direction(a, reversed, s.kinds)), "Set Direction") }
@@ -402,6 +407,10 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .TestAction { control, gesture } => {
             let bid = s.active_binding_id(control, gesture)
             s.queue(.TestAction { binding: bid })
+            if s.root_action(control, gesture) is .Some(a) {
+                let kind = match s.kind_description(a.kind) { .Some(kd) => kd.name.clone(), .None => a.kind.clone() }
+                s.tell("Testing “${kind}” of ${display_control_label(control)} for ${s.gesture_words(control, gesture)}")
+            }
         },
 
         // Device settings
@@ -428,8 +437,7 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             s.close_all_modals()
         },
         .PickExportProfile { id, name } => {
-            s.pending_dialog = .ExportProfile { profile: id, default_name: "${name}.opencraft" }
-            s.close_all_modals()
+            s.pending_dialog = .ExportProfile { profile: id, default_name: export_file_name(name) }
         },
 
         // Drag-and-drop & keyboard grid movement
@@ -540,6 +548,7 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         },
         .SetLibraryQuery { text } => s.library_query = text,
         .OpenPalette => {
+            if s.in_first_start() { return move cmds }
             s.close_all_modals()
             s.modal = .Palette
             s.palette_query = ""
@@ -575,7 +584,7 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         },
         .OpenSettings { pane } => {
             s.close_all_modals()
-            s.modal = .Settings
+            s.open_modal(.Settings)
             s.shell.settings_pane = pane
             s.shell_dirty = true
         },
@@ -651,17 +660,35 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             s.close_modal()
         },
         .CloseModal => {
+            if s.modal == .FirstStart {
+                s.ready_open = false
+                return move cmds
+            }
             if s.modal == .ActionLibrary { s.library_for = .None }
             s.close_modal()
         },
 
         // First Start
         .SelectStarter { index } => s.first_start_selected = index,
-        .ApplyStarter => {
-            add_starter(mut s, s.first_start_selected)
-            s.close_all_modals()
+        .MoveStarter { dx, dy } => s.move_starter(dx, dy),
+        .ToggleReadyList => s.ready_open = !s.ready_open,
+        .ToggleReady { id } => {
+            let kept: Vec<str> = []
+            for other in s.ready_on { if other != id { kept.push(other.clone()) } }
+            if kept.len() == s.ready_on.len() { kept.push(id) }
+            s.ready_on = move kept
         },
-        .SkipFirstStart => s.close_all_modals(),
+        .ApplyStarter => if s.modal == .FirstStart {
+            let ready = std.mem.replace(mut s.ready_on, [])
+            // The last profile becomes the active one, so the starter profile comes last.
+            for i in 0u64..s.starters.len() {
+                let is_on = for id in ready { if s.starters[i].id == id { break true } } else { false }
+                if is_on { add_starter(mut s, i) }
+            }
+            add_starter(mut s, s.first_start_selected)
+            s.ready_open = false
+            s.modal = .None
+        },
 
         // Status & lifecycle
         .DismissProblem { index } => s.dismiss_problem(index),
@@ -713,11 +740,9 @@ priv fn ask_setting_file(mut s: ViewState, at: ActionPath, key: str, is_applicat
 priv fn add_starter(mut s: ViewState, index: u64) {
     if index >= s.starters.len() { return }
     let starter = s.starters[index].clone()
-    let parsed = try { oc.engine.profile_from_text(starter.toml_text)? }
-    if parsed is .Ok(prof) {
-        s.queue(.AddStarterProfile { profile: move prof })
-    } else {
-        s.push_problem("OpenCraft cannot read the profile “${starter.name}”.")
+    match try { oc.engine.profile_from_text(starter.toml_text)? } {
+        .Ok(prof) => s.queue(.AddStarterProfile { profile: move prof }),
+        .Err(e) => s.push_problem("OpenCraft cannot read the ${if starter.is_ready { "ready" } else { "starter" }} profile “${starter.name}”: ${e}."),
     }
 }
 

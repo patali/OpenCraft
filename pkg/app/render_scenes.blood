@@ -17,6 +17,13 @@ pub fn ViewState.show_scene(mut s: ViewState, name: str) -> bool {
         "settings-shortcuts" => s.show_settings(.Shortcuts),
         "settings-about" => s.show_settings(.About),
         "first-start" => s.modal = .FirstStart,
+        "first-start-ready" => {
+            s.modal = .FirstStart
+            s.connected = false
+            s.first_start_selected = 2u64
+            s.ready_on = ["safari", "zoom"]
+            s.ready_open = true
+        },
         "ready" => s.modal = .ReadyProfiles,
         "library" => s.modal = .ActionLibrary,
         "style" => s.modal = .KeyDesign,

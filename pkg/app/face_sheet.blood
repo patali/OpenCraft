@@ -43,8 +43,9 @@ priv fn draw_state_faces(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
 priv fn draw_title_tools(mut v: ui.View<Msg>, s: ViewState, p: Palette, face: oc.engine.SurfaceFace) {
     let style = s.shown_title_style()
     v.row("title_head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-        section_label(mut v, p, "t", "Title")
-        oc_button(mut v, p, "reset", "Use the profile style", .Ghost, face.label_style != oc.engine.LabelStyle.empty(), .ResetTitleStyle)
+        let is_own = face.label_style != oc.engine.LabelStyle.empty()
+        section_label(mut v, p, "t", if is_own { "Title · it has its own style" } else { "Title · it follows the profile default" })
+        oc_button(mut v, p, "reset", "Reset to the profile default", .Ghost, is_own, .ResetTitleStyle)
     }
     oc_field(mut v, p, "face_title", "Title", face.label.clone() ?? "", |move t| Msg.SetFaceTitle { text: move t })
     v.row("type", ui.Box { w: .Fill, h: .Hug, gap: SPACE_6, align: .Center }) { mut v =>
@@ -54,6 +55,7 @@ priv fn draw_title_tools(mut v: ui.View<Msg>, s: ViewState, p: Palette, face: oc
         oc_icon_button(mut v, p, "i", "I", style.italic, true, .ToggleFaceItalic)
         oc_icon_button(mut v, p, "u", "U", style.underline, true, .ToggleFaceUnderline)
     }
+    if s.font_is_missing(style.font) { oc_note(mut v, p, "missing", MISSING_FONT) }
     draw_position_track(mut v, p, position_index(style.position)) { i => Msg.SetTitlePosition { position: position_at(i) } }
 }
 
@@ -75,7 +77,7 @@ priv fn draw_image_tools(mut v: ui.View<Msg>, s: ViewState, p: Palette) {
         for m in moves { oc_symbol_button(mut v, p, m.0, m.1, 2u8, "Move the image ${m.0}", .MoveImage { dx: m.2, dy: m.3 }) }
         oc_button(mut v, p, "reset", "Reset", .Ghost, !crop.is_fit(), .ResetImage)
     }
-    if s.image_is_small() { oc_note(mut v, p, "small", "The image is smaller than the display. It can look soft.") }
+    if s.small_image_text() is .Some(text) { oc_note(mut v, p, "small", text) }
 }
 
 pub fn draw_face_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode) {

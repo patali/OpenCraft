@@ -97,6 +97,31 @@ priv fn colour_words(target: ColourTarget) -> (str, str) {
     }
 }
 
+/// Circle that chooses a colour. `None` is a circle with a line through it.
+pub fn draw_colour_circle(mut v: ui.View<Msg>, p: Palette, key: str, hex: Option<u32>, is_on: bool, name: str, move msg: Msg) {
+    let ring = v.style(ui.Style {
+        border: .Some(if is_on { p.accent_line.to_ui() } else { p.transparent.to_ui() }),
+        hover_border: .Some(if is_on { p.accent_line.to_ui() } else { p.studio_quiet.to_ui() }),
+        border_w: WIDTH_OUTLINE,
+        corners: .Circle,
+    })
+    let disc = v.style(ui.Style {
+        bg: .Some(match hex { .Some(h) => sample_color(h), .None => p.studio_tile.to_ui() }),
+        border: .Some(p.studio_field_line.to_ui()),
+        border_w: HAIRLINE,
+        corners: .Circle,
+    })
+    let side = WIDTH_COLOUR_CIRCLE + 2.0 * SPACE_3
+    v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: ring }) { mut v =>
+        v.on_click(move msg)
+        oc_name(mut v, name)
+        v.row("disc", ui.Box { w: .Fixed { pt: WIDTH_COLOUR_CIRCLE }, h: .Fixed { pt: WIDTH_COLOUR_CIRCLE }, align: .Center, justify: .Center, style: disc }) { mut v =>
+            if hex is .None { oc_symbol(mut v, "none", "line.diagonal", SYMBOL_BOX_SM, SYMBOL_SIZE_SM, 1u8, p.text_tertiary.to_ui()) }
+        }
+    }
+    v.describe_radio(is_on)
+}
+
 /// Sample and hexadecimal text of a colour, and a button that opens the picker.
 pub fn draw_colour_row(mut v: ui.View<Msg>, s: ViewState, p: Palette, key: str, target: ColourTarget, none: str) {
     let colour = s.current_colour(target)
@@ -432,7 +457,7 @@ pub fn draw_profile_switcher(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode
                 }
                 oc_note(mut v, p, "cause", s.cause_text())
                 oc_divider_h(mut v, p, "pd")
-                oc_switch_row(mut v, p, mode, "follow_sw", "Auto-switch with active app", s.follow_front, .ToggleFollowFront)
+                oc_switch_row(mut v, p, "follow_sw", "Auto-switch with active app", s.follow_front, .ToggleFollowFront)
             }
 
             // Folders quick chips

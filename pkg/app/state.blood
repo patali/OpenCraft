@@ -68,6 +68,8 @@ pub struct ProfilePages { profile: str, names: Vec<str>, first: u64 }
 /// Values of a field that only the handler of the action knows.
 pub struct RuntimeChoices { id: u64, kind: str, field: str, options: Option<Vec<oc.engine.ChoiceOption>> }
 
+pub struct StepDrag { at: ActionPath, key: str, from: u64, over: u64 }
+
 /// Work of `update` that needs macOS. The loop of the application does it.
 pub enum HostRequest {
     /// Remember that the newest copy is the copy of a control.
@@ -164,6 +166,13 @@ pub struct StarterOption {
     summary: str,
     toml_text: str,
     is_ready: bool,
+}
+
+/// Pictures and fill colours of the first page of a starter profile.
+pub struct StarterFaces {
+    starter: u64,
+    pictures: Vec<(oc.core.SurfaceId, u32)>,
+    fills: Vec<(oc.core.SurfaceId, oc.engine.Color)>,
 }
 
 /// Entry stored for an installed macOS application in the Application picker.
@@ -284,6 +293,8 @@ pub struct ViewState {
     /// Change count of the pasteboard at the last copy of a control.
     control_copy_change: Option<i64> = .None,
     profiles_dir: str = "",
+    /// The same folder with "~" for the home folder, as the settings show it.
+    profiles_dir_text: str = "",
     log_path: str = "",
     notices_path: Option<str> = .None,
 
@@ -305,6 +316,11 @@ pub struct ViewState {
     installed_apps: Vec<InstalledApp> = [],
     apps_loaded: bool = false,
     first_start_selected: u64 = 0u64,
+    /// Ready profiles that the start adds, and their open list.
+    ready_on: Vec<str> = [],
+    ready_open: bool = false,
+    /// Faces of the first page of each starter profile, while the first start shows.
+    starter_faces: Vec<StarterFaces> = [],
 
     // Commands produced by `update` to be executed on the live engine loop.
     pending_commands: Vec<oc.engine.Command> = [],
@@ -337,6 +353,8 @@ pub struct ViewState {
     view_size: ui.Size = ui.Size { w: 0.0, h: 0.0 },
     drag_target_control: Option<oc.core.ControlId> = .None,
     action_drag: Option<ActionDrag> = .None,
+    /// List of steps, the step in the drag, and its place now.
+    step_drag: Option<StepDrag> = .None,
     drag_page: Option<u64> = .None,
     drag_target_page: Option<u64> = .None,
 }
@@ -353,6 +371,18 @@ pub fn ViewState.new() -> ViewState {
 pub fn ViewState.tell(mut s: ViewState, text: str) {
     s.status_message = .Some(text.clone())
     s.message_count += 1u64
+}
+
+/// True if a step in a drag goes to this place of its list.
+pub fn ViewState.is_step_target(s: ViewState, at: ActionPath, key: str, index: u64) -> bool {
+    match s.step_drag { .Some(d) => d.at == at && d.key == key && d.over == index && d.from != index, .None => false }
+}
+
+/// The bar panel that shows the feedback of a knob.
+pub fn ViewState.panel_of_knob(s: ViewState, cid: oc.core.ControlId) -> Option<oc.core.ControlId> {
+    if cid.kind != .Knob { return .None }
+    let .Some(cl) = s.control_layout(cid) else { return .None }
+    match cl.feedback_surface { .Some(surface) => s.control_of_surface(surface), .None => .None }
 }
 
 /// The panel that shows the state of the selected knob.
@@ -434,8 +464,21 @@ pub fn ViewState.close_modal(mut s: ViewState) {
 }
 
 pub fn ViewState.close_all_modals(mut s: ViewState) {
-    s.modal = .None
+    // The first start ends only with a profile.
+    s.modal = if s.in_first_start() { .FirstStart } else { .None }
     s.modal_below.clear()
+}
+
+priv fn ViewState.shows_profile_sheet(s: ViewState) -> bool {
+    if s.modal == .ProfileSheet { return true }
+    for m in s.modal_below { if m == .ProfileSheet { return true } }
+    false
+}
+
+pub fn ViewState.in_first_start(s: ViewState) -> bool {
+    if s.modal == .FirstStart { return true }
+    for m in s.modal_below { if m == .FirstStart { return true } }
+    false
 }
 
 /// Edited face of a control with two states is the On face.
@@ -835,7 +878,7 @@ pub fn ViewState.use_chosen_file(mut s: ViewState, move dlg: PendingDialog, move
 
 pub fn ViewState.link_application(mut s: ViewState, profile: str, name: str, bundle_id: str) {
     if !oc.engine.valid_bundle_id(bundle_id) {
-        s.push_problem("OpenCraft cannot link this application, because it has no bundle identifier.")
+        s.push_problem("OpenCraft did not add the link, because the application has no bundle identifier.")
         return
     }
     s.queue(.LinkApplication { profile: profile.clone(), link: oc.engine.ApplicationLink { bundle_id: bundle_id.clone(), name: name.clone() } })
@@ -961,9 +1004,13 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
                 s.epoch += 1u64
                 s.pages_hidden = false
             }
-            let is_new = s.active_profile != .Some(active.clone())
-            if is_new { s.read_profile(active) }
+            // An undo can change the default title style, which this event does not contain.
+            s.read_profile(active)
             s.profiles = move profiles
+            if s.shows_profile_sheet() {
+                let id = s.modal_target_profile.clone()
+                if s.profile_entry(id) is .None { s.close_all_modals() } else if id != active { s.read_profile(id) }
+            }
             s.active_profile = .Some(move active)
             s.default_profile = .Some(move default)
             s.cause = cause
@@ -1039,10 +1086,13 @@ pub fn ViewState.apply_event(mut s: ViewState, move ev: oc.engine.Event, now_ns:
             }
         },
         .Counters(_) => {},
-        .ProfileExported { profile: _, path } => s.tell("The profile is in ${path}"),
+        .ProfileExported { profile, path } => if s.name_of(.Profile { id: profile }) is .Some(name) {
+            let parts = path.split("/")
+            s.tell("“${name}” is in the file “${parts[parts.len() - 1u64]}”")
+        },
         .ProfileImported { profile } => {
             let name = for pe in s.profiles { if pe.id == profile { break pe.name.clone() } } else { profile }
-            s.tell("OpenCraft imported the profile “${name}”")
+            s.tell("The profile “${name}” is imported, and it is on the device")
         },
     }
 }

@@ -123,6 +123,9 @@ pub enum Msg {
     TypeNumber { at: ActionPath, key: str, text: str },
     /// Add a value to a list of choices, or remove it.
     ToggleListed { at: ActionPath, key: str, value: str },
+    DragStep { at: ActionPath, key: str, from: u64, over: u64 },
+    DropStep,
+    CancelStepDrag,
     MoveItem { at: ActionPath, key: str, from: u64, to: u64 },
     SetFunctionTitle { at: ActionPath, key: str, index: u64, text: str },
     SetDirection { at: ActionPath, reversed: bool },
@@ -223,8 +226,10 @@ pub enum Msg {
 
     // First Start
     SelectStarter { index: u64 },
+    MoveStarter { dx: i64, dy: i64 },
+    ToggleReadyList,
+    ToggleReady { id: str },
     ApplyStarter,
-    SkipFirstStart,
 
     // Status & lifecycle
     DismissProblem { index: u64 },
