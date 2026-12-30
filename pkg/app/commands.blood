@@ -80,7 +80,7 @@ pub fn ViewState.commands(s: ViewState) -> Vec<AppCommand> {
         c.push(AppCommand.new("Choose an action…", "sparkles", "", .OpenSheet { sheet: .ActionLibrary }))
         if s.selected_surface is .Some(_) { c.push(AppCommand.new("Appearance…", "paintbrush", "", .OpenSheet { sheet: .KeyDesign })) }
         let g = s.edited_gesture(cid)
-        if s.root_action(cid, g) is .Some(_) { c.push(AppCommand.new("Test the action", "play", "", .TestAction { control: cid, gesture: g })) }
+        if s.can_test(cid, g) { c.push(AppCommand.new("Test the action", "play", "", .TestAction { control: cid, gesture: g })) }
     }
     if !s.location.open.is_empty() { c.push(AppCommand.new("Close the folder", "folder", "", .CloseFolder)) }
     c.push(AppCommand.new("Add a folder", "folder", "", .AddFolder))

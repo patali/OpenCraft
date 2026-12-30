@@ -33,6 +33,8 @@ pub enum Removal {
 /// User or shell interaction dispatched through `update(mut s, move msg, mut cmds)`.
 pub enum Msg {
     Noop,
+    /// Return in a text field: the text field keeps the keyboard, and its step of the history ends.
+    EndTyping,
 
     // Selection & layout navigation
     SelectControl { id: oc.core.ControlId },

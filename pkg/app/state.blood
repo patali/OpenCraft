@@ -575,6 +575,11 @@ pub fn ViewState.binding_for(s: ViewState, bid: oc.engine.BindingId) -> Option<v
     .None
 }
 
+/// True if the gesture has an action that OpenCraft can run now.
+pub fn ViewState.can_test(s: ViewState, cid: oc.core.ControlId, g: oc.engine.GestureKind) -> bool {
+    match s.binding_for(s.active_binding_id(cid, g)) { .Some(bs) => bs.action is .Some(_) && bs.available, .None => false }
+}
+
 pub fn ViewState.active_binding_id(s: ViewState, cid: oc.core.ControlId, g: oc.engine.GestureKind) -> oc.engine.BindingId {
     oc.engine.BindingId {
         page: s.location.page,

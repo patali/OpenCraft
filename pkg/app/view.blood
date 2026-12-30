@@ -94,7 +94,7 @@ priv fn keep_draft(mut s: ViewState, text: str) {
 
 priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
-        .Noop => {},
+        .Noop | .EndTyping => {},
 
         // Selection & layout
         .SelectControl { id } => {
@@ -376,7 +376,7 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .DragStep { at, key, from, over } => s.step_drag = .Some(StepDrag { at, key, from, over }),
         .CancelStepDrag => s.step_drag = .None,
         .DropStep => if std.mem.replace(mut s.step_drag, .None) is .Some(d) {
-            if d.from != d.over { cmds.send(.MoveItem { at: d.at.clone(), key: d.key.clone(), from: d.from, to: d.over }) }
+            if d.from != d.over { return apply_msg(mut s, .MoveItem { at: d.at.clone(), key: d.key.clone(), from: d.from, to: d.over }, move cmds) }
         },
         .SetFunctionTitle { at, key, index, text } => s.set_function_title(at, key, index, text),
         .SetDirection { at, reversed } => {
@@ -796,6 +796,8 @@ pub fn draw(s: ViewState, mut v: ui.View<Msg>) {
             v.key(.Down, ui.Mods {}, .PickerMove { delta: 1 })
             v.key(.Enter, ui.Mods {}, .PickerAccept)
         }
+        // The next letter then starts a new step of the history.
+        if s.typed_field is .Some(_) && s.modal != .ProfileSheet { v.key(.Enter, ui.Mods {}, .EndTyping) }
         v.key(.Escape, ui.Mods {}, .CloseModal)
 
         draw_canvas(mut v, s, p, mode, z)

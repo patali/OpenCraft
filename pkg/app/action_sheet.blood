@@ -475,7 +475,9 @@ pub fn draw_action_sheet(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Th
             v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
                 if at.steps.is_empty() {
                     oc_symbol_label_button(mut v, p, "rm", "trash", "Remove the action", .Destructive, true, .RemoveAction { at: at.clone() })
-                    oc_symbol_label_button(mut v, p, "test", "play.fill", "Test the action", .Primary, true, .TestAction { control: at.control, gesture: at.gesture })
+                    if s.can_test(at.control, at.gesture) {
+                        oc_symbol_label_button(mut v, p, "test", "play.fill", "Test the action", .Primary, true, .TestAction { control: at.control, gesture: at.gesture })
+                    }
                 }
             }
         } else {

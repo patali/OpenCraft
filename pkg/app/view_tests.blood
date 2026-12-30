@@ -242,6 +242,14 @@ test "no literal ui.Color constructors exist outside theme.blood" {
             "pkg/app/face_sheet.blood",
             "pkg/app/profile_sheet.blood",
             "pkg/app/view.blood",
+            "pkg/app/names.blood",
+            "pkg/app/commands.blood",
+            "pkg/app/clipboard.blood",
+            "pkg/app/status_line.blood",
+            "pkg/app/menus.blood",
+            "pkg/app/tooltip.blood",
+            "pkg/app/icons.blood",
+            "pkg/app/permission_sheet.blood",
         ]
         for path in files {
             let text = std.sys.Fs.read_text(path)?
@@ -347,4 +355,165 @@ test "the action line of the card shows a long value in one line" {
     let cut = shortened("https://example.com/a/very/long/path", ACTION_LINE_MAX)
     assert cut.starts_with("https://example.com")
     assert cut.ends_with("…")
+}
+
+priv fn press_enter(mut scene: ui.Scene<Msg>, mut s: ViewState) {
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, update)
+}
+
+test "Return in the title ends its step of the history and keeps the keyboard there" {
+    let s = make_sample_state()
+    s.select_control(oc.core.ControlId.new(.Key, 2u8))
+    let .Some(sid) = s.selected_surface else { assert false; return }
+    s.apply_event(.Surface(oc.engine.SurfaceState {
+        id: sid,
+        content: oc.engine.SurfaceContent.empty(),
+        image: image.Image { w: 1u32, h: 1u32, pixels: [0u8, 0u8, 0u8, 255u8] },
+        image_size: .None,
+        on_image_size: .None,
+        states: .None,
+    }), 100u64)
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let field = ui.key("root").child("shell").child("studio").child("foot").child("cards").child("appearance").child("body").child("r").child("c").child("title").child("face_title")
+    scene.input_with(mut s, .Focus { id: field }, draw, update)
+    assert scene.focused() == field
+    s.pending_commands.clear()
+    scene.input_with(mut s, .Commit { text: "A" }, draw, update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    press_enter(mut scene, mut s)
+    scene.input_with(mut s, .Commit { text: "B" }, draw, update)
+    assert scene.focused() == field
+    let marks: Vec<bool> = []
+    for c in s.pending_commands { match c { .StartTextEdit => marks.push(true), .EndTextEdit => marks.push(false), _ => {} } }
+    assert marks == [true, false, true]
+}
+
+priv fn starter(id: str, is_ready: bool) -> StarterOption {
+    StarterOption { id: id.clone(), name: id.clone(), summary: "", toml_text: "schema_version = 8\nname = \"${id}\"\nmodel = \"n4-pro\"\n\n[[pages]]\nid = \"967694aa888a3f55\"\nname = \"One\"\n", is_ready }
+}
+
+test "the arrows stay in the grid of the starter profiles, and the starter comes after the ready profiles" {
+    let s = make_sample_state()
+    s.starters = [starter("a", false), starter("b", false), starter("c", false), starter("d", false), starter("r1", true), starter("r2", true)]
+    s.modal = .FirstStart
+    assert s.starter_count() == 4u64
+    s.move_starter(-1i64, 0i64)
+    s.move_starter(0i64, -1i64)
+    assert s.first_start_selected == 0u64
+    s.move_starter(1i64, 0i64)
+    s.move_starter(1i64, 0i64)
+    assert s.first_start_selected == 1u64
+    s.move_starter(0i64, 1i64)
+    s.move_starter(0i64, 1i64)
+    assert s.first_start_selected == 3u64
+
+    send(mut s, .ToggleReadyList)
+    s.move_starter(0i64, -1i64)
+    assert s.first_start_selected == 3u64
+    send(mut s, .ToggleReady { id: "r2" })
+    send(mut s, .ToggleReady { id: "r1" })
+    send(mut s, .ToggleReady { id: "r1" })
+    s.pending_commands.clear()
+    send(mut s, .ApplyStarter)
+    assert s.modal == .None
+    let names = ""
+    for c in s.pending_commands { if c is .AddStarterProfile { profile } { names = "${names} ${profile.name}" } }
+    assert names == " r2 d"
+}
+
+test "the first start names the actions that always need the permission" {
+    let s = state_with_real_kinds()
+    assert s.permission_note() is .None
+    s.apply_event(.Status { kind: oc.actions.KIND_HOTKEY.clone(), status: .NeedsUser { text: "t", button: "b" } }, 100u64)
+    let .Some(note) = s.permission_note() else { assert false; return }
+    assert note.contains("Send a hotkey")
+    assert note.contains("Accessibility permission")
+    assert !note.contains("Mac system function")
+    assert ready_button_text(0u64) == "Ready profiles…"
+    assert ready_button_text(1u64) == "1 ready profile…"
+    assert ready_button_text(3u64) == "3 ready profiles…"
+}
+
+test "the window asks for the permission one time, also for an action in a list" {
+    let s = state_with_real_kinds()
+    s.apply_event(.Status { kind: oc.actions.KIND_HOTKEY.clone(), status: .NeedsUser { text: "t", button: "b" } }, 100u64)
+    s.select_control(TEST_KEY)
+    send(mut s, .AssignAction { control: TEST_KEY, gesture: .Press, kind: oc.actions.KIND_OPEN_URL })
+    assert s.modal != .Permission
+    let list = oc.engine.Action.with_settings(oc.actions.KIND_SEQUENCE.clone(), [
+        ("actions", oc.engine.action_list_to_value([oc.engine.Action.new(oc.actions.KIND_HOTKEY.clone())])),
+    ])
+    let first = s.pending_commands.len()
+    s.write_root(TEST_KEY, .Press, .Some(list.clone()), "Set Action")
+    s.ask_permission(first)
+    assert s.modal == .Permission
+    assert s.permission_kind == "Send a hotkey"
+    send(mut s, .ClosePermission { opens_settings: false })
+    let again = s.pending_commands.len()
+    s.write_root(TEST_KEY, .Release, .Some(move list), "Set Action")
+    s.ask_permission(again)
+    assert s.modal != .Permission
+}
+
+test "the name of a control shows after the pointer rests on it" {
+    let s = make_sample_state()
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let gear = ui.key("root").child("shell").child("studio").child("toolbar").child("end").child("settings")
+    let .Some(r) = scene.rect_of(gear) else { assert false; return }
+    scene.input_with(mut s, .Move { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, draw, update)
+    let hover = Hover {}
+    let _ = hover.show_name(scene, mut s, 1_000u64)
+    assert !hover.show_name(scene, mut s, TOOLTIP_DELAY_NS)
+    assert s.tooltip is .None
+    assert hover.show_name(scene, mut s, TOOLTIP_DELAY_NS + 1_000u64)
+    let .Some(tip) = s.tooltip else { assert false; return }
+    assert tip.text.contains("Settings")
+    send(mut s, .ToggleInspector)
+    assert s.tooltip is .None
+}
+
+test "the status line tells the last input, and its time when it is old" {
+    let li = LastInput { control: oc.core.ControlId.new(.Knob, 1u8), gesture_name: "turn right", count: 3u32, at_ns: 0u64, clock: "10:15", is_old: false }
+    assert input_text(li) == "Knob 1 · Turn right × 3 · now"
+    li.count = 1u32
+    li.is_old = true
+    assert input_text(li) == "Knob 1 · Turn right · 10:15"
+}
+
+test "the help line follows the drag, the selection and the open folder" {
+    let s = make_sample_state()
+    s.select_control(oc.core.ControlId.new(.Key, 1u8))
+    let normal = s.help_text()
+    send(mut s, .DragActionStart { kind: "open_app" })
+    assert s.help_text().contains("Drop on a key, a bar panel or a knob")
+    send(mut s, .DragActionCancel)
+    assert s.help_text() == normal
+    send(mut s, .SelectPage)
+    s.location = oc.engine.Location { page: 0u64, open: [10u64] }
+    assert s.help_text().contains("“Home”")
+    assert s.help_text().contains("no Back key")
+}
+
+test "the icon picker has the groups of the icons, a search and the newest icons" {
+    provide { std.sys.Host } {
+        let set = oc.engine.IconSet.parse(std.sys.Fs.read_text("assets/lucide.tsv")?)
+        let (all, count) = icon_rows(set, false, "", [])
+        assert count == set.icons.len()
+        assert all[0u64] is .Title(_)
+        let shown = 0u64
+        for row in all { if row is .Icons(names) { assert names.len() <= ICON_GRID_COLUMNS; shown += names.len() } }
+        assert shown == count
+        let (found, n) = icon_rows(set, false, "globe", [])
+        assert n > 0u64 && n < count
+        assert found[0u64] is .Icons(_)
+        let (recent, r) = icon_rows(set, true, "", ["mic", "not-an-icon", "globe"])
+        assert r == 2u64
+        assert recent == [IconRow.Icons(["mic", "globe"])]
+        assert icon_count_text(1u64) == "1 icon"
+        assert icon_count_text(1_018u64) == "1,018 icons"
+    }
 }

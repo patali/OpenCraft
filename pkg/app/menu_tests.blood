@@ -1,0 +1,163 @@
+/// Tests of the menus, the names, and the profile sheet.
+namespace oc.app
+
+priv fn row_of(m: PopupMenu, title: str) -> Option<str> {
+    for r in m.rows { if r.starts_with("item\t${title}\t") { return .Some(r.clone()) } }
+    .None
+}
+
+priv fn can_click(m: PopupMenu, title: str) -> bool {
+    match row_of(m, title) { .Some(r) => r.contains("\trow "), .None => false }
+}
+
+test "the menu of a control has only the commands that it can do" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    let empty = popup_menu_of(s, .Control { id: TEST_KEY }, false)
+    assert can_click(empty, "Copy")
+    assert !can_click(empty, "Paste") && !can_click(empty, "Clear")
+    assert can_click(empty, "Copy to All Pages")
+    // A knob has no picture, so an image of the pasteboard does not go there.
+    assert can_click(popup_menu_of(s, .Control { id: TEST_KEY }, true), "Paste")
+    assert !can_click(popup_menu_of(s, .Control { id: TEST_KNOB }, true), "Paste")
+
+    bind(mut s, TEST_KEY, .Press, oc.engine.Action.new(oc.actions.KIND_CLOSE_FOLDER.clone()))
+    s.clipboard_kind = .Some(.Key)
+    s.location = oc.engine.Location { page: 0u64, open: [10u64] }
+    bind(mut s, TEST_KEY, .Press, oc.engine.Action.new(oc.actions.KIND_CLOSE_FOLDER.clone()))
+    let in_folder = popup_menu_of(s, .Control { id: TEST_KEY }, false)
+    assert can_click(in_folder, "Paste") && can_click(in_folder, "Clear")
+    assert !can_click(in_folder, "Copy to All Pages")
+}
+
+test "the menus of a page and a profile stop at the ends of the list" {
+    let s = make_sample_state()
+    let first = popup_menu_of(s, .Page { index: 0u64 }, false)
+    assert !can_click(first, "Move Up") && can_click(first, "Move Down")
+    assert !can_click(first, "Show First")
+    let last = popup_menu_of(s, .Page { index: 1u64 }, false)
+    assert can_click(last, "Move Up") && !can_click(last, "Move Down")
+    assert can_click(last, "Remove “Media”…")
+    assert can_click(popup_menu_of(s, .Profile { id: "work" }, false), "Remove “Work”…")
+
+    s.pages = ["Home"]
+    s.page_ids = [1u64]
+    s.profiles = [oc.engine.ProfileEntry.empty("default", "Everyday")]
+    assert !can_click(popup_menu_of(s, .Page { index: 0u64 }, false), "Remove “Home”…")
+    assert !can_click(popup_menu_of(s, .Profile { id: "default" }, false), "Remove “Everyday”…")
+}
+
+test "each row of a menu gives the message at its number" {
+    let s = make_sample_state()
+    let m = popup_menu_of(s, .NewProfile, false)
+    assert m.msgs.len() == 2u64 + READY_PROFILES.len()
+    let next = 0u64
+    for r in m.rows {
+        if r.ends_with("\trow ${next}") { next += 1u64 }
+    }
+    assert next == m.msgs.len()
+    assert m.msgs[1u64] is .PickImportProfile
+    assert m.msgs[2u64] is .AddReadyProfile { id: _ }
+}
+
+test "the Edit menu names the step, and Clear needs a control with content" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    assert !app_menu_state(s).edit.contains("command clear")
+    bind(mut s, TEST_KEY, .Press, oc.engine.Action.new(oc.actions.KIND_CLOSE_FOLDER.clone()))
+    assert app_menu_state(s).edit.contains("command clear")
+    s.undo_label = .Some("Set Action")
+    assert app_menu_state(s).undo == "Set Action"
+    s.open_modal(.Settings)
+    assert !app_menu_state(s).edit.contains("command clear")
+    assert app_menu_state(s).view.contains("Show Sidebar")
+    assert command_msg("clear") is .Some(.ClearControl)
+    assert command_msg("other") is .None
+}
+
+test "a new name is saved by Return and by a click outside, and Escape keeps the old name" {
+    let s = make_sample_state()
+    s.pending_commands.clear()
+    let page: Named = .Page { id: 2u64 }
+    send(mut s, .StartName { item: page.clone(), place: .Sidebar })
+    assert s.shell.panes.sidebar_visible
+    assert s.editing_name(page, .Sidebar)
+    type_name(mut s, "Music")
+    send(mut s, .CancelName)
+    assert s.pending_commands.is_empty() && s.name_edit is .None
+
+    send(mut s, .StartName { item: page.clone(), place: .Sidebar })
+    type_name(mut s, " Music ")
+    send(mut s, .ConfirmName)
+    assert last_commands(s)[0u64] == .RenamePage { page: 1u64, name: "Music" }
+
+    s.pending_commands.clear()
+    send(mut s, .StartName { item: page.clone(), place: .Sidebar })
+    type_name(mut s, "  ")
+    send(mut s, .ConfirmName)
+    assert s.pending_commands.is_empty()
+
+    send(mut s, .StartName { item: .NewProfile, place: .Sidebar })
+    type_name(mut s, "Editing")
+    send(mut s, .SelectPage)
+    assert last_commands(s)[0u64] == .AddProfile { name: "Editing", copy_of: .None }
+}
+
+priv fn type_name(mut s: ViewState, name: str) {
+    let .Some(edit) = std.mem.replace(mut s.name_edit, .None) else { return }
+    edit.field.set(name)
+    s.name_edit = .Some(move edit)
+}
+
+test "an exported file has the name of the profile without the letters of a path" {
+    assert export_file_name("Work") == "Work.opencraft"
+    assert export_file_name("A/B: C") == "A-B- C.opencraft"
+    assert export_file_name("..hidden") == "hidden.opencraft"
+    assert export_file_name(" . ") == "Profile.opencraft"
+}
+
+test "a dragged step goes to the place where the user drops it" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    let steps = [oc.engine.Action.new(oc.actions.KIND_CLOSE_FOLDER.clone()), oc.engine.Action.new(oc.actions.KIND_SCREEN_OFF.clone()), oc.engine.Action.new(oc.actions.KIND_CLOCK.clone())]
+    bind(mut s, TEST_KEY, .Press, oc.engine.Action.with_settings(oc.actions.KIND_SEQUENCE.clone(), [("actions", oc.engine.action_list_to_value(steps))]))
+    let at = ActionPath.root(TEST_KEY, .Press)
+    send(mut s, .DragStep { at: at.clone(), key: "actions", from: 0u64, over: 2u64 })
+    assert s.is_step_target(at, "actions", 2u64)
+    send(mut s, .DropStep)
+    assert s.step_drag is .None
+    let .Some(now) = s.action_of(at) else { assert false; return }
+    let order = contained_actions(now, "actions")
+    assert order[0u64].kind == oc.actions.KIND_SCREEN_OFF && order[2u64].kind == oc.actions.KIND_CLOSE_FOLDER
+}
+
+test "an action from the library goes to the control below the pointer in one step" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    s.pending_commands.clear()
+    s.drop_action(oc.actions.KIND_VOLUME, .Some(TEST_KNOB))
+    assert s.pending_commands.len() == 1u64
+    assert s.selected_control == .Some(TEST_KNOB)
+    assert s.root_action(TEST_KNOB, .TurnLeft) is .Some(_) && s.root_action(TEST_KNOB, .TurnRight) is .Some(_)
+    s.pending_commands.clear()
+    s.drop_action(oc.actions.KIND_KNOB_FUNCTIONS, .Some(TEST_KEY))
+    assert s.pending_commands.is_empty()
+    assert s.status_message is .Some(_)
+}
+
+test "an action without a handler has no test" {
+    let s = state_with_real_kinds()
+    s.select_control(TEST_KEY)
+    assert !s.can_test(TEST_KEY, .Press)
+    s.show_binding(oc.engine.BindingState {
+        binding: s.active_binding_id(TEST_KEY, .Press),
+        action: .Some(oc.engine.Action.new("a.newer.action")),
+        available: false,
+        inert_by: .None,
+    })
+    assert !s.can_test(TEST_KEY, .Press)
+    bind(mut s, TEST_KEY, .Press, oc.engine.Action.new(oc.actions.KIND_CLOSE_FOLDER.clone()))
+    assert s.can_test(TEST_KEY, .Press)
+    send(mut s, .TestAction { control: TEST_KEY, gesture: .Press })
+    assert s.status_message == .Some("Testing “Back” of Key 2 for Press")
+}

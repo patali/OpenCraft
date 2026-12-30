@@ -195,7 +195,7 @@ priv fn draw_action_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: Th
                     },
                 }
             }
-            studio_button(mut v, p, z, "test", "Test", .Primary, has_action, .TestAction { control: cid, gesture: g })
+            studio_button(mut v, p, z, "test", "Test", .Primary, s.can_test(cid, g), .TestAction { control: cid, gesture: g })
             studio_button(mut v, p, z, "remove", "Remove", .Ghost, has_action, .RemoveAction { at: ActionPath.root(cid, g) })
         }
     }
