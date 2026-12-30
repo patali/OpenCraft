@@ -260,58 +260,159 @@ pub fn record_introduction(steps: [RecordStep]) -> str {
     "Do not use the keyboard. Each dot is one report from the device."
 }
 
-pub fn run_record_step(
+/// The time to wait for the first report of a step that ends on a quiet gap.
+priv const FIRST_REPORT_LIMIT_NS: u64 = 20_000_000_000u64
+
+/// The longest time for one step.
+priv const STEP_LIMIT_NS: u64 = 120_000_000_000u64
+
+/// When Enter cannot arrive, a step whose only end is Enter ends after this time with no report.
+priv const ENTER_CLOSED_QUIET_NS: u64 = 2_000_000_000u64
+
+priv const ENTER_CLOSED_NOTE: str = "Enter is not available. A step that waits for Enter ends when the device sends no more reports."
+
+/// Enter also ends a step that waits for a knob push. Thus a knob code that is not correct does not
+/// make the step wait for the full time limit.
+priv fn waits_for_enter(end: StepEnd) -> bool {
+    end == .Enter || end == .KnobPush
+}
+
+/// The state of the Enter key for all steps of one recording.
+@derive(Copy)
+priv struct EnterState {
+    closed: bool,
+    told: bool,
+}
+
+priv fn EnterState.take_press(mut st: EnterState) -> bool needs { EnterKey } {
+    let press = EnterKey.take()
+    if press == .Closed { st.closed = true }
+    press == .Pressed
+}
+
+priv fn EnterState.say_closed(mut st: EnterState) needs { std.sys.Stdio } {
+    if st.closed && !st.told {
+        println(ENTER_CLOSED_NOTE)
+        st.told = true
+    }
+}
+
+/// True if the time with no report ends the step. A knob push can still arrive when Enter cannot.
+priv fn quiet_done(end: StepEnd, enter_closed: bool, has_report: bool, since_start: u64, since_last: u64) -> bool {
+    let limit = match end {
+        .Quiet { ms } => if has_report { ms * 1_000_000u64 } else { FIRST_REPORT_LIMIT_NS },
+        .Enter if enter_closed => ENTER_CLOSED_QUIET_NS,
+        _ => return false,
+    }
+    let waited = if has_report { since_last } else { since_start }
+    waited >= limit
+}
+
+/// Record the reports of one step. The time of a report is in milliseconds from the first report.
+priv fn run_record_step(
     dev: oc.core.Device,
     mut keeper: Keeper,
     end: StepEnd,
-) -> Vec<(u64, Vec<u8>)> needs { oc.core.HidTransport, oc.core.SleepClock } fails { Error } {
-    let first_limit_ns: u64 = 20_000_000_000u64
-    let step_limit_ns: u64 = 120_000_000_000u64
+    mut enter: EnterState,
+) -> Vec<(u64, Vec<u8>)> needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Stdio } fails { Error } {
     let reports: Vec<(u64, Vec<u8>)> = []
     let start = oc.core.SleepClock.now_ns()
     let first: Option<u64> = .None
     let last = start
     loop {
-        let now = oc.core.SleepClock.now_ns()
-        let _ = keeper.tick(dev, now)?
+        if waits_for_enter(end) && enter.take_press() {
+            return reports
+        }
+        let _ = keeper.tick(dev, oc.core.SleepClock.now_ns())?
         let r = try { dev.read(50u64)? } catch { e => fail .Device { err: e } }
-        let after = oc.core.SleepClock.now_ns()
+        let now = oc.core.SleepClock.now_ns()
         if r is .Some(bytes) {
             let decoded = oc.core.decode(dev.descriptor, bytes)
+            // An acknowledgement is not a gesture.
             if decoded == .Ack {
                 continue
             }
+            // The report of the push that ends the step is not in the file.
             if end == .KnobPush && decoded is .Input(ev) && ev.gesture == .Push {
                 return reports
             }
-            let t0 = match first {
-                .Some(t) => t,
-                .None => {
-                    first = .Some(after)
-                    after
-                },
-            }
-            last = after
-            reports.push(((after - t0) / 1_000_000u64, move bytes))
+            let t0 = first ?? now
+            first = .Some(t0)
+            last = now
+            reports.push(((now - t0) / 1_000_000u64, move bytes))
+            print(".")
             continue
         }
-        if after - start >= step_limit_ns {
+        if now - start >= STEP_LIMIT_NS {
             return reports
         }
-        match end {
-            .Quiet { ms } => {
-                let waited = if first.is_some() { after - last } else { after - start }
-                let limit = if first.is_some() { ms * 1_000_000u64 } else { first_limit_ns }
-                if waited >= limit {
-                    return reports
-                }
-            },
-            .Enter | .KnobPush => {
-                // Without async stdin reader, end after step_limit or knob push.
-                if after - start >= step_limit_ns {
-                    return reports
-                }
-            },
+        if end == .Enter { enter.say_closed() }
+        if quiet_done(end, enter.closed, first.is_some(), now - start, now - last) {
+            return reports
         }
+    }
+}
+
+/// Do the steps from the number `from`, and write one file for each step into `out_dir`.
+pub fn record_gestures(
+    dev: oc.core.Device,
+    steps: [RecordStep],
+    from: u64,
+    out_dir: str,
+    firmware: str,
+) needs { oc.core.HidTransport, oc.core.SleepClock, EnterKey, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let keeper = Keeper.new(.None)
+    let enter = EnterState { closed: false, told: false }
+    let enter_needed = false
+    for st in steps {
+        if waits_for_enter(st.end) { enter_needed = true }
+    }
+    if enter_needed { EnterKey.discard_typed() }
+
+    println("Do what each line says. Then wait for the next line.")
+    println("${record_introduction(steps)}\n")
+
+    let missing: Vec<str> = []
+    for idx in (from - 1u64)..steps.len() {
+        let st = steps[idx]
+        let num = idx + 1u64
+        if waits_for_enter(st.end) {
+            // An Enter from an earlier step must not end this step.
+            while enter.take_press() {}
+        }
+        if st.end == .Enter { enter.say_closed() }
+        print("[${pad_left("$num", 2u64)}/${steps.len()}] ${st.prompt}  ")
+        let reports = try {
+            run_record_step(dev, mut keeper, st.end, mut enter)?
+        } catch {
+            e => fail .Io { message: "${e.describe()}\n\n  To continue: opencraft-probe record --out ${out_dir} --from ${num}" }
+        }
+        let path = std.path.join(out_dir, "${format_two_digits(num)}-${st.name}.txt")
+        if reports.is_empty() {
+            println(" NO REPORT")
+            missing.push("$num")
+            remove_old_recording(path)?
+            continue
+        }
+        let body = oc.core.recording_header(st.prompt, dev.descriptor.name, firmware)
+        for pair in reports {
+            body.push("${oc.core.format_report_line(pair.0, pair.1)}\n")
+        }
+        try { std.sys.write_text(path, body)? } catch { e => fail .Io { message: "cannot write ${path}: ${e.kind.message()}" } }
+        println(" ok (${reports.len()})")
+    }
+    try { dev.clear_all()? } catch { e => fail .Device { err: e } }
+    println("\nDone. The files are in ${out_dir}.")
+    if !missing.is_empty() {
+        println("Steps with no report: [${std.text.join(missing, ", ")}]. That is also a result.")
+    }
+}
+
+/// A file of an earlier recording must not stay as the result of a step that gave no report.
+priv fn remove_old_recording(path: str) needs { std.sys.Fs } fails { Error } {
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    } catch {
+        e => fail .Io { message: "cannot remove ${path}: ${e.kind.message()}" }
     }
 }

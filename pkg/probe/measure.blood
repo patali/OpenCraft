@@ -129,11 +129,20 @@ pub fn hold_connection(
         let elapsed = oc.core.SleepClock.now_ns() - start
         let rem_ns = if total_ns > elapsed { total_ns - elapsed } else { 0u64 }
         let part_ms = std.num.min(rem_ns, PROGRESS_NS) / 1_000_000u64
-        let n = idle_wait(dev, mut keeper, std.num.max(part_ms, 1u64))?
-        reports += n
+        let part = try { idle_wait(dev, mut keeper, std.num.max(part_ms, 1u64))? }
+        match move part {
+            .Ok(n) => reports += n,
+            .Err(e) => {
+                // The device stops the connection without the keep-alive: this time is a measurement.
+                let failed = one_decimal(oc.core.SleepClock.now_ns() - start, 1_000_000_000u64)
+                println("  the connection failed ${failed}s after the hold started: ${e.describe()}")
+                fail move e
+            },
+        }
         let now_el = oc.core.SleepClock.now_ns() - start
         if now_el < total_ns {
-            println("  [${now_el / 1_000_000_000u64}s] connection is up, ${reports} input report(s) so far")
+            let seconds_up = (now_el + 500_000_000u64) / 1_000_000_000u64
+            println("  [${pad_left("$seconds_up", 5u64)}s] connection is up, ${reports} input report(s) so far")
         }
     }
     println("  held for ${seconds}s, ${reports} input report(s) arrived.")
@@ -266,7 +275,7 @@ pub fn build_send_steps(kind: SendKind, values: [str], knobs: Option<u64>) -> Ve
             }
             let colors: Vec<[u8; 3]> = []
             for v in values {
-                colors.push(parse_hex_color(v)?)
+                colors.push(try { parse_hex_color(v)? } catch { e => fail .Usage { message: "colour \"${v}\": ${e.describe()}" } })
             }
             [SendStep { text: "SETLB ${std.text.join(values.to_vec(), " ")}", command: oc.core.cmd_set_led_colors(colors) }]
         },
@@ -338,10 +347,17 @@ pub fn run_send_steps(
 
 // --- bars, wide, repaint -----------------------------------------------------
 
+pub fn bar_panels(d: oc.core.Descriptor) -> Vec<oc.core.Surface> {
+    let out: Vec<oc.core.Surface> = []
+    for s in d.slot_surfaces() {
+        if s.kind() == .BarPanel { out.push(s) }
+    }
+    out
+}
+
 pub fn bar_edge_images(d: oc.core.Descriptor) -> Vec<(u8, Vec<u8>)> fails { Error } {
     let out: Vec<(u8, Vec<u8>)> = []
-    for s in d.slot_surfaces() {
-        if s.kind() != .BarPanel { continue }
+    for s in bar_panels(d) {
         let .Some(slot) = s.slot else { continue }
         let img = oc.core.bar_edge_pattern(s.width, s.height, slot)
         let data = try {
@@ -391,7 +407,11 @@ pub fn build_repaint_sets(
     let targets: Vec<oc.core.Surface> = match only {
         .Some(slot) => {
             let .Some(s) = d.surface_at_slot(slot) else {
-                fail .Usage { message: "slot ${slot} does not exist on this device" }
+                let slots: Vec<str> = []
+                for s in d.slot_surfaces() {
+                    if s.slot is .Some(n) { slots.push("$n") }
+                }
+                fail .Usage { message: "slot ${slot} does not exist on this device (slots: ${std.text.join(slots, ", ")})" }
             }
             [s]
         },
@@ -417,4 +437,76 @@ pub fn draw_image_batch(dev: oc.core.Device, images: [(u8, Vec<u8>)]) needs { oc
         try { dev.send_image(pair.0, pair.1)? } catch { e => fail .Device { err: e } }
     }
     try { dev.commit()? } catch { e => fail .Device { err: e } }
+}
+
+/// The minimum, the median, and the maximum of some times.
+@derive(Copy, Eq, Show)
+pub struct TimeSummary {
+    pub min: u64,
+    pub median: u64,
+    pub max: u64,
+}
+
+pub fn summarize_times(times: [u64]) -> Option<TimeSummary> {
+    if times.is_empty() { return .None }
+    let sorted = times.to_vec()
+    sorted.sort()
+    let n = sorted.len()
+    let mid = n / 2u64
+    let median = if n % 2u64 == 1u64 { sorted[mid] } else { (sorted[mid - 1u64] + sorted[mid]) / 2u64 }
+    .Some(TimeSummary { min: sorted[0], median, max: sorted[n - 1u64] })
+}
+
+pub fn milliseconds(ns: u64) -> str {
+    "${one_decimal(ns, 1_000_000u64)} ms"
+}
+
+/// The most reports that one count reads. A finger that stays on the touch bar sends reports
+/// without an end.
+priv const DRAIN_LIMIT: u64 = 10_000u64
+
+/// Count the input reports that wait: acknowledgements, and all others.
+pub fn drain_input(dev: oc.core.Device) -> (u64, u64) needs { oc.core.HidTransport } fails { Error } {
+    let acks: u64 = 0u64
+    let other: u64 = 0u64
+    for _ in 0u64..DRAIN_LIMIT {
+        let r = try { dev.read(1u64)? } catch { e => fail .Device { err: e } }
+        let .Some(report) = r else { break }
+        if oc.core.decode(dev.descriptor, report) == .Ack { acks += 1u64 } else { other += 1u64 }
+    }
+    (acks, other)
+}
+
+pub struct RepaintResult {
+    pub times_ns: Vec<u64>,
+    pub acks: u64,
+    pub other: u64,
+}
+
+/// Draw `count` times, one set and then the other. A time contains only the writes of the images
+/// and of the commit. The pause, the keep-alive and the count of the input reports are outside it.
+pub fn run_repaints(
+    dev: oc.core.Device,
+    set_a: [(u8, Vec<u8>)],
+    set_b: [(u8, Vec<u8>)],
+    count: u64,
+    pause_ms: u64,
+    mut keeper: Keeper,
+) -> RepaintResult needs { oc.core.HidTransport, oc.core.SleepClock, std.sys.Stdio } fails { Error } {
+    let result = RepaintResult { times_ns: [], acks: 0u64, other: 0u64 }
+    for i in 0u64..count {
+        let is_a = i % 2u64 == 0u64
+        let start = oc.core.SleepClock.now_ns()
+        draw_image_batch(dev, if is_a { set_a } else { set_b })?
+        let elapsed = oc.core.SleepClock.now_ns() - start
+        result.times_ns.push(elapsed)
+        let name = if is_a { "A" } else { "B" }
+        println("  repaint ${pad_left("${i + 1u64}", 3u64)}  set ${name}  ${milliseconds(elapsed)}")
+        let drained = drain_input(dev)?
+        result.acks += drained.0
+        result.other += drained.1
+        let _ = keeper.tick(dev, oc.core.SleepClock.now_ns())?
+        if pause_ms > 0u64 { oc.core.SleepClock.sleep_ms(pause_ms) }
+    }
+    result
 }

@@ -101,6 +101,16 @@ pub fn flag_u64(args: [str], name: str) -> Option<u64> {
     }
 }
 
+/// The value of `name` as a number from 0 to `max`.
+pub fn flag_in_range(args: [str], name: str, max: u64) -> Option<u8> fails { Error } {
+    let .Some(text) = flag_str(args, name) else { return .None }
+    let n = flag_u64(args, name) ?? max + 1u64
+    if n > max {
+        fail .Usage { message: "${name} needs a whole number from 0 to ${max}, not \"${text}\"" }
+    }
+    .Some(n.to_u8())
+}
+
 pub fn has_flag(args: [str], name: str) -> bool {
     list_has(args, name)
 }
@@ -112,19 +122,23 @@ pub fn parse_hex_nibble(b: u8) -> Option<u8> {
     else { .None }
 }
 
+priv const COLOUR_PROBLEM: str = "colour must be 6 hex digits, e.g. ff8800"
+
 /// Parse `rrggbb` or `#rrggbb` into `[r, g, b]`.
 pub fn parse_hex_color(text: str) -> [u8; 3] fails { Error } {
-    let s = if text.starts_with("#") { text[1u64..text.len()].clone() } else { text.clone() }
+    let from: u64 = 0u64
+    while from < text.len() && text.byte(from) == 35u8 { from += 1u64 }
+    let s = text[from..text.len()].clone()
     if s.len() != 6u64 {
-        fail .Usage { message: "colour must be 6 hex digits (rrggbb), not \"${text}\"" }
+        fail .Usage { message: COLOUR_PROBLEM.clone() }
     }
     let out: [u8; 3] = [0u8, 0u8, 0u8]
     for i in 0u64..3u64 {
         let .Some(hi) = parse_hex_nibble(s.byte(i * 2u64)) else {
-            fail .Usage { message: "colour must be 6 hex digits (rrggbb), not \"${text}\"" }
+            fail .Usage { message: COLOUR_PROBLEM.clone() }
         }
         let .Some(lo) = parse_hex_nibble(s.byte(i * 2u64 + 1u64)) else {
-            fail .Usage { message: "colour must be 6 hex digits (rrggbb), not \"${text}\"" }
+            fail .Usage { message: COLOUR_PROBLEM.clone() }
         }
         out[i] = (hi << 4u8) | lo
     }
@@ -153,9 +167,10 @@ pub fn parse_size(text: str) -> (u16, u16) fails { Error } {
 }
 
 pub fn parse_format(text: str) -> oc.core.ImageFormat fails { Error } {
-    if text == "png" || text == "PNG" {
+    let name = ascii_lower(text)
+    if name == "png" {
         .Png
-    } else if text == "jpeg" || text == "JPEG" || text == "jpg" || text == "JPG" {
+    } else if name == "jpeg" || name == "jpg" {
         .Jpeg
     } else {
         fail .Usage { message: "--format is png or jpeg, not \"${text}\"" }
@@ -209,50 +224,54 @@ pub fn format_hex_upper2(val: u8) -> str {
     b.to_str() ?? "00"
 }
 
-pub fn pad_right(text: str, width: u64) -> str {
-    if text.len() >= width {
-        return text.clone()
-    }
-    let b = std.bytes.Bytes.with_capacity(width)
-    b.push_str(text)
-    let pad = width - text.len()
-    for _ in 0u64..pad {
-        b.push_byte(32u8)
-    }
-    b.to_str() ?? text.clone()
+priv fn spaces(n: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(n)
+    for _ in 0u64..n { b.push_byte(32u8) }
+    b.to_str() ?? ""
 }
 
+/// Add spaces at the end, until `text` has `width` characters.
+pub fn pad_right(text: str, width: u64) -> str {
+    let n = std.text.char_count(text)
+    if n >= width { text.clone() } else { "${text}${spaces(width - n)}" }
+}
+
+/// Add spaces at the start, until `text` has `width` characters.
 pub fn pad_left(text: str, width: u64) -> str {
-    if text.len() >= width {
-        return text.clone()
-    }
-    let b = std.bytes.Bytes.with_capacity(width)
-    let pad = width - text.len()
-    for _ in 0u64..pad {
-        b.push_byte(32u8)
-    }
-    b.push_str(text)
-    b.to_str() ?? text.clone()
+    let n = std.text.char_count(text)
+    if n >= width { text.clone() } else { "${spaces(width - n)}${text}" }
 }
 
 pub fn format_two_digits(n: u64) -> str {
     if n < 10u64 { "0${n}" } else { "$n" }
 }
 
-pub fn truncate_text(text: str, max_len: u64) -> str {
-    if text.len() <= max_len {
-        return text.clone()
+/// Limit `text` to `width` characters. `~` shows that the end is not there.
+pub fn cut_text(text: str, width: u64) -> str {
+    if std.text.char_count(text) <= width { return text.clone() }
+    let out = ""
+    let n: u64 = 0u64
+    for c in text.chars() {
+        n += 1u64
+        if n == width { break }
+        std.text.push_char(mut out, c)
     }
-    let cut = text.floor_char_boundary(max_len)
-    text[0u64..cut].clone()
+    "${out}~"
+}
+
+/// `ns` in units of `unit_ns`, with one decimal.
+pub fn one_decimal(ns: u64, unit_ns: u64) -> str {
+    let tenths = (ns + unit_ns / 20u64) / (unit_ns / 10u64)
+    "${tenths / 10u64}.${tenths % 10u64}"
+}
+
+/// Write `text` with no line break.
+pub fn print(text: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(text))? }
 }
 
 pub fn println(text: str) needs { std.sys.Stdio } {
-    let w = try { std.sys.Stdio.write_out(std.bytes.of_str("${text}\n"))? }
-    match move w {
-        .Ok(()) => {},
-        .Err(std.sys.IoError { .. }) => {},
-    }
+    print("${text}\n")
 }
 
 pub fn eprintln(text: str) needs { std.sys.Stdio } {
