@@ -3,7 +3,7 @@
 ## What you need
 
 - A Mac with Apple silicon.
-- macOS 15 or later. Version 0.7.0 also operates on macOS 12 to 14. The project tested OpenCraft on macOS 27 only.
+- macOS 15 or later. The project tested OpenCraft on macOS 27 only.
 - A VSD StreamDock N4 Pro. See [The supported device](faults.md#the-supported-device).
 - A USB cable from the device to the Mac.
 
@@ -57,16 +57,16 @@ VSD Craft, or in System Settings > General > Login Items.
 1. Connect the device to the Mac.
 2. Open OpenCraft from the Applications folder.
 
-If you have no profile, OpenCraft opens the window "Welcome to OpenCraft".
-It shows the device at the left, and four starter profiles at the right.
+If you have no profile, the window shows "Your device is ready", with the
+device at the left and four starter profiles at the right.
 
-![The first start window with the device found and the starter profile "Everyday Mac" selected](images/starter-profiles.png)
+![The first start with the device found and the starter profile "Everyday Mac" selected](images/first-start.jpg)
 
 3. Click a starter profile. The device picture at the left shows its keys.
 4. Click **Start**. You can also push Return, or double-click the starter
    profile.
 
-OpenCraft makes the profile, closes this window, and opens its main window.
+OpenCraft makes the profile, and the window shows the device.
 
 | Starter profile | What it contains |
 |---|---|
@@ -83,31 +83,29 @@ OpenCraft makes the profile, closes this window, and opens its main window.
   The video call keys send the key commands of the call application: they
   operate when that application is in front.
 - You can change each key later. See [Configure a key](first-key.md).
-- The box at the bottom of the window shows the action kinds that need the
+- The text below the starter profiles gives the action kinds that need the
   Accessibility permission for every use. It shows only when OpenCraft does
   not have the permission. See
   [Give the Accessibility permission](#give-the-accessibility-permission).
-- If no device is connected, the window shows "Connect your device", and
-  the device picture is dim. You can select a starter profile and click
+- If no device is connected, the window shows "Welcome to OpenCraft" and
+  "Connect your device", and the device picture is dim. You can select a starter profile and click
   **Start**. OpenCraft finds the device when you connect it.
-- OpenCraft shows this window only when you have no profile. The next
-  start opens the main window. If you close the window with no **Start**,
+- OpenCraft shows this only when you have no profile. If you close the window with no **Start**,
   OpenCraft continues in the menu bar, and **Open OpenCraft** shows the
   window again.
 
 ### Ready profiles
 
-The same window has the button **Ready profiles…**, on the row of
+The first start also has the button **Ready profiles…**, on the row of
 **Start**. Click it to open a list of six profiles. Each profile is for
 one Mac application, and OpenCraft links the profile to that application.
 Turn a switch on to add that profile when you click **Start**. The
 switches are off when the window opens. With every switch off, **Start**
 adds only the starter profile that you selected.
 
-You can add the same profiles later from the menu **+** at the right of
-**PROFILES**. See [Profiles](controls.md#profiles).
+You can add the same profiles later. See [Profiles](controls.md#profiles).
 
-![The ready profile list, with Safari and Zoom turned on](images/ready-profiles.png)
+![The ready profile list, with Safari and Zoom turned on](images/ready-profiles.jpg)
 
 | Ready profile | Application | What it contains |
 |---|---|---|
@@ -130,52 +128,41 @@ You can add the same profiles later from the menu **+** at the right of
 
 ### The main window
 
-![The main window after a start with "Everyday Mac". Key 1 is selected.](images/first-start.png)
+![The main window after a start with "Everyday Mac". Key 1 is selected.](images/main-window.jpg)
 
-The key at the top left is selected: it has a blue outline, and the
-inspector at the right shows its settings. With the starter profile
-**Empty**, the key faces and the bar panels are black, and each key face
-shows a plus (+), because the key has no action. The knob lights on the
-device show colours that change slowly. This is the default of the
+The key at the top left is selected: it has a green outline, and the cards
+show its settings. With the starter profile **Empty**, each key face shows
+a plus (+), because the key has no action. The knob lights on the device
+show colours that change slowly. This is the default of the
 [device settings](controls.md#device-settings).
-
-The window has three panes: the sidebar at the left, the device picture in
-the middle, and the right panel. The parts:
 
 | Part | Position | What it shows |
 |---|---|---|
-| Sidebar | Left | At the top, the device: its model, for example "VSD StreamDock N4 Pro", and "Connected" or "Not connected". Below it, the [profiles and the pages](controls.md#pages). At the bottom, **Settings**, which opens the [Settings window](background.md#the-settings-window). |
-| Toolbar | Top, above the device picture and the right panel | The name of the active page, the active profile and its number of pages, the **Undo** and **Redo** buttons, the connection, the search field of the [command palette](first-key.md#the-command-palette-command-k), and the button that hides the right panel |
-| Connection | Toolbar, right | "Live on the device", or "Not connected" |
-| Page header | Top of the device picture | The name of the active page, "Page 1 of 2", the buttons **Previous page** and **Next page**, and **Page settings** |
-| Device picture | Middle | The 10 key faces, the 4 bar panels, the touch bar, and the 4 knobs, at their real positions. Each key face and bar panel shows the same image as the device. Below the device is a line of help. See [The device picture](controls.md#the-device-picture). |
-| Right panel | Right | Two tabs. **Inspector** shows the settings of the control that you selected. **Library** shows the [action kinds](actions.md#the-library). |
-| Status bar | Bottom of the device picture | At the left, the last gesture on the device, for example "Key 3 · Press · now", or "No input yet". At the right, "All changes saved". |
+| Toolbar | Top | From the left: the button of the sidebar, the active profile, the pages with **+**, **Undo** and **Redo**, the field of the [command palette](first-key.md#the-command-palette-command-k), the connection, the button of the [settings](background.md#the-settings), and the button that hides the cards |
+| Connection | Toolbar | "Connected" or "Not connected". Click it to see the [device settings](controls.md#device-settings). |
+| Device picture | Middle | The 10 key faces, the 4 bar panels, the 4 knobs, and the groove below them. Each key face and bar panel shows the same image as the device. See [The device picture](controls.md#the-device-picture). |
+| Cards | Below the device picture | The settings of the thing that you select: a control, the page, or the device. The button **⋯** of a card opens a sheet with all its settings. |
+| Status line | Bottom | At the left, the last gesture on the device, for example "Key 3 · Press · now", or "No input yet". In the middle, a line of help. At the right, "All changes saved". |
+| Sidebar | Left, hidden at the first start | The device, the [profiles, the pages, and the folders](controls.md#pages), and **Settings** |
 
 When you push a key, turn a knob, or touch the touch bar, the device picture
-shows it with a yellow glow. The status bar shows "now" for 10 seconds after
-a gesture, and then the time of the gesture. If you do the same gesture
-again in less than one second, it shows the number, for example
+shows it with a glow. The status line shows "now" for 10 seconds after a
+gesture, and then the time of the gesture. If you do the same gesture again
+in less than one second, it shows the number, for example
 "Knob 1 · Turn right × 3 · now".
 
-### Show and hide the side panes
+Put the pointer on a button with a symbol to see its name.
 
-You can hide the sidebar and the right panel. The device picture then gets
-more space.
+### Show and hide the sidebar and the cards
 
 | To do this | Do one of these |
 |---|---|
-| Hide or show the sidebar | Click the button at the top right of the sidebar, or the first button of the toolbar when the sidebar is hidden. Or select **View > Hide Sidebar** (**Show Sidebar**). Or push Control-Command-S. |
-| Hide or show the right panel | Click the button at the right end of the toolbar. Or select **View > Hide Inspector** (**Show Inspector**). Or push Option-Command-I. |
-| Make a side pane wider or narrower | Drag the line between the pane and the device picture |
+| Show or hide the sidebar | Click the button at the left end of the toolbar. Or select **View > Show Sidebar** (**Hide Sidebar**). Or push Control-Command-S. |
+| Hide or show the cards | Click the button at the right end of the toolbar. Or select **View > Hide Inspector** (**Show Inspector**). Or push Option-Command-I. |
+| Make the sidebar wider or narrower | Drag its right edge |
 
-OpenCraft keeps the panes, their widths, and the tab of the right panel for
-the next start. The sidebar can be 200 to 320 points wide, and the right
-panel 320 to 480 points.
-
-To move the window, drag an empty part of the toolbar or of the top of the
-sidebar. A double-click there does the double-click action of the title bar
-that you set in System Settings.
+OpenCraft keeps these choices for the next start. The sidebar can be 200 to
+320 points wide.
 
 ### Keys and bar panels: the numbers
 
@@ -188,9 +175,7 @@ that you set in System Settings.
 ### When no device is connected
 
 The window opens also with no device. The connection shows
-"Not connected". Put the pointer on it to see what to do. You can change
-all settings. OpenCraft
-saves them, and the device shows them when you connect it. OpenCraft looks
+"Not connected". You can change all settings. OpenCraft saves them, and the device shows them when you connect it. OpenCraft looks
 for the device each second. You do not have to start OpenCraft again.
 
 ## Give the Accessibility permission
@@ -206,16 +191,16 @@ needs it only for Launchpad, Screenshot, Lock, and Show desktop. See
 kinds do not need a permission. OpenCraft also does not need the Input
 Monitoring permission.
 
-If OpenCraft does not have the permission, the inspector shows this text
-below an action that sends keys or mouse events: "OpenCraft needs the
+If OpenCraft does not have the permission, the form of the action shows this
+text for an action that sends keys or mouse events: "OpenCraft needs the
 Accessibility permission to send keys and mouse events." Then that action
-does nothing. The same text shows below "Mac system function" when the
+does nothing. The same text shows for "Mac system function" when the
 function is Launchpad, Screenshot, Lock, or Show desktop. These functions do
 nothing until you give the permission. Mission Control, Screen saver, and
 Sleep operate with no permission, and the text does not show for them. When
 you do an action that needs the permission on the device, the window shows
 the message "OpenCraft did not send the keys or mouse events, because it
-does not have the Accessibility permission." above the status bar.
+does not have the Accessibility permission." above the cards.
 
 When you add the first action of these four kinds to a control, or a Mac
 system function that sends a key, and OpenCraft does not have the permission,
@@ -224,7 +209,7 @@ the window asks for it. It also asks after
 **Media and sound**. The window asks one time each time that OpenCraft
 starts.
 
-![The request "OpenCraft needs the Accessibility permission"](images/accessibility-request.png)
+![The request "OpenCraft needs the Accessibility permission"](images/accessibility-request.jpg)
 
 - Click **Open System Settings**. System Settings opens at Privacy &
   Security > Accessibility. Turn on OpenCraft. If OpenCraft is not in the
@@ -236,18 +221,19 @@ You can also give the permission later:
 
 1. Select a control that has one of these actions. See
    [Configure a key](first-key.md).
-2. Below the action, click **Give the permission**. macOS shows a message
+2. Click **⋯** on the card of the action. In the form, click
+   **Give the permission**. macOS shows a message
    about the Accessibility access.
 3. Click **Open System Settings** in the message.
 4. In System Settings > Privacy & Security > Accessibility, turn on
    OpenCraft.
 
-The Settings window also shows the permission and has a button for it. See
+The settings also show the permission and have a button for it. See
 [The tab General](background.md#the-tab-general).
 
 OpenCraft checks the permission every five seconds, also after you give or
 remove it in System Settings. When it has the permission, the text in the
-inspector goes away. You do not need to restart OpenCraft. It also checks
+form goes away. You do not need to restart OpenCraft. It also checks
 the permission each time that you do one of these actions.
 
 You can also give the permission before the first use: in System Settings >

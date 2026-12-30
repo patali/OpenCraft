@@ -16,8 +16,8 @@ with the next version.
 
 ## Turn on the control
 
-1. Open the Settings window. See
-   [The Settings window](background.md#the-settings-window).
+1. Open the settings. See
+   [The settings](background.md#the-settings).
 2. In the tab **General**, turn on **Allow control by other programs**.
 
 [The tab General](background.md#the-tab-general) describes the switch.
@@ -182,7 +182,7 @@ A program cannot do these things:
   also not with **Test the action**. Only you can run an action when you push
   the key.
 - It cannot quit OpenCraft.
-- It cannot change the Settings window options, thus it cannot turn the
+- It cannot change the settings of OpenCraft, thus it cannot turn the
   control on or off.
 
 A program can set the action of a key. For example, it can set "Run a shell

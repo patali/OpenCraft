@@ -2,8 +2,7 @@
 
 ## Messages in the window
 
-When OpenCraft has a problem, the window shows a message at the bottom of
-the device picture, directly above the status bar. The message stays until
+When OpenCraft has a problem, the window shows a message above the cards. The message stays until
 you click **Close** on it. If the same problem occurs
 again, the window shows the message one time only. A message that occurs
 when no window is open shows when you open the window. The log file also
@@ -13,18 +12,18 @@ gets each message. See [The log file](background.md#the-log-file).
 |---|---|---|
 | The name of an action kind and a colon, for example "Open a URL:" | An action has a setting that is missing or not correct. The message gives the field. | Select the control, and correct the field of the action. See [Actions](actions.md). |
 | "OpenCraft did not send the keys or mouse events, because it does not have the Accessibility permission" | An action that sends keys or mouse events occurred, and OpenCraft does not have the permission. Mission Control, Screen saver, and Sleep do not send this message. | See [Give the Accessibility permission](install.md#give-the-accessibility-permission) |
-| "Cannot open the application" | macOS cannot find the application | Use the full name of the application, or click **Choose…** and select it from the list |
+| "Cannot open the application" | macOS cannot find the application | Use the full name of the application, or click **Application…** and select it from the list |
 | "The shell command ends with code" | The command of "Run a shell command" stopped with an error | Run the command in Terminal to find the error. Give the full path of each program. |
 | "OpenCraft did not change the profile, because no profile has the identity" | The action "Select a profile" names a profile that does not exist, for example a profile that you removed | Select a profile again in the action |
 | `The profile "` | The action "Select a profile" names a page that the profile does not have | The device shows the first page of that profile. Set Page to 0, or to a page that the profile has. |
 | "The profile has no page" | The action "Change the page" names a page number that does not exist | Correct the page number |
-| "OpenCraft did not do the change: the window showed a different profile" | You clicked a page row of a profile that is not active now. The window showed an old picture, for example after the screen was locked. | Look at the window again. It shows the active profile. Then do the change again. |
+| "OpenCraft did not do the change: the window showed a different profile" | You clicked a page of a profile that is not active now. The window showed an old picture, for example after the screen was locked. | Look at the window again. It shows the active profile. Then do the change again. |
 | "Cannot do the Mac system function: macOS does not allow sleep now" | A setting turns off all sleep, for example `pmset disablesleep 1` from an application that keeps the Mac awake | Turn off that setting in the application, or run `sudo pmset disablesleep 0` in Terminal. Then the action can put the Mac to sleep. |
 | "A toggle or a sequence contains an action that this version of OpenCraft does not have" | A newer version of OpenCraft made the action | Select a different action in the toggle or the sequence |
 | "OpenCraft cannot open the device" | A different application, for example VSD Craft, holds the device | See [The vendor software runs](#the-vendor-software-runs) |
 | "OpenCraft found the device, but cannot open it", "OpenCraft has a problem with the device" | OpenCraft cannot operate the device | See [The device is not found](#the-device-is-not-found) |
 | "OpenCraft could not use the profile file" | The profile file has an error, or a newer version of OpenCraft wrote it | OpenCraft keeps the file with a different name, and starts with an empty profile. The message gives the name of the file. |
-| "OpenCraft could not use the image" | The file is not a PNG or JPEG image | Select a different file |
+| "OpenCraft could not use the image" | The file is not a PNG, JPEG, BMP, WebP, or TIFF image | Select a different file |
 | "OpenCraft could not import the profile" | The file is not a profile file of OpenCraft, it is too large, it has an error, a newer version of OpenCraft made it, or its profile is for a different device model. The message gives the cause. | Export the profile again, or use a newer version of OpenCraft. See [Export and import a profile](controls.md#export-and-import-a-profile). |
 | "OpenCraft could not export the profile" | OpenCraft cannot write the file, for example in a folder that you cannot change | Select a different folder |
 | "OpenCraft did not add the link, because the application has no bundle identifier" | The application file has no bundle identifier, so OpenCraft cannot link it | Select a different application |
@@ -35,7 +34,7 @@ gets each message. See [The log file](background.md#the-log-file).
 | "OpenCraft could not record the default profile" | OpenCraft cannot write the default-profile mark | See the rest of the message. Select **Default profile** again. |
 | "OpenCraft cannot change the control socket" | OpenCraft cannot make or remove the socket when you change **Allow control by other programs**. The message gives the cause. The switch stays off. | Read the cause in the message. Check that you can change the folder `~/Library/Application Support/OpenCraft`. Then turn the switch on again. |
 | "OpenCraft could not record the setting" | OpenCraft cannot write "Change the profile with the front application" | See the rest of the message. Turn the switch again. |
-| "OpenCraft did not change the default profile, because no profile has the identity" | The default mark names a profile that does not exist | Select **Default profile** on a profile that you see in the sidebar |
+| "OpenCraft did not change the default profile, because no profile has the identity" | The default mark names a profile that does not exist | Turn on **Default profile** in the settings of a profile that you see |
 
 ## The device is not found
 
@@ -93,29 +92,27 @@ OpenCraft, and quit it.
 
 ## An action does nothing
 
-1. Look above the status bar for a message. See
+1. Look above the cards for a message. See
    [Messages in the window](#messages-in-the-window). To make the action
-   run with no push on the device, click **Test the action** in the open
-   card. See [Test an action](actions.md#test-an-action).
-2. Make sure that the connection in the toolbar shows "Live on the device".
-3. Look at the left side of the status bar, and do the gesture again. If the
-   status bar does not show the gesture with "now", OpenCraft does not get
+   run with no push on the device, click **Test** on the card of the action. See [Test an action](actions.md#test-an-action).
+2. Make sure that the connection in the toolbar shows "Connected".
+3. Look at the left side of the status line, and do the gesture again. If the
+   status line does not show the gesture with "now", OpenCraft does not get
    the gesture. See [The device is not found](#the-device-is-not-found).
 4. Make sure that the action is on the correct gesture, for example
-   **Press** and not **Release**. The card of a gesture with an action
-   shows the name of the action.
-5. Make sure that the device shows the page that has the action. The page
-   header at the top of the device picture shows the name of the active
-   page. In the sidebar, the active page is the selected row.
+   **Press** and not **Release**. Click the gesture on the card to see its
+   action.
+5. Make sure that the device shows the page that has the action. The toolbar
+   shows the active page.
 6. For "Send a hotkey", "Type text", and "Media key": make sure that
    OpenCraft has the Accessibility permission. If it does not have the
    permission, these actions do nothing, and the window shows a message
-   above the status bar. See
+   above the cards. See
    [Give the Accessibility permission](install.md#give-the-accessibility-permission).
-7. If the button of the card shows **Not available**, this version of
+7. If the card shows **Not available**, this version of
    OpenCraft does not have the action kind. A newer version of OpenCraft
    made the action. OpenCraft keeps the action in the profile. Select a
-   different action kind, or use a newer version of OpenCraft. The card
+   different action kind, or use a newer version of OpenCraft. The form
    shows the identifier of the action kind in the profile file. See
    [An action that is not available](actions.md#an-action-that-is-not-available).
 
@@ -159,7 +156,7 @@ old file.
 
 - If OpenCraft started at login, it opens no window. Click the menu bar item,
   and click **Open OpenCraft**.
-- If you turned off **Show the window at start** in the Settings window,
+- If you turned off **Show the window at start** in the settings,
   OpenCraft opens no window when it starts. Click the menu bar item, and
   click **Open OpenCraft**.
 - If OpenCraft already runs and you closed its window, a new start from the
@@ -178,8 +175,6 @@ macOS version, architecture and the end of the log. They remove free-form
 log details, serial numbers, user names and host names. A home path is
 replaced with `~` in a privacy marker. The log file on disk does not change.
 No report is sent until you send the issue yourself.
-
-![Copy diagnostics in the About pane](images/copy-diagnostics.png)
 
 If more fault details are necessary, read the log before you attach it.
 Remove all personal data first. See [The log file](background.md#the-log-file).

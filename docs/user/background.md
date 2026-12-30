@@ -11,7 +11,7 @@ continues to operate. The Dock icon goes away, and OpenCraft is not in the
 list of Command-Tab until you open the window again.
 
 To quit OpenCraft, use **Quit OpenCraft** in the menu bar item, or push
-Command-Q while a window of OpenCraft is in front. When OpenCraft quits, the
+Command-Q while the window of OpenCraft is in front. When OpenCraft quits, the
 displays and the knob lights of the device become dark. The device stays dark
 until OpenCraft starts again.
 
@@ -29,16 +29,16 @@ displays with the menu. The window does not have to be open.
 | Profile: *name* | Opens a list of your profiles. Click a profile to make it the active profile. The device shows it. The check mark is at the active profile. |
 | Follow the Front Application | Turns the automatic profile change on or off. The check mark shows when it is on. See [The profile follows the front application](controls.md#the-profile-follows-the-front-application). |
 | Page: *name* | Opens a list of the pages of the active profile. Click a page to show it on the device. The check mark is at the active page. |
-| Brightness | The slider sets the brightness of the displays of the device. Drag the knob of the slider. The number at the right shows the value. OpenCraft saves the value and uses it again when it starts. The same value shows in **Device settings** in the window. |
+| Brightness | The slider sets the brightness of the displays of the device. Drag the knob of the slider. The number at the right shows the value. OpenCraft saves the value and uses it again when it starts. The same value shows in the [device settings](controls.md#device-settings) of the window. |
 | Open OpenCraft (⌘O) | Opens the window, or brings it to the front; wakes the device |
 | Wake Device | Wakes the device without opening the window |
-| Settings… (⌘,) | Opens the Settings window. See below. |
-| About and licence notices | Opens the Settings window at the tab **About** |
+| Settings… (⌘,) | Opens the window with the settings. See below. |
+| About and licence notices | Opens the settings at the tab **About** |
 | Quit OpenCraft (⌘Q) | Quits OpenCraft. The device becomes dark. |
 
 The key equivalents ⌘O, ⌘, and ⌘Q work while the menu is open. If the window
 is open, it shows each change at once. For example, it shows the new active
-profile in the sidebar.
+profile in the toolbar.
 
 When the Dock icon shows, a click on the Dock icon also opens the window.
 
@@ -58,29 +58,27 @@ At wake it draws the full profile again. If the device stays dark, select
 **Wake Device** in the menu bar item or open the OpenCraft window. These steps
 do not override a screen lock or computer sleep.
 
-## The Settings window
+## The settings
 
-The Settings window holds the options of OpenCraft. To open it, do one of
-these steps:
+The settings hold the options of OpenCraft. They show in a sheet of the
+window. To open them, do one of these steps:
 
 - Click the menu bar item, and click **Settings…**.
 - In the window of OpenCraft, click **OpenCraft** in the menu bar of macOS,
   and click **Settings…**. Or push Command-comma (⌘,).
-- In the window of OpenCraft, click **Settings** at the bottom of the
+- Click the gear in the toolbar, or **Settings** at the bottom of the
   sidebar.
 
-If the Settings window is already open, these steps bring it to the front. The
-menu item **About OpenCraft** and the item **About and licence notices** in
-the menu bar item open the window at the tab **About**.
+The menu item **About OpenCraft** and the item **About and licence notices**
+in the menu bar item open the settings at the tab **About**.
 
-The window has three tabs: **General**, **Shortcuts**, and **About**. It opens
-at the tab that you used last. You cannot change the size of the window. To
-close it, click the red button at the top left, or push Command-W. The
-OpenCraft window and the device continue to operate.
+The settings have three tabs: **General**, **Shortcuts**, and **About**. They
+open at the tab that you used last. To close them, click **Done**, or push
+Escape. The device continues to operate.
 
 ### The tab General
 
-![The tab General of the Settings window](images/settings-general.png)
+![The tab General of the settings](images/settings-general.jpg)
 
 At the top of the tab, **Appearance** has the three buttons **System**,
 **Light**, and **Dark**:
@@ -91,12 +89,11 @@ At the top of the tab, **Appearance** has the three buttons **System**,
 | Light | Uses the light appearance. |
 | Dark | Uses the dark appearance. |
 
-The appearance changes the main window, the Settings window, and the menus
-at once. It also changes the window buttons and the dialogs of macOS.
+The appearance changes the window and the menus at once. It also changes the window buttons and the dialogs of macOS.
 OpenCraft keeps the choice after a restart. The picture shows the dark
 appearance.
 
-The switches below **Appearance**:
+The switches of the tab:
 
 | Switch | What it does |
 |---|---|
@@ -105,7 +102,7 @@ The switches below **Appearance**:
 | Show the window at start | Opens the OpenCraft window when you start OpenCraft. See [The window at start](#the-window-at-start). |
 | Change the profile with the front application | Changes the profile when you go to an application that needs a different profile. The full rule is in [The profile follows the front application](controls.md#the-profile-follows-the-front-application). The switch is on until you turn it off. |
 
-Below this group, **Allow control by other programs** permits programs of
+**Allow control by other programs** permits programs of
 this user to read and change the profiles. See
 [Control by other programs](control.md) for the procedure, and
 [Privacy](privacy.md#control-by-other-programs) for the socket file. The switch
@@ -117,12 +114,10 @@ Below the switches, the tab shows the state of the Accessibility permission.
 The text is "Accessibility permission: **given**" or "Accessibility
 permission: **not given**". Below it, the tab names the action kinds that need
 the permission, for example "Necessary for Send a hotkey, Type text and Media
-key". Click **Open System Settings** to open the pane Accessibility of System
-Settings. The state follows System Settings within five seconds, with no
+key". When the permission is missing, click **Open System Settings** to open
+the pane Accessibility of System Settings. The state follows System Settings within five seconds, with no
 restart. The menu bar item also shows **Accessibility Permission Not Given…**
 when the permission is missing. Select it to open **General**.
-
-![The two states of the Accessibility permission](images/accessibility-states.png)
 
 OpenCraft also asks macOS for the permission, so that OpenCraft is in
 the list of that pane. Turn on OpenCraft in the list. The text in the tab
@@ -142,8 +137,6 @@ The tab lists the key commands of the OpenCraft window with their keys, for
 example **Undo** with ⌘Z and **Hide or show the sidebar** with ⌃⌘S. You
 cannot change the keys.
 
-![The tab Shortcuts of the Settings window](images/settings-shortcuts.png)
-
 ### The tab About
 
 The tab shows the name of OpenCraft and its version. The button **Licence
@@ -157,16 +150,14 @@ is dim, and the tab names the file that has the notices.
 and **Report a fault** opens the issue page. Both links open in your default
 browser. OpenCraft fetches nothing when you open the tab.
 
-![The tab About of the Settings window](images/settings-about.png)
-
-If a change in the Settings window fails, a red message shows at the bottom of
-the window. Click **Close** to remove it.
+If a change in the settings fails, the window shows a message. Click
+**Close** to remove it.
 
 ## The Dock icon
 
 The Dock icon shows by default. To hide it:
 
-1. Open the Settings window. See above.
+1. Open the settings. See above.
 2. In the tab **General**, turn off **Show the Dock icon**.
 
 The window stays open. OpenCraft keeps this option for the next start. To
@@ -177,7 +168,7 @@ menu bar item to open the window.
 
 ## Start at login
 
-1. Open the Settings window. See above.
+1. Open the settings. See above.
 2. In the tab **General**, turn on **Start at login**.
 
 When you log in, OpenCraft starts with no window. The menu bar item shows,
@@ -196,8 +187,8 @@ To stop the start at login, turn off the switch.
 - macOS can show a message that a background item was added. System
   Settings > General > Login Items can show the item with the name
   `opencraft`.
-- If you turn off the item in System Settings, the Settings window still shows
-  the switch as on. Use the switch in the Settings window to change the option.
+- If you turn off the item in System Settings, OpenCraft still shows the switch
+  as on. Use the switch in the settings of OpenCraft to change the option.
 
 ## The window at start
 
@@ -232,7 +223,7 @@ click Go > Go to Folder, and type the path.
 | `profiles/device-settings.toml` | The device settings |
 | `profiles/removed/` | The profiles that you removed |
 | `control.sock` | The socket of the control by other programs. It is there only while the setting is on. |
-| `shell.toml` | The options of the Settings window, and the sizes of the panes of the window |
+| `shell.toml` | The settings of the tab **General**, and the size of the sidebar |
 | `opencraft.log` | The log file. See below. |
 | `opencraft.log.1` | The previous log file |
 | `opencraft.lock` | The file that prevents a second OpenCraft. It contains the process number of the OpenCraft that runs. |
