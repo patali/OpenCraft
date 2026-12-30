@@ -6,7 +6,7 @@
 namespace oc.app
 
 /// Size of the painted deck, with the space that its shadow needs.
-pub const RIG_W: f32 = 700.0
+pub const RIG_W: f32 = 648.0
 pub const RIG_H: f32 = 500.0
 /// Space around a key texture for its selection glow.
 pub const KEY_MARGIN: f32 = 12.0

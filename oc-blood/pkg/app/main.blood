@@ -174,12 +174,15 @@ priv fn run_mcp_cli(args: [str], sock_path: str, skill_text: str) -> u8 needs { 
     0u8
 }
 
-priv fn upload_painted(mut sh: ui.Window, img: image.Image) -> u32 needs { ui.WindowHost } {
-    sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()).raw
+priv fn upload_painted(mut sh: ui.Window, move img: image.Image) -> u32 needs { ui.WindowHost, oc.sys.Native } {
+    let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+    let image.Image { w: _, h: _, pixels } = move img
+    oc.sys.discard_buffer(move pixels)
+    id.raw
 }
 
 /// Upload the painted controller of the active appearance, and release the previous one.
-priv fn upload_rig_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost, std.tasks.Tasks } {
+priv fn upload_rig_textures(mut s: ViewState, mut sh: ui.Window) needs { ui.WindowHost, std.tasks.Tasks, oc.sys.Native } {
     let mode = s.theme_mode
     if s.rig_textures.mode == .Some(mode) { return }
     let old = s.rig_textures
@@ -827,6 +830,7 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     oc.engine.TextRenderer,
     ui.WindowHost,
     std.tasks.Tasks,
+    oc.sys.Native,
 } {
     let theme_arg = flag_value(args, "--theme") ?? "dark"
     let mode: ThemeMode = if theme_arg.lower() == "light" { .Light } else { .Dark }

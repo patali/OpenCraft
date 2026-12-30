@@ -11,6 +11,8 @@ const KNOB_PX: f32 = 3.0
 /// Size of the backdrop, in design units. The window stretches it over its whole area.
 pub const BACKDROP_W: f32 = 1024.0
 pub const BACKDROP_H: f32 = STUDIO_H
+/// The backdrop is a slow gradient, so half the pixels in each direction show it without loss.
+const BACKDROP_PX: f32 = 0.5
 
 @derive(Copy)
 priv struct Tone { r: f32, g: f32, b: f32 }
@@ -137,7 +139,7 @@ priv fn shade(what: Subject, rig: DeckRig, mode: ThemeMode, x: f32, y: f32) -> P
         .Deck => deck_paint(rig, mode, x / RIG_PX - RIG_W * 0.5, y / RIG_PX),
         .Knob { lit } => knob_paint(rig, mode, lit, x / KNOB_PX - KNOB_BOX_W * 0.5, y / KNOB_PX - KNOB_CAP_Y),
         .PreviewTile => preview_paint(mode, x / PREVIEW_PX, y / PREVIEW_PX),
-        .Backdrop => backdrop_paint(mode, x - BACKDROP_W * 0.5, y),
+        .Backdrop => backdrop_paint(mode, x / BACKDROP_PX - BACKDROP_W * 0.5, y / BACKDROP_PX),
     }
 }
 
@@ -896,5 +898,5 @@ priv fn backdrop_paint(mode: ThemeMode, dx: f32, y: f32) -> Paint {
 }
 
 pub fn paint_backdrop(mode: ThemeMode) -> image.Image needs { std.tasks.Tasks } {
-    paint(.Backdrop, mode, BACKDROP_W.to_u32(), BACKDROP_H.to_u32(), 1.6)
+    paint(.Backdrop, mode, (BACKDROP_W * BACKDROP_PX).to_u32(), (BACKDROP_H * BACKDROP_PX).to_u32(), 1.6)
 }

@@ -42,6 +42,7 @@ pub extern service Native {
     fn on_read_only_volume(path: [u8]) -> i32 = "oc_sys_on_read_only_volume"
     fn set_dock_visible(visible: i32) -> () = "oc_sys_set_dock_visible"
     fn activate_app() -> () = "oc_sys_activate_app"
+    fn discard_pages(mut buf: [u8]) -> () = "oc_sys_discard_pages"
     fn open_file_dialog(title: [u8], exts_csv: [u8], mut out_buf: [u8]) -> i64 = "oc_sys_open_file_dialog"
     fn save_file_dialog(title: [u8], default_name: [u8], mut out_buf: [u8]) -> i64 = "oc_sys_save_file_dialog"
     fn menubar_init() -> i32 = "oc_sys_menubar_init"
@@ -382,6 +383,12 @@ pub fn set_dock_visible(visible: bool) needs { Native } {
 /// Bring the application to the foreground.
 pub fn activate_app() needs { Native } {
     Native.activate_app()
+}
+
+/// Return the memory of a large temporary buffer to macOS. The content is undefined afterwards, so
+/// this takes the buffer.
+pub fn discard_buffer(move buf: Vec<u8>) needs { Native } {
+    Native.discard_pages(mut buf.view_of_mut())
 }
 
 /// Open a native macOS `NSOpenPanel` filtered by comma-separated extensions (e.g., `"png,jpg,webp"`).

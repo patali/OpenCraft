@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+#include <sys/mman.h>
 #include <sys/file.h>
 #include <mach-o/dyld.h>
 #include <limits.h>
@@ -1436,4 +1437,13 @@ void oc_sys_menubar_destroy(void) {
     ((void (*)(id, SEL))objc_msgSend)(g_status_item, sel_registerName("release"));
     g_status_item = NULL;
     objc_autoreleasePoolPop(pool);
+}
+
+// The allocator caches a large block after `free`, and its pages stay in the footprint of the
+// process. Only whole pages inside the buffer can go.
+void oc_sys_discard_pages(uint8_t *buf, size_t len) {
+    uintptr_t page = (uintptr_t)getpagesize();
+    uintptr_t from = ((uintptr_t)buf + page - 1) & ~(page - 1);
+    uintptr_t to = ((uintptr_t)buf + len) & ~(page - 1);
+    if (to > from) madvise((void *)from, to - from, MADV_FREE_REUSABLE);
 }
