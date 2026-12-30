@@ -3,9 +3,10 @@
 OpenCraft operates the VSD StreamDock N4 Pro controller on a Mac. You do not
 need the vendor software VSD Craft.
 
-The text and the pictures of the chapters show version 0.7.0, the latest
-release. The next version has a different window. Read
-[the differences](#differences-from-version-070) if you built it from source.
+The pictures of the chapters, and the places of the buttons in the text, are
+those of version 0.7.0. Version 0.8.0 has the same functions in a different
+window. [The window of version 0.8.0](#the-window-of-version-080) gives the
+place of each function.
 
 Read the first two chapters in their order. Then use the other chapters when
 you need them.
@@ -23,21 +24,51 @@ you need them.
 
 OpenCraft itself does not use the network. See [Privacy](privacy.md).
 
-## Differences from version 0.7.0
+## The window of version 0.8.0
 
-The next version is written again in a different language, with a new window.
-Your profiles stay the same. It needs macOS 15 or later. These functions of
-version 0.7.0 are not in it yet:
+The window shows the device in the middle, a toolbar above it, and three
+cards below it. The cards show the thing that you select: a control, the page,
+or the device. The button "⋯" on a card opens a sheet with all its tools.
+Escape closes a sheet, and shows the sheet that opened it.
 
-- OpenCraft stops when you close its window. Version 0.7.0 continued with no
-  window. A start at login still opens no window.
-- A second start does not show the window of the OpenCraft that runs. Use
-  **Open OpenCraft** in the menu bar item.
-- The window cannot crop or zoom an image, and you cannot drop a file or an
-  application from Finder on a key. A profile keeps the crop that it has.
-- The window cannot change the default title style of a profile.
-- There is no log file, no **Copy diagnostics**, and no button for the licence
-  notices.
+![The sheet of an action with three steps](images/action-sheet.jpg)
+
+| Function | Its place in version 0.8.0 |
+|---|---|
+| Select a control | Click a key, a bar panel, or a knob |
+| Select the page | Click the groove below the knobs |
+| Select the device | Click **Connected** or **Offline** in the toolbar |
+| Title, fill, icon, and image of a key | The card **Appearance**. The button "⋯" has the font, the size, the position, all colours, the zoom and the position of the image, and **Copy to all pages**. |
+| Two pictures of a toggle | The buttons **Off** and **On** at the top of the same sheet |
+| Action of a gesture | The card **Action**: select the gesture, and click **Choose an action…**. The button "⋯" opens the form of the action. |
+| Steps of a sequence or a cycle, functions of a knob, the two actions of a toggle | The form of the action. Click a step to open its form. **Back** goes to the list again. |
+| Different actions for the two directions of a knob | The form of the action **Turn** |
+| Library | The button "⋯" of the card **Quick Actions** |
+| Profiles, folders, import, ready profiles | Click the name of the profile in the toolbar |
+| Colour, linked applications, default title style, copy, export, and removal of a profile | The button "⋯" beside the profile in that sheet, or ⌃⌘P |
+| Name, order, first page, copy, removal, and background of a page or a folder | Select the page |
+| Brightness, screen off, haptic feedback, and knob lights | Select the device |
+| Sidebar | ⌃⌘S. The window starts without the sidebar. |
+| Settings | The gear in the toolbar, or ⌘,. The settings show in a sheet of the window. |
+| All commands and shortcuts | ⌘K, and **Settings > Shortcuts** |
+
+### Differences from version 0.7.0
+
+Your profiles stay the same. The commands `opencraft ctl` and
+`opencraft mcp` stay the same. These things are different:
+
+- Version 0.8.0 needs macOS 15 or later.
+- You cannot drag an action from the library to a control. Select the
+  control, and click the action.
+- The list of applications shows names and no icons.
+- ⌘\\ hides and shows the cards. Version 0.7.0 used ⌥⌘I for the right
+  panel.
+- There are no right-click menus. The cards, the sheets, and ⌘K have their
+  commands.
+- Nobody tested version 0.8.0 with VoiceOver.
+- While the menu of the menu bar item is open, the device waits. An input on
+  the device runs its action when the menu closes. The slider
+  **Brightness** in the menu also applies when the menu closes.
 
 ## Words in this guide
 

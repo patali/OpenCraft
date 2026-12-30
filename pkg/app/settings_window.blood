@@ -37,17 +37,17 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, s: ViewState, p: Palette, mod
                 }
             }
             oc_divider_h(mut v, p, "d1")
-            oc_switch_row(mut v, p, mode, "show_win", "Show window when OpenCraft starts", s.shell.show_window_at_start, .ToggleShowWindowAtStart)
+            oc_switch_row(mut v, p, mode, "show_win", "Show the window at start", s.shell.show_window_at_start, .ToggleShowWindowAtStart)
             oc_divider_h(mut v, p, "d2")
-            oc_switch_row(mut v, p, mode, "show_dock", "Show Dock icon", s.shell.show_dock_icon, .ToggleShowDockIcon)
+            oc_switch_row(mut v, p, mode, "show_dock", "Show the Dock icon", s.shell.show_dock_icon, .ToggleShowDockIcon)
             oc_divider_h(mut v, p, "d3")
             if s.login_read_only {
                 v.row("login_ro", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-                    v.text("lbl", "Start OpenCraft at login", lbl_st)
+                    v.text("lbl", "Start at login", lbl_st)
                     v.text("ro", "Unavailable from read-only volume", help_st)
                 }
             } else {
-                oc_switch_row(mut v, p, mode, "start_login", "Start OpenCraft at login", s.start_at_login, .ToggleStartAtLogin)
+                oc_switch_row(mut v, p, mode, "start_login", "Start at login", s.start_at_login, .ToggleStartAtLogin)
             }
         }
 

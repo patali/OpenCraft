@@ -7,9 +7,8 @@ Mirabox. It is written in
 embedded web browser.
 
 > **Status.** The latest release is 0.7.0, the last version in Rust. The code
-> in this repository is the next version, in Blood. Some functions of 0.7.0
-> are not in it yet: see the
-> [differences](docs/user/README.md#differences-from-version-070).
+> in this repository is version 0.8.0, in Blood, with a new window. See
+> [the window of version 0.8.0](docs/user/README.md#the-window-of-version-080).
 >
 > OpenCraft operates the VSD StreamDock N4 Pro
 > on macOS: keys (with short, long, double press, hold, and two-state faces),
@@ -65,8 +64,8 @@ one device at the same time. The full procedure is in
 1. Connect the device, and open OpenCraft. At the first start, select a
    starter profile, and click **Start**.
 2. In the window, click a key face.
-3. In the inspector at the right, type a title, and click a fill colour.
-4. On the card **Press**, click **Add an action**, and select an action,
+3. On the card **Appearance**, type a title, and click a fill colour.
+4. On the card **Action**, click **Choose an action…**, and select an action,
    for example **Open a URL**. Type a URL.
 5. Push the key on the device.
 
@@ -96,7 +95,9 @@ variable `OPENCRAFT_NO_DEVICE` set, the engine does not look for a device.
 
 `--headless-render <file.png>` draws one frame of the window to a file. It
 uses its own profile, opens no window, and uses no device. `--theme light`
-gives the light theme.
+gives the light theme. `--modal <scene>` shows a part of the window, for
+example `sequence` or `page`. The scenes are in
+`pkg/app/render_scenes.blood`.
 
 CI runs these checks on each pull request. Run them before you push. No
 device is necessary.

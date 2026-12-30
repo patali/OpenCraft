@@ -4,19 +4,30 @@ This file lists the changes for each version. Its form follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.0] - Not released
+
+This version is written again in the language Blood, with a new window. The
+profiles stay the same.
+
+### Added
+
+- `--headless-render` draws one frame of the window to a file.
 
 ### Changed
 
-- OpenCraft is written again in Blood, with a new window: a drawn controller, a
-  toolbar, and three cards, in a dark and a light theme. The profiles stay the
-  same.
+- The window shows a drawn controller, a toolbar, and three cards, in a dark
+  and a light theme. The
+  [user guide](docs/user/README.md#the-window-of-version-080) gives the
+  place of each function.
+- The settings show in a sheet of the window.
+- When you close the window, the Dock icon goes away. OpenCraft continues to
+  run, and the menu bar item opens the window again.
 - OpenCraft needs macOS 15 or later.
 
 ### Removed
 
-- Some functions of 0.7.0 are not in this version yet. The list is in the
-  [user guide](docs/user/README.md#differences-from-version-070).
+- The drag of an action from the library, the right-click menus, and the icons
+  in the list of applications.
 
 ## [0.7.0] - 2026-11-22
 

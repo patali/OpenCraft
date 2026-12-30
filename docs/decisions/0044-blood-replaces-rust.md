@@ -39,7 +39,8 @@ has that part.
 ## Results
 
 - One code base, and one build command.
-- The new window does not have all functions of 0.7.0. The list is in the
+- The new window has a different arrangement, and some small functions of 0.7.0
+  are not in it. The list is in the
   [user guide](../user/README.md#differences-from-version-070).
 - Blood is a young language. A fault of the toolchain can stop a release. The
   pinned version limits that risk.

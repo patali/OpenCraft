@@ -270,6 +270,17 @@ them. WCAG gives the ratio of contrast from 1 to 21.
 
 ## 3. Components
 
+These are the shared components of the current window. The tables of sections
+3.1 to 3.4 have names of the 0.7.0 window.
+
+| Function | File | Use it for |
+|---|---|---|
+| `studio_card`, `studio_track`, `studio_segment`, `studio_swatch`, `studio_slider` | `pkg/app/studio.blood` | The parts of the three cards. They follow the scale of the drawn device. |
+| `draw_sheet` | `pkg/app/pickers.blood` | Each sheet: the dim layer, the title, and the close button. `ViewState.open_modal` keeps the sheet below it. |
+| `oc_field`, `oc_button`, `oc_segment_btn` | `pkg/app/controls.blood` | Fields and buttons in a sheet |
+| `oc_choice`, `oc_number`, `oc_note` | `pkg/app/action_sheet.blood` | One choice of some values, a number with its range, and a help text |
+| `draw_colour_row` | `pkg/app/pickers.blood` | A colour that opens the colour picker |
+
 Use a shared component before you make a new one. A new component that two
 parts use goes into `view/controls.rs` (a control) or `view/form.rs` (an
 inspector part). Do not copy a component and change it at the call site.

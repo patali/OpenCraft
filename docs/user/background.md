@@ -7,7 +7,8 @@ window only to change the settings.
 
 Close the window as usual, for example with the red button at the top left.
 OpenCraft continues to run. The device continues to operate, and each action
-continues to operate.
+continues to operate. The Dock icon goes away, and OpenCraft is not in the
+list of Command-Tab until you open the window again.
 
 To quit OpenCraft, use **Quit OpenCraft** in the menu bar item, or push
 Command-Q while a window of OpenCraft is in front. When OpenCraft quits, the
