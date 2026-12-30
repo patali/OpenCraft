@@ -9,25 +9,13 @@ pub fn ViewState.clipboard_control(s: ViewState) -> Option<oc.core.ControlId> {
     match s.selected_control { .Some(cid) if cid.kind != .TouchBar => .Some(cid), _ => .None }
 }
 
-/// The display of a control. A knob has the panel that shows its state.
-pub fn shown_surface(cl: oc.engine.ControlLayout) -> Option<oc.core.SurfaceId> {
-    match cl.surface { .Some(own) => .Some(own), .None => cl.feedback_surface }
-}
-
-/// The control has an appearance or an action on the shown page. The panel that shows the state of
-/// a knob is a part of the knob.
+/// The control has an appearance or an action on the shown page.
 pub fn ViewState.has_content(s: ViewState, cid: oc.core.ControlId) -> bool {
     let .Some(cl) = s.control_layout(cid) else { return false }
-    let surface = shown_surface(cl)
-    let panel: Option<oc.core.ControlId> = if cl.surface is .None {
-        match surface { .Some(sid) => s.control_of_surface(sid), .None => .None }
-    } else {
-        .None
-    }
-    if surface is .Some(sid) {
+    if cl.surface is .Some(sid) {
         if s.surface_entry_idx(sid) is .Some(i) { if !s.surfaces[i].state.content.is_empty() { return true } }
     }
-    for b in s.bindings { if b.binding.control == cid || panel == .Some(b.binding.control) { return true } }
+    for b in s.bindings { if b.binding.control == cid { return true } }
     false
 }
 

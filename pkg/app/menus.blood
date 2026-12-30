@@ -69,6 +69,10 @@ pub fn popup_menu_of(s: ViewState, target: MenuTarget, has_new_image: bool) -> P
                 m.item("Choose Image…", true, .PickSurfaceImage)
                 m.item("Edit Appearance…", true, .OpenSheet { sheet: .KeyDesign })
             }
+            if s.light_of_knob(id) is .Some(index) {
+                m.separator()
+                m.item("Light Colour…", true, .OpenColourPicker { target: .Knob { index } })
+            }
             m.separator()
             m.item("Copy", true, .CopyControl)
             let has_surface = match s.control_layout(id) { .Some(cl) => cl.surface is .Some(_), .None => false }

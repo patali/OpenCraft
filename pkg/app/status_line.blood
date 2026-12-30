@@ -22,9 +22,6 @@ pub fn input_text(li: LastInput) -> str {
 pub fn ViewState.help_text(s: ViewState) -> str {
     if s.action_drag is .Some(_) { return HELP_ACTION_DRAG }
     if s.drag_control is .Some(_) { return HELP_KEY_DRAG }
-    if s.feedback_panel_of_knob() is .Some(_) {
-        if s.selected_control is .Some(knob) { return "The dashed outline shows the bar panel that gives feedback for ${display_control_label(knob)}" }
-    }
     if s.scope == .Device { return HELP_DEVICE }
     if s.scope == .Page {
         if s.location.last_folder() is .None { return HELP_BACKGROUND }

@@ -44,9 +44,9 @@ priv fn control_symbol(kind: oc.core.ControlKind) -> str {
     match kind { .Key => "square", .Knob => "dial.medium", .BarPanel | .TouchBar => "rectangle" }
 }
 
-/// Title that a control shows on its display, or on the panel of a knob.
+/// Title that a control shows on its display.
 priv fn ViewState.control_label(s: ViewState, cl: oc.engine.ControlLayout) -> Option<str> {
-    let .Some(sid) = shown_surface(cl) else { return .None }
+    let .Some(sid) = cl.surface else { return .None }
     let .Some(i) = s.surface_entry_idx(sid) else { return .None }
     match s.surfaces[i].state.content.base.label { .Some(t) if !t.trim().is_empty() => .Some(t.clone()), _ => .None }
 }

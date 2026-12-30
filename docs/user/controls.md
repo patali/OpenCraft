@@ -10,7 +10,7 @@ action. The procedure is in
 | Control | How to select it | Gestures |
 |---|---|---|
 | Key | Click its key face | Press, Release, Long (long press), Double (double press) |
-| Knob | Click the knob below the bar panels | Turn (turn left and turn right), Push. The card of a knob also has **Tap ›**, which selects the bar panel above it. |
+| Knob | Click the knob below the bar panels | Turn (turn left and turn right), Push. |
 | Bar panel | Click the bar panel | Tap |
 | Touch bar | Click the groove below the knobs. This selects the page: the swipes are part of the page. | Swipe left (**Swipe L**), Swipe right (**Swipe R**) |
 
@@ -44,7 +44,6 @@ Knob 1 is below bar panel 1.
 | Part | What it shows |
 |---|---|
 | A green outline | The selected control. At the start, the selected control is the key at the top left. |
-| A dashed outline on a bar panel | The bar panel that gives feedback for the selected knob. The line of help tells which knob. |
 | A plus (+) on a key face | The key has no title, no fill, no icon, no image, and no action |
 | A dashed border and "Drop here" | The control below the pointer during a drag from the library, or the key face below the pointer during a drag of a key. See [Drag an action onto a control](actions.md#drag-an-action-onto-a-control) and [Move or swap a key](first-key.md#move-or-swap-a-key). |
 | The ring of a knob | The colour of the knob light, when the knob lights are set to **Colours** |
@@ -64,8 +63,7 @@ device picture and the cards are smaller.
 Assign [Multi-function knob](actions.md#multi-function-knob) to use one action
 for both turn directions and Push. The card then shows **Functions**.
 
-1. Click a knob, for example **CH 01**. This is knob 1. The bar panel that
-   gives the feedback of the knob gets a dashed outline.
+1. Click a knob, for example **CH 01**. This is knob 1.
 2. On the card of the action, click **Turn**, and set an action. See
    [Actions](actions.md). The action is for a turn to the left and for a
    turn to the right.
@@ -95,14 +93,23 @@ The card shows the two directions also when the two actions are different,
 for example when they have different settings, or when only one turn has
 an action.
 
-### The bar panel of a knob
+### The light of a knob
 
-The card **Appearance** of a knob changes the bar panel above the knob: its
-title, its fill, and its icon or image. See
-[Set the title and the fill](first-key.md#2-set-the-title-and-the-fill).
+1. Click the knob.
+2. On the card **Light**, click a colour. The last circle opens all colours.
+   Or right-click the knob, and select **Light Colour…**.
 
-**Tap ›** on the card of the action selects that bar panel, so that you can
-set the action of a tap.
+The colour is for this knob only. But if the lights show the effect or are
+off, a colour also sets the mode **Colours** for all knob lights. The
+colours are device settings: they are the same on all pages and in all
+profiles. The mode and the brightness of the lights are in the
+[device settings](#device-settings).
+
+### The bar panel above a knob
+
+A knob and the bar panel above it are two controls. Each one has its own
+actions, and a change to one does not change the other. To change the title,
+the fill, the icon or the tap of the bar panel, click the bar panel.
 
 ### How a knob operates
 
@@ -112,9 +119,6 @@ set the action of a tap.
   panel above the knob. For example, the sound volume shows a bar on bar
   panel 1 for knob 1.
 - A knob has no "release" gesture.
-
-The colours of the knob lights are device settings. See
-[Device settings](#device-settings).
 
 ## The touch bar
 
@@ -224,7 +228,7 @@ the thing can do now.
 
 | Right-click this | The menu has |
 |---|---|
-| A key, a bar panel, or a knob | **Choose Action…**, or **Edit Action…**, **Change Action…**, and **Test Action**. Then the icon, the image, and the appearance, if the control has a display. Then **Copy**, **Paste**, **Copy to All Pages**, **Remove Action**, and **Clear**. |
+| A key, a bar panel, or a knob | **Choose Action…**, or **Edit Action…**, **Change Action…**, and **Test Action**. Then the icon, the image, and the appearance, if the control has a display. For a knob with a light: **Light Colour…**. Then **Copy**, **Paste**, **Copy to All Pages**, **Remove Action**, and **Clear**. |
 | A key that opens a folder | The same, and **Open Folder** |
 | The groove below the knobs, the display between the keys, or the window beside the device | The menu of the page or the folder that the window shows |
 | The body of the device | **Device Settings…**, **Brightness**, and **Profile Settings…** |
@@ -508,7 +512,8 @@ select **Wake Device** in the menu bar item or open the OpenCraft window.
 A device key also wakes it. The first press starts no action. See
 [Screen off](actions.md#screen-off).
 
-To give each knob light a colour:
+To give one knob light a colour, see [The light of a knob](#the-light-of-a-knob).
+To give each knob light a colour here:
 
 1. On the card **Knob lights**, click **Colours**.
 2. Click the circle of a knob. The first circle is knob 1.

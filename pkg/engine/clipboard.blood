@@ -1,49 +1,11 @@
 namespace oc.engine
 
-/// Parts of a profile that belong to one control on a page.
-@derive(Copy, Eq, Show)
-pub struct ControlParts {
-    pub surface: Option<oc.core.SurfaceId>,
-    pub panel: Option<oc.core.ControlId>,
-}
-
-pub fn ControlParts.of(d: oc.core.Descriptor, control: oc.core.ControlId) -> Option<ControlParts> {
-    let .Some(found) = d.control(control) else { return .None }
-    if found.surface.is_some() {
-        return .Some(ControlParts { surface: found.surface, panel: .None })
-    }
-    let fb: Option<oc.core.SurfaceId> = match found.feedback_surface {
-        .Some(sid) => {
-            match d.surface(sid) {
-                .Some(surf) if surf.slot.is_some() => .Some(sid),
-                _ => .None,
-            }
-        },
-        .None => .None,
-    }
-    let panel: Option<oc.core.ControlId> = match fb {
-        .Some(sid) => {
-            let out: Option<oc.core.ControlId> = .None
-            for c in d.controls {
-                if c.surface is .Some(cs) && cs == sid {
-                    out = .Some(c.id())
-                    break
-                }
-            }
-            out
-        },
-        .None => .None,
-    }
-    .Some(ControlParts { surface: fb, panel })
-}
-
 /// Snapshot of one control's appearance and bindings for Copy/Paste/Move/Clear.
 @derive(Eq, Show)
 pub struct ControlContent {
     pub kind: oc.core.ControlKind,
     pub surface: Option<SurfaceContent>,
     pub bindings: Vec<(GestureKind, Action)>,
-    pub panel: Option<Vec<(GestureKind, Action)>>,
 }
 
 priv fn bindings_of_control(page: Page, control: oc.core.ControlId) -> Vec<(GestureKind, Action)> {
@@ -56,20 +18,15 @@ priv fn bindings_of_control(page: Page, control: oc.core.ControlId) -> Vec<(Gest
     out
 }
 
-pub fn ControlContent.read(page: Page, control: oc.core.ControlId, parts: ControlParts) -> ControlContent {
-    let surface: Option<SurfaceContent> = match parts.surface {
+pub fn ControlContent.read(page: Page, control: oc.core.ControlId, surface: Option<oc.core.SurfaceId>) -> ControlContent {
+    let look: Option<SurfaceContent> = match surface {
         .Some(sid) => .Some(page.content(sid)),
-        .None => .None,
-    }
-    let panel: Option<Vec<(GestureKind, Action)>> = match parts.panel {
-        .Some(pid) => .Some(bindings_of_control(page, pid)),
         .None => .None,
     }
     ControlContent {
         kind: control.kind,
-        surface: move surface,
+        surface: move look,
         bindings: bindings_of_control(page, control),
-        panel: move panel,
     }
 }
 
@@ -78,7 +35,6 @@ pub fn ControlContent.empty(kind: oc.core.ControlKind) -> ControlContent {
         kind,
         surface: .Some(SurfaceContent.empty()),
         bindings: [],
-        panel: .Some([]),
     }
 }
 
@@ -87,11 +43,7 @@ pub fn ControlContent.is_empty(c: ControlContent) -> bool {
         .Some(s) => s.is_empty(),
         .None => true,
     }
-    let panel_empty = match c.panel {
-        .Some(p) => p.is_empty(),
-        .None => true,
-    }
-    surf_empty && c.bindings.is_empty() && panel_empty
+    surf_empty && c.bindings.is_empty()
 }
 
 priv fn add_binding_changes(
@@ -116,14 +68,13 @@ pub fn ControlContent.changes(
     c: ControlContent,
     page: Page,
     control: oc.core.ControlId,
-    parts: ControlParts,
+    surface: Option<oc.core.SurfaceId>,
 ) -> (Option<(oc.core.SurfaceId, SurfaceContent)>, Vec<(oc.core.ControlId, GestureKind, Option<Action>)>) {
-    let surface: Option<(oc.core.SurfaceId, SurfaceContent)> = .None
-    if parts.surface is .Some(id) && c.surface is .Some(content) { surface = .Some((id, content.clone())) }
+    let look: Option<(oc.core.SurfaceId, SurfaceContent)> = .None
+    if surface is .Some(id) && c.surface is .Some(content) { look = .Some((id, content.clone())) }
     let bindings: Vec<(oc.core.ControlId, GestureKind, Option<Action>)> = []
     add_binding_changes(mut bindings, page, control, c.bindings)
-    if parts.panel is .Some(panel) && c.panel is .Some(list) { add_binding_changes(mut bindings, page, panel, list) }
-    (move surface, move bindings)
+    (move look, move bindings)
 }
 
 /// Put this content on a page that the device does not show. Return true if the page changed.
@@ -131,11 +82,11 @@ pub fn ControlContent.write(
     c: ControlContent,
     mut page: Page,
     control: oc.core.ControlId,
-    parts: ControlParts,
+    surface: Option<oc.core.SurfaceId>,
 ) -> bool {
-    let (surface, bindings) = c.changes(page, control, parts)
+    let (look, bindings) = c.changes(page, control, surface)
     let changed = false
-    if surface is .Some((id, content)) && page.set_content(id, content.clone()) { changed = true }
+    if look is .Some((id, content)) && page.set_content(id, content.clone()) { changed = true }
     for item in bindings {
         if page.set_binding(item.0, item.1, item.2.clone()) { changed = true }
     }

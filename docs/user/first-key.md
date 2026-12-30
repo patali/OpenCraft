@@ -259,8 +259,8 @@ the same with a bar panel and a knob.
 - You can paste a key only on a key, a bar panel only on a bar panel, and a
   knob only on a knob. If the copy is of a different kind, **Paste** is dim,
   and the status line tells you why when you push Command-V.
-- A knob takes its bar panel with it: the bar panel that shows the feedback
-  of the knob, with its title, fill, icon or image, and its **Tap** action.
+- A copy of a knob has only the actions of the knob. The bar panel above the
+  knob does not change.
 - You can paste on a different page, and in a different profile. The copy
   stays until you copy a different control or quit OpenCraft.
 - When a text field has the cursor, Command-C, Command-V, Delete, and the

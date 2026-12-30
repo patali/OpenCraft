@@ -519,6 +519,10 @@ pub fn oc_swatch_matrix(
                         v.on_click(on_pick(hex))
                     }
                 }
+                // Empty cells keep the colours of a short last row in their columns.
+                for i in end..(start + cols) {
+                    v.row("sw_${i}", ui.Box { w: .Fixed { pt: tile_pt }, h: .Fixed { pt: tile_pt } }) { mut _ => }
+                }
             }
         }
     }

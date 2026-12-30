@@ -833,3 +833,63 @@ test "the pointer drags the handle of a step to a different place in the list" {
     let order = contained_actions(now, "actions")
     assert order[0u64].kind == oc.actions.KIND_SCREEN_OFF && order[2u64].kind == oc.actions.KIND_CLOSE_FOLDER
 }
+
+priv fn state_with_lights() -> ViewState {
+    let s = make_sample_state()
+    s.apply_event(.DeviceSettings(oc.engine.DeviceSettings {
+        brightness: 80u8, screen_off_minutes: 0u16, haptic: true,
+        knob_lights: oc.engine.KnobLights { mode: .Effect, brightness: 80u8, colors: [oc.engine.Color.white(), oc.engine.Color.white(), oc.engine.Color.white(), oc.engine.Color.white()] },
+    }), 100u64)
+    s
+}
+
+test "a click on a circle and on a colour changes the light of that knob" {
+    let s = state_with_lights()
+    s.select_device()
+    let scene = open_scene(s)
+    let lights = studio_id().child("foot").child("cards").child("lights").child("body").child("rings")
+    click_on(mut s, mut scene, lights.child("k_1"))
+    assert s.modal == .ColourPicker
+    s.pending_commands.clear()
+    let .Some(r) = scene.rect_of(ui.key("root").child("colour_picker").child("mid").child("card").child("grid")) else { assert false; return }
+    let grid = ui.key("root").child("colour_picker").child("mid").child("card").child("grid")
+    let (.Some(above), .Some(below)) = (scene.rect_of(grid.index(0u64).child("sw_1")), scene.rect_of(grid.index(1u64).child("sw_7"))) else { assert false; return }
+    assert (above.x - below.x).abs() < 0.5
+    let (x, y) = (r.x + 12.0, r.y + 12.0)
+    send_input(mut s, mut scene, .Pointer, .Move { x, y })
+    send_input(mut s, mut scene, .Pointer, .Down { x, y })
+    send_input(mut s, mut scene, .Pointer, .Up { x, y })
+    let chosen: Option<oc.engine.KnobLights> = .None
+    for c in s.pending_commands { if c is .SetDeviceSettings(d) { chosen = .Some(d.knob_lights.clone()) } }
+    let .Some(now) = chosen else { assert false; return }
+    assert now.mode == .Colors
+    assert now.colors[1u64] == rgb_of_hex(KNOB_COLOURS[0u64])
+    assert now.colors[0u64] == oc.engine.Color.white()
+}
+
+test "a knob has the card of its light, and the bar panel above it stays as it is" {
+    let s = state_with_lights()
+    let knob = oc.core.ControlId.new(.Knob, 2u8)
+    let panel = oc.core.ControlId.new(.BarPanel, 2u8)
+    bind(mut s, panel, .Tap, oc.engine.Action.new(oc.actions.KIND_SCREEN_OFF.clone()))
+    s.select_control(knob)
+    assert s.selected_surface is .None
+    assert s.has_content(panel) && !s.has_content(knob)
+    s.pending_commands.clear()
+
+    let scene = open_scene(s)
+    let cards = studio_id().child("foot").child("cards")
+    assert scene.rect_of(cards.child("appearance")) is .None
+    click_on(mut s, mut scene, cards.child("light").child("body").child("r").child("c").child("lights").child("q_0"))
+    assert s.pending_commands.len() == 1u64
+    let .SetDeviceSettings(next) = s.pending_commands[0u64] else { assert false; return }
+    assert next.knob_lights.mode == .Colors
+    assert next.knob_lights.colors[1u64] == rgb_of_hex(0xff0000u32)
+    assert next.knob_lights.colors[0u64] == oc.engine.Color.white()
+
+    click_on(mut s, mut scene, cards.child("light").child("body").child("r").child("c").child("lights").child("other"))
+    assert s.modal == .ColourPicker
+
+    s.select_control(panel)
+    assert s.selected_surface == .Some(oc.core.SurfaceId.new(.BarPanel, 2u8))
+}

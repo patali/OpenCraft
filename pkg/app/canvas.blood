@@ -123,8 +123,6 @@ priv fn draw_surface(mut v: ui.View<Msg>, s: ViewState, p: Palette, t: Stage, si
             oc_name(mut v, s.control_title(cid))
             if is_target {
                 draw_drop_mark(mut v, p, t, w, h, row.face_r * f)
-            } else if s.feedback_panel_of_knob() == .Some(sid) {
-                draw_dashed_line(mut v, "feedback", w, h, row.face_r * f, WIDTH_OUTLINE, 5.0, p.accent_line.to_ui())
             } else if is_empty {
                 let ink = p.device_key_empty_border.to_ui()
                 draw_dashed_line(mut v, "empty", w, h, row.face_r * f, HAIRLINE * 1.25, 4.0, ink)

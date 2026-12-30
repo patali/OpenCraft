@@ -5,6 +5,7 @@ namespace oc.app
 /// Colours of a key that the card offers. The first circle of the row is the key of the theme.
 priv const QUICK_FILLS_DARK: [u32; 4] = [0x0e1216u32, 0x64748bu32, 0x8290a1u32, 0x475a70u32]
 priv const QUICK_FILLS_LIGHT: [u32; 1] = [0xada299u32]
+priv const QUICK_LIGHTS: [u32; 4] = [0xff0000u32, 0xff8000u32, 0x00ff00u32, 0x0000ffu32]
 
 /// Common actions of the card, each with the kind that the engine knows.
 priv struct QuickAction { label: str, symbol: str, kind: str }
@@ -145,6 +146,49 @@ priv fn draw_fill_swatches(mut v: ui.View<Msg>, p: Palette, mode: ThemeMode, z: 
     }
 }
 
+/// Card of a knob in the place of the appearance: a knob has no display, only a light.
+priv fn draw_light_card(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio, cid: oc.core.ControlId) {
+    studio_card(mut v, p, mode, z, "light", "${display_control_label(cid)} · Light", .None) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Hug, gap: z.pt(13.0), align: .Center }) { mut v =>
+            draw_preview_tile(mut v, s, p, z, false)
+            v.col("c", ui.Box { w: .Fill, h: .Hug, gap: z.pt(6.5) }) { mut v =>
+                let help = text_style(mut v, p.studio_quiet.to_ui(), z.font(TYPE_SMALL, ui.FACE_REGULAR))
+                match s.device_settings {
+                    .None => v.text("h", "The device settings are not available yet.", help),
+                    .Some(ds) => if s.light_of_knob(cid) is .Some(index) {
+                        let lights = ds.knob_lights.clone()
+                        let colour = lights.colors[index]
+                        let text = match lights.mode {
+                            .Colors => "Colour ${colour.to_hex()}",
+                            .Effect => "The lights show the effect.",
+                            .Off => "The lights are off.",
+                        }
+                        v.row("now", ui.Box { w: .Fill, h: z.fixed(CELL_H), align: .Center }) { mut v => v.text("t", text, help) }
+                        // The light has its own colour only in this mode.
+                        let current: Option<u32> = if lights.mode == .Colors { .Some(hex_of(colour)) } else { .None }
+                        draw_light_swatches(mut v, p, z, index, current)
+                    } else {
+                        v.text("h", "This knob has no light.", help)
+                    },
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_light_swatches(mut v: ui.View<Msg>, p: Palette, z: Studio, index: u64, current: Option<u32>) {
+    let is_quick = for hex in QUICK_LIGHTS { if current == .Some(hex) { break true } } else { false }
+    v.row("lights", ui.Box { w: .Fill, h: .Hug, gap: z.pt(3.6), align: .Center }) { mut v =>
+        for i in 0u64..QUICK_LIGHTS.len() {
+            let hex = QUICK_LIGHTS[i]
+            studio_swatch(mut v, p, z, "q_${i}", "Light ${rgb_of_hex(hex).to_hex()}", sample_color(hex), current == .Some(hex), .PickColour { target: .Knob { index }, hex: .Some(hex) })
+        }
+        // The last circle holds any other colour, and opens all colours.
+        let other = if !is_quick && current is .Some(hex) { sample_color(hex) } else { p.studio_field.to_ui() }
+        studio_swatch(mut v, p, z, "other", "All colours", other, current.is_some() && !is_quick, .OpenColourPicker { target: .Knob { index } })
+    }
+}
+
 priv fn draw_gesture_track(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode, z: Studio, cid: oc.core.ControlId) {
     let current = s.edited_gesture(cid)
     let cards = s.gesture_cards(cid)
@@ -153,11 +197,6 @@ priv fn draw_gesture_track(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: 
         for c in cards {
             studio_segment(mut v, p, mode, z, "g_${c.0.key()}", c.1, c.0 == current, true, .SelectGesture { gesture: c.0 })
             segment_keys(mut v, at, cards.len(), |i| Msg.SelectGesture { gesture: cards[i].0 })
-        }
-        // The panel of a knob is below the finger too, so its tap belongs to the knob for the user.
-        if s.panel_of_knob(cid) is .Some(panel) {
-            studio_segment(mut v, p, mode, z, "panel", "Tap ›", false, true, .SelectControl { id: panel })
-            oc_tooltip(mut v, "The tap of ${display_control_label(panel).lower()}")
         }
     }
 }
@@ -387,7 +426,7 @@ pub fn draw_cards(mut v: ui.View<Msg>, s: ViewState, p: Palette, mode: ThemeMode
         match (s.scope, s.selected_control) {
             (.Device, _) => draw_device_cards(mut v, s, p, mode, z),
             (.Control, .Some(cid)) => {
-                draw_appearance_card(mut v, s, p, mode, z, cid)
+                if cid.kind == .Knob { draw_light_card(mut v, s, p, mode, z, cid) } else { draw_appearance_card(mut v, s, p, mode, z, cid) }
                 draw_action_card(mut v, s, p, mode, z, cid)
                 draw_quick_card(mut v, s, p, mode, z, cid)
             },

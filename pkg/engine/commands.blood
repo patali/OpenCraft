@@ -231,7 +231,7 @@ priv fn obey(mut e: Engine, move cmd: Command) -> bool needs {
         .CopyControl { control } => copy_control(mut e, control),
         .PasteControl { control } => paste_control(mut e, control),
         .ClearControl { control } => {
-            if parts_of(mut e, control).is_some() { put_control(mut e, control, ControlContent.empty(control.kind)) }
+            if known_control(mut e, control).is_some() { put_control(mut e, control, ControlContent.empty(control.kind)) }
         },
         .CopyToAllPages { control } => copy_to_all_pages(mut e, control),
         .MoveControl { from, to } => move_control(mut e, from, to),
@@ -741,10 +741,10 @@ priv fn test_action(mut e: Engine, binding: BindingId) {
 
 // --- Controls ---------------------------------------------------------------------------------
 
-priv fn parts_of(mut e: Engine, control: oc.core.ControlId) -> Option<ControlParts> {
-    let parts = ControlParts.of(e.descriptor, control)
-    if parts.is_none() { problem(mut e, "This device has no ${control.label()}.") }
-    parts
+priv fn known_control(mut e: Engine, control: oc.core.ControlId) -> Option<oc.core.Control> {
+    let found = e.descriptor.control(control)
+    if found.is_none() { problem(mut e, "This device has no ${control.label()}.") }
+    found
 }
 
 /// The page that holds the control now.
@@ -759,8 +759,8 @@ priv fn page_with(e: Engine, control: oc.core.ControlId) -> Page {
 }
 
 priv fn copy_control(mut e: Engine, control: oc.core.ControlId) {
-    let .Some(parts) = parts_of(mut e, control) else { return }
-    let content = ControlContent.read(page_with(e, control), control, parts)
+    let .Some(found) = known_control(mut e, control) else { return }
+    let content = ControlContent.read(page_with(e, control), control, found.surface)
     e.clipboard = .Some((move content, e.store.dir.clone()))
     emit_event(mut e, .Clipboard(control.kind))
 }
@@ -789,7 +789,7 @@ priv fn paste_control(mut e: Engine, control: oc.core.ControlId) needs {
         problem(mut e, "OpenCraft did not paste: the copy is of a ${kind}, and a paste is possible only on a ${kind}.")
         return
     }
-    if parts_of(mut e, control).is_none() { return }
+    if known_control(mut e, control).is_none() { return }
     if source_dir != e.store.dir && content.surface.clone() is .Some(surface) {
         if !adopt_image(mut e, mut surface.base, source_dir) { return }
         if surface.on_face.clone() is .Some(face) {
@@ -804,8 +804,8 @@ priv fn paste_control(mut e: Engine, control: oc.core.ControlId) needs {
 priv fn put_control(mut e: Engine, control: oc.core.ControlId, content: ControlContent) needs {
     std.sys.Fs, oc.core.HidTransport, oc.core.SleepClock, TextRenderer,
 } {
-    let .Some(parts) = ControlParts.of(e.descriptor, control) else { return }
-    let (surface, bindings) = content.changes(page_with(e, control), control, parts)
+    let .Some(found) = e.descriptor.control(control) else { return }
+    let (surface, bindings) = content.changes(page_with(e, control), control, found.surface)
     if surface.is_some() || !bindings.is_empty() { cancel_control(mut e, control) }
     // The surface first: the window then gets the title before the bindings.
     if surface is .Some((id, look)) { change_surface(mut e, id, look.clone()) }
@@ -819,11 +819,11 @@ priv fn copy_to_all_pages(mut e: Engine, control: oc.core.ControlId) {
         problem(mut e, "Copy to All Pages is not possible in a folder.")
         return
     }
-    let .Some(parts) = parts_of(mut e, control) else { return }
-    let content = ControlContent.read(page_with(e, control), control, parts)
+    let .Some(found) = known_control(mut e, control) else { return }
+    let content = ControlContent.read(page_with(e, control), control, found.surface)
     let changed = false
     for i in 0u64..e.profile.value.pages.len() {
-        if i != e.location.page && content.write(mut e.profile.value.pages[i], control, parts) { changed = true }
+        if i != e.location.page && content.write(mut e.profile.value.pages[i], control, found.surface) { changed = true }
     }
     if changed {
         e.profile.mark()
@@ -840,12 +840,12 @@ priv fn move_control(mut e: Engine, from: oc.core.ControlId, to: oc.core.Control
         problem(mut e, "OpenCraft did not move ${from.label()}: the destination is a ${to.kind.name()}, and a control moves only onto a control of its own kind.")
         return
     }
-    let .Some(from_parts) = parts_of(mut e, from) else { return }
-    let .Some(to_parts) = parts_of(mut e, to) else { return }
+    let .Some(from_control) = known_control(mut e, from) else { return }
+    let .Some(to_control) = known_control(mut e, to) else { return }
     let page = page_with(e, from)
-    let source = ControlContent.read(page, from, from_parts)
+    let source = ControlContent.read(page, from, from_control.surface)
     if source.is_empty() { return }
-    let target = ControlContent.read(page, to, to_parts)
+    let target = ControlContent.read(page, to, to_control.surface)
     put_control(mut e, to, source)
     put_control(mut e, from, if target.is_empty() { ControlContent.empty(from.kind) } else { target })
 }

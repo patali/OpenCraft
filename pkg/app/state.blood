@@ -396,17 +396,17 @@ pub fn ViewState.is_step_target(s: ViewState, at: ActionPath, key: str, index: u
     match s.step_drag { .Some(d) => d.at == at && d.key == key && d.over == index && d.from != index, .None => false }
 }
 
-/// The bar panel that shows the feedback of a knob.
-pub fn ViewState.panel_of_knob(s: ViewState, cid: oc.core.ControlId) -> Option<oc.core.ControlId> {
-    if cid.kind != .Knob { return .None }
-    let .Some(cl) = s.control_layout(cid) else { return .None }
-    match cl.feedback_surface { .Some(surface) => s.control_of_surface(surface), .None => .None }
-}
-
-/// The panel that shows the state of the selected knob.
-pub fn ViewState.feedback_panel_of_knob(s: ViewState) -> Option<oc.core.SurfaceId> {
-    let .Some(cid) = s.clipboard_control() else { return .None }
-    match s.control_layout(cid) { .Some(cl) if cl.surface is .None => cl.feedback_surface, _ => .None }
+/// The place of a knob among the knob lights of the device.
+pub fn ViewState.light_of_knob(s: ViewState, cid: oc.core.ControlId) -> Option<u64> {
+    let .Some(l) = s.layout else { return .None }
+    let .Some(ds) = s.device_settings else { return .None }
+    let at = 0u64
+    for cl in l.controls {
+        if cl.id.kind != .Knob { continue }
+        if cl.id == cid { return if at < ds.knob_lights.colors.len() { .Some(at) } else { .None } }
+        at += 1u64
+    }
+    .None
 }
 
 /// The last input is not "now" after some seconds. True if the line changed.
@@ -699,8 +699,7 @@ pub fn ViewState.select_control(mut s: ViewState, cid: oc.core.ControlId) {
             let found: Option<oc.core.SurfaceId> = .None
             for cl in l.controls {
                 if cl.id == cid {
-                    // A knob has no display. It shows its result on the panel above it.
-                    found = match cl.surface { .Some(own) => .Some(own), .None => cl.feedback_surface }
+                    found = cl.surface
                     break
                 }
             }

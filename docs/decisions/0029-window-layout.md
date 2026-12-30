@@ -1,6 +1,7 @@
 # 0029: The main window has a sidebar, a canvas, and a right panel, and each new feature has one place in it
 
-- Status: Accepted
+- Status: Accepted. [0045](0045-knob-and-bar-panel-are-independent.md)
+  replaces the parts about the bar panel of a selected knob.
 - Date: 2026-11-12
 
 ## Context

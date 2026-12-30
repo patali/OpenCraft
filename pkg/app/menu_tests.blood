@@ -62,6 +62,13 @@ test "the menu of a control edits its action and its appearance" {
     let knob = oc.core.ControlId.new(.Knob, 1u8)
     shown.select_control(knob)
     assert row_of(popup_menu_of(shown, .Control { id: knob }, false), "Choose Icon…") is .None
+    // Without the settings of the device, the window does not know if the knob has a light.
+    shown.device_settings = .None
+    assert row_of(popup_menu_of(shown, .Control { id: knob }, false), "Light Colour…") is .None
+    let lit = state_with_lights()
+    lit.select_control(knob)
+    assert can_click(popup_menu_of(lit, .Control { id: knob }, false), "Light Colour…")
+    assert row_of(popup_menu_of(lit, .Control { id: key }, false), "Light Colour…") is .None
 }
 
 test "the menu of the device has its brightness, and the shown page has its background" {

@@ -199,23 +199,40 @@ test "history undo redo coalescing and profile cache" {
     assert h.names().1 == .Some("Set Action")
 }
 
-test "clipboard reads and writes key and knob parts" {
+test "a copy of a knob does not touch the bar panel above it" {
     let .Some(desc) = oc.core.find_descriptor(0x5548u16, 0x1023u16) else { assert false; return }
-    let knob1 = oc.core.ControlId.new(.Knob, 1u8)
-    let .Some(parts) = ControlParts.of(desc, knob1) else { assert false; return }
-    assert parts.surface == .Some(oc.core.SurfaceId.new(.BarPanel, 1u8))
-    assert parts.panel == .Some(oc.core.ControlId.new(.BarPanel, 1u8))
+    let (knob1, knob2) = (oc.core.ControlId.new(.Knob, 1u8), oc.core.ControlId.new(.Knob, 2u8))
+    let (panel1, panel2) = (oc.core.ControlId.new(.BarPanel, 1u8), oc.core.ControlId.new(.BarPanel, 2u8))
+    let (.Some(from), .Some(to)) = (desc.control(knob1), desc.control(knob2)) else { assert false; return }
 
     let pg = Page.new(1u64, "P1")
     let _ = pg.set_binding(knob1, .TurnRight, .Some(Action.new("vol.up")))
-    let _ = pg.set_binding(oc.core.ControlId.new(.BarPanel, 1u8), .Tap, .Some(Action.new("vol.mute")))
-    let snap = ControlContent.read(pg, knob1, parts)
+    let _ = pg.set_binding(panel1, .Tap, .Some(Action.new("vol.mute")))
+    let snap = ControlContent.read(pg, knob1, from.surface)
     assert !snap.is_empty()
 
     let dst = Page.new(2u64, "P2")
-    let knob2 = oc.core.ControlId.new(.Knob, 2u8)
-    let .Some(parts2) = ControlParts.of(desc, knob2) else { assert false; return }
-    assert snap.write(mut dst, knob2, parts2)
+    let _ = dst.set_binding(knob2, .Push, .Some(Action.new("old")))
+    let _ = dst.set_binding(panel2, .Tap, .Some(Action.new("keep")))
+    assert snap.write(mut dst, knob2, to.surface)
     assert dst.binding(knob2, .TurnRight).is_some()
-    assert dst.binding(oc.core.ControlId.new(.BarPanel, 2u8), .Tap).is_some()
+    assert dst.binding(knob2, .Push).is_none()
+    let .Some(tap) = dst.binding(panel2, .Tap) else { assert false; return }
+    assert tap.kind == "keep"
+}
+
+test "a copy of a bar panel takes its look and its tap" {
+    let .Some(desc) = oc.core.find_descriptor(0x5548u16, 0x1023u16) else { assert false; return }
+    let (panel1, panel2) = (oc.core.ControlId.new(.BarPanel, 1u8), oc.core.ControlId.new(.BarPanel, 2u8))
+    let (.Some(from), .Some(to)) = (desc.control(panel1), desc.control(panel2)) else { assert false; return }
+    let (.Some(from_id), .Some(to_id)) = (from.surface, to.surface) else { assert false; return }
+    let look = SurfaceContent.empty()
+    look.base.label = .Some("Mute")
+    let pg = Page.new(1u64, "P1")
+    let _ = pg.set_content(from_id, look)
+    let _ = pg.set_binding(panel1, .Tap, .Some(Action.new("vol.mute")))
+    let dst = Page.new(2u64, "P2")
+    assert ControlContent.read(pg, panel1, from.surface).write(mut dst, panel2, to.surface)
+    assert dst.content(to_id).base.label == .Some("Mute")
+    assert dst.binding(panel2, .Tap).is_some()
 }

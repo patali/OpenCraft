@@ -4,6 +4,26 @@ This file lists the changes for each version. Its form follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.4] - 2026-12-30
+
+### Added
+
+- **The light of a knob** on the knob: select a knob, and choose the colour
+  on the card **Light**, or right-click the knob, and select
+  **Light Colour…**.
+
+### Changed
+
+- A knob and the bar panel above it are independent. To select a knob does
+  not select its bar panel, and **Copy**, **Paste**, **Copy to All Pages**,
+  and **Clear** of a knob do not change the bar panel. This applies also to
+  `opencraft ctl control`.
+
+### Fixed
+
+- The colours in the last row of a colour sheet are in line with the rows
+  above.
+
 ## [0.8.3] - 2026-12-30
 
 ### Fixed
