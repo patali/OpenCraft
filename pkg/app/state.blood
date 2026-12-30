@@ -247,6 +247,8 @@ pub struct ViewState {
     system_is_dark: bool = true,
     no_device_mode: bool = false,
     control_socket_path: str = "",
+    /// The switch of the settings shows this: the socket can fail to open although the setting is on.
+    is_control_open: bool = false,
 
     // UI overlay / search / picker states.
     modal: ActiveModal = .None,

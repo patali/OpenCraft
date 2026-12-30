@@ -183,14 +183,16 @@ fn LiveApp.serve_programs(mut a: LiveApp, now_ns: u64) needs {
 fn LiveApp.set_listening(mut a: LiveApp) needs { std.sys.Net, std.sys.Fs, std.sys.Unix } {
     if !a.state.shell.allow_control {
         if std.mem.replace(mut a.control, .None) is .Some(server) { server.stop() }
+        a.state.is_control_open = false
         return
     }
     if a.control is .Some(_) { return }
     match oc.control.ControlServer.start(a.state.control_socket_path, a.home, APP_VERSION) {
         .Ok(server) => {
             if std.mem.replace(mut a.control, .Some(move server)) is .Some(old) { old.stop() }
+            a.state.is_control_open = true
         },
-        .Err(why) => a.state.push_problem("Other programs cannot control OpenCraft: ${why}."),
+        .Err(why) => a.state.push_problem("OpenCraft cannot change the control socket: ${why}."),
     }
 }
 

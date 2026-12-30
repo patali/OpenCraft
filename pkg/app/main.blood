@@ -513,6 +513,9 @@ priv fn run_gui_app(
     defer lock.release()
     start_log(config_dir)
     let sock_path = "${config_dir}/${oc.control.SOCKET_FILE_NAME}"
+    if oc.control.remove_old_socket(sock_path) is .Err(why) {
+        log("OpenCraft cannot remove the old control socket: ${why}.")
+    }
 
     let (shell_cfg, cfg_prob) = load_shell_settings(config_dir)
     let show_win = opens_window(login, shell_cfg)
