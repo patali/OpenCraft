@@ -1,0 +1,629 @@
+/// Requests become only the commands that decision 0040 permits.
+///
+/// A request that names a place becomes one `Command.AtPlace`. The engine checks the place, goes
+/// there, and obeys the change as a step of the history, in one command.
+namespace oc.control
+
+/// The place that a request names, or that its change made.
+priv struct Changed {
+    profile: Option<str>,
+    page: Option<str>,
+    folder: Option<str>,
+}
+
+priv fn changed_json(c: Changed) -> std.json.Value {
+    let out = Members.new()
+    out.opt_text("profile", c.profile)
+    out.opt_text("page", c.page)
+    out.opt_text("folder", c.folder)
+    out.done()
+}
+
+/// The new thing of a change. Its identity comes from the engine after the change.
+priv enum Made {
+    Nothing,
+    /// The new profile is the active profile, with its first page.
+    Profile,
+    /// The new page is the active page.
+    Page,
+    /// The location of the step that an undo or a redo reversed.
+    Place,
+    Folder { id: str },
+}
+
+/// A command for the engine, and what the response of the request has.
+priv struct Change {
+    command: oc.engine.Command,
+    made: Made,
+}
+
+priv fn plain(move command: oc.engine.Command) -> Result<Change, str> {
+    .Ok(Change { command: move command, made: .Nothing })
+}
+
+/// The parts of the request that the response names. A request that adds a thing leaves the part
+/// of the thing empty.
+priv fn named_place(method: str, params: std.json.Value) -> Changed {
+    if params.get_view("target") is .Some(target) {
+        return Changed {
+            profile: j_text_at(target, "profile"),
+            page: j_text_at(target, "page"),
+            folder: if method == "open_folder" { j_text_at(params, "folder") } else { j_text_at(target, "folder") },
+        }
+    }
+    Changed { profile: j_text_at(params, "profile"), page: .None, folder: j_text_at(params, "folder") }
+}
+
+/// Obey a change request. The error has the code for the response.
+priv fn make_change(
+    mut m: Mirror,
+    mut eng: oc.engine.Engine,
+    method: str,
+    params: std.json.Value,
+) -> Result<std.json.Value, (ErrorCode, str)>
+    needs { std.sys.Random, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+{
+    let change = match change_of(mut m, mut eng, method, params) {
+        .Ok(c) => c,
+        .Err(why) => return .Err((.InvalidParams, why)),
+    }
+    let Change { command, made } = move change
+    let (_, result) = eng.command_with_result(move command)
+    take_engine_events(mut m, mut eng)
+    if result is .Err(why) {
+        // A client must tell an empty history from a request that is not correct.
+        let code: ErrorCode = if why == oc.engine.NO_UNDO_STEP { .NothingToUndo }
+            else if why == oc.engine.NO_REDO_STEP { .NothingToRedo }
+            else { .EngineProblem }
+        return .Err((code, why))
+    }
+    let out = named_place(method, params)
+    let place = eng.active_location()
+    let active = eng.active_profile()
+    match made {
+        .Nothing => {},
+        .Profile => {
+            out.profile = .Some(m.active_profile.clone())
+            out.page = .Some(page_id_text(active, active.first_page()))
+        },
+        .Page => out.page = .Some(page_id_text(active, place.page)),
+        .Place => {
+            out.page = .Some(page_id_text(active, place.page))
+            out.folder = match place.last_folder() { .Some(id) => .Some(oc.engine.format_hex_id(id)), .None => .None }
+        },
+        .Folder { id } => out.folder = .Some(id.clone()),
+    }
+    .Ok(changed_json(out))
+}
+
+priv fn colour_of(text: str) -> Result<oc.engine.Color, str> {
+    match oc.engine.Color.parse(text) {
+        .Some(c) => .Ok(c),
+        .None => .Err("The colour is not correct."),
+    }
+}
+
+/// The colour under `key`, or no colour.
+priv fn optional_colour(v: std.json.Value, key: str) -> Result<Option<oc.engine.Color>, str> {
+    let .Some(text) = j_text_at(v, key) else { return .Ok(.None) }
+    match colour_of(text) {
+        .Ok(c) => .Ok(.Some(c)),
+        .Err(why) => .Err(why),
+    }
+}
+
+priv fn folder_id_of(text: str) -> Result<u64, str> {
+    match oc.engine.parse_hex_id(text) {
+        .Some(id) => .Ok(id),
+        .None => .Err("The folder identity is not correct."),
+    }
+}
+
+priv fn absolute_path(text: str) -> Result<str, str> {
+    if text.starts_with("/") { .Ok(text.clone()) } else { .Err("A file path must be absolute.") }
+}
+
+/// The identity of a surface of the layout.
+priv fn surface_of(m: Mirror, v: std.json.Value) -> Result<oc.core.SurfaceId, str> {
+    let .Some(layout) = m.layout else { return .Err("The layout is not available.") }
+    let kind = j_text_at(v, "kind") ?? ""
+    let number = j_integer_at(v, "number") ?? -1
+    for s in layout.surfaces {
+        if surface_kind_name(s.id.kind) == kind && s.id.number.to_i64() == number { return .Ok(s.id) }
+    }
+    .Err("The surface does not exist.")
+}
+
+/// The identity of a control of the layout.
+priv fn control_of(m: Mirror, v: std.json.Value) -> Result<oc.core.ControlId, str> {
+    let .Some(layout) = m.layout else { return .Err("The layout is not available.") }
+    let kind = j_text_at(v, "kind") ?? ""
+    let number = j_integer_at(v, "number") ?? -1
+    for c in layout.controls {
+        if control_kind_name(c.id.kind) == kind && c.id.number.to_i64() == number { return .Ok(c.id) }
+    }
+    .Err("The control does not exist.")
+}
+
+/// The place of `params.target` and the number of its page in that profile. The open folders are
+/// those of the target for a location, and stay as they are for a page.
+priv fn place_of_target(
+    mut m: Mirror,
+    mut eng: oc.engine.Engine,
+    params: std.json.Value,
+    is_location: bool,
+) -> Result<(oc.engine.Place, u64), str>
+    needs { std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+{
+    let .Some(target) = params.get_view("target") else { return .Err("The target is not available.") }
+    let profile = j_text_at(target, "profile") ?? ""
+    let page = j_text_at(target, "page") ?? ""
+    let content = match profile_content(mut m, mut eng, profile) {
+        .Ok(p) => p,
+        .Err(why) => return .Err(why),
+    }
+    let found: Option<u64> = .None
+    for i in 0u64..content.pages.len() {
+        if page_id_text(content, i) == page {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(number) = found else { return .Err("The page does not exist.") }
+    let open: Option<Vec<u64>> = .None
+    if is_location {
+        let folders: Vec<u64> = []
+        if j_text_at(target, "folder") is .Some(text) {
+            match folder_id_of(text) {
+                .Ok(id) => folders.push(id),
+                .Err(why) => return .Err(why),
+            }
+        }
+        open = .Some(move folders)
+    }
+    let reference = oc.engine.PageRef { number, id: content.pages[number].id }
+    .Ok((oc.engine.Place { profile, page: .Some(reference), open: move open }, number))
+}
+
+/// A profile only: its page and its folders stay as they are.
+priv fn profile_place(params: std.json.Value) -> oc.engine.Place {
+    oc.engine.Place { profile: j_text_at(params, "profile") ?? "", page: .None, open: .None }
+}
+
+/// The place in a list for the number of a client, which counts from 1. The engine counts from 0,
+/// and moves nothing for a number that the list does not have.
+priv fn list_place(number: u64, count: u64) -> Result<u64, str> {
+    if number >= 1u64 && number <= count { return .Ok(number - 1u64) }
+    .Err("The number of the place is from 1 to ${count}: the list has ${count} places.")
+}
+
+/// The font of a title style. The word "system" is the system font.
+priv fn font_of(text: str) -> Result<oc.engine.Auto<str>, str> {
+    if text == oc.engine.SYSTEM_FONT_WORD { return .Ok(.Auto) }
+    if text.trim().is_empty() { return .Err("the font family is empty") }
+    .Ok(.Value(text.clone()))
+}
+
+/// The title style of `params.style`. `auto` can stand for a position and for a colour only in the
+/// default title style of a profile.
+priv fn title_style_of(params: std.json.Value) -> Result<oc.engine.LabelStyle, str> {
+    let style = oc.engine.LabelStyle.empty()
+    let .Some(v) = j_value_at(params, "style") else { return .Ok(style) }
+    if j_text_at(v, "font") is .Some(text) {
+        match font_of(text) {
+            .Ok(font) => style.font = .Some(font),
+            .Err(why) => return .Err(why),
+        }
+    }
+    if j_text_at(v, "position") is .Some(name) {
+        style.position = match label_position_of(name) { .Some(p) => .Some(.Value(p)), .None => .Some(.Auto) }
+    }
+    if j_integer_at(v, "size") is .Some(n) { style.size = .Some(n.to_u8()) }
+    if j_text_at(v, "color") is .Some(text) {
+        match colour_of(text) {
+            .Ok(c) => style.color = .Some(.Value(c)),
+            .Err(why) => return .Err(why),
+        }
+    }
+    style.bold = j_flag_at(v, "bold")
+    style.italic = j_flag_at(v, "italic")
+    style.underline = j_flag_at(v, "underline")
+    .Ok(style)
+}
+
+/// The changes of one face that a request makes.
+priv fn face_edits(method: str, params: std.json.Value) -> Result<Vec<oc.engine.FaceEdit>, str> {
+    match method {
+        "set_label" => .Ok([.SetLabel { label: j_text_at(params, "label") }]),
+        "set_color" => match optional_colour(params, "color") {
+            .Ok(color) => .Ok([.SetColor { color }]),
+            .Err(why) => .Err(why),
+        },
+        "set_image" => {
+            let .Some(text) = j_text_at(params, "path") else { return .Ok([.SetImage { path: .None }]) }
+            match absolute_path(text) {
+                .Ok(path) => .Ok([.SetImage { path: .Some(path) }]),
+                .Err(why) => .Err(why),
+            }
+        },
+        "set_icon" => {
+            let .Some(icon) = j_value_at(params, "icon") else { return .Ok([.SetIcon { icon: .None }]) }
+            match optional_colour(icon, "color") {
+                .Ok(color) => .Ok([.SetIcon { icon: .Some(oc.engine.SurfaceIcon { name: j_text_at(icon, "name") ?? "", color }) }]),
+                .Err(why) => .Err(why),
+            }
+        },
+        "set_image_crop" => {
+            let zoom = j_integer_at(params, "zoom")
+            let x = j_integer_at(params, "offset_x")
+            let y = j_integer_at(params, "offset_y")
+            // No value is the fit, which is no crop.
+            if zoom.is_none() && x.is_none() && y.is_none() { return .Ok([.SetImageCrop { crop: .None }]) }
+            .Ok([.SetImageCrop { crop: .Some(oc.engine.ImageCrop {
+                zoom: match zoom { .Some(n) => n.to_u16(), .None => oc.engine.MIN_IMAGE_ZOOM },
+                x: (x ?? 0).to_i16(),
+                y: (y ?? 0).to_i16(),
+            }) }])
+        },
+        _ => {
+            let style = match title_style_of(params) {
+                .Ok(s) => s,
+                .Err(why) => return .Err(why),
+            }
+            // A given style sets its own value for each switch: an absent one is off.
+            if j_value_at(params, "style") is .Some(_) {
+                style.italic = .Some(style.italic ?? false)
+                style.underline = .Some(style.underline ?? false)
+            }
+            .Ok([
+                .SetLabelStyle { change: .Font(style.font.clone()) },
+                .SetLabelStyle { change: .Position(style.position.clone()) },
+                .SetLabelStyle { change: .Size(style.size) },
+                .SetLabelStyle { change: .Color(style.color.clone()) },
+                .SetLabelStyle { change: .Bold(style.bold) },
+                .SetLabelStyle { change: .Italic(style.italic) },
+                .SetLabelStyle { change: .Underline(style.underline) },
+            ])
+        },
+    }
+}
+
+/// The command for a change of the face for On, or of the face that the surface always has.
+priv fn face_command(surface: oc.core.SurfaceId, move edit: oc.engine.FaceEdit, is_on: bool) -> oc.engine.Command {
+    if is_on { return .OnFace { surface, edit: move edit } }
+    match move edit {
+        .SetLabel { label } => .SetLabel { surface, label },
+        .SetLabelStyle { change } => .SetLabelStyle { surface, change },
+        .SetColor { color } => .SetColor { surface, color },
+        .SetImage { path } => .SetImage { surface, path },
+        .SetIcon { icon } => .SetIcon { surface, icon },
+        .SetImageCrop { crop } => .SetImageCrop { surface, crop },
+    }
+}
+
+priv fn device_settings_of(params: std.json.Value) -> Result<oc.engine.DeviceSettings, str> {
+    let .Some(lights) = params.get_view("knob_lights") else { return .Err("The knob lights are not available.") }
+    let colors: Vec<oc.engine.Color> = []
+    if lights.get_view("colors") is .Some(given) {
+        for i in 0u64..given.len() {
+            let .Some(item) = given.at_view(i) else { continue }
+            match colour_of(item.as_str() ?? "") {
+                .Ok(c) => colors.push(c),
+                .Err(why) => return .Err(why),
+            }
+        }
+    }
+    .Ok(oc.engine.DeviceSettings {
+        brightness: (j_integer_at(params, "brightness") ?? 0).to_u8(),
+        screen_off_minutes: (j_integer_at(params, "screen_off_minutes") ?? 0).to_u16(),
+        haptic: j_flag_at(params, "haptic") ?? false,
+        knob_lights: oc.engine.KnobLights {
+            mode: oc.engine.KnobLightMode.from_name(j_text_at(lights, "mode") ?? "") ?? .Effect,
+            brightness: (j_integer_at(lights, "brightness") ?? 0).to_u8(),
+            colors: move colors,
+        },
+    })
+}
+
+priv fn binding_change(
+    mut m: Mirror,
+    mut eng: oc.engine.Engine,
+    params: std.json.Value,
+) -> Result<Change, str>
+    needs { std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+{
+    let control = match control_of(m, member_of(params, "control")) {
+        .Ok(id) => id,
+        .Err(why) => return .Err(why),
+    }
+    let name = j_text_at(params, "gesture") ?? ""
+    let gesture: Option<oc.engine.GestureKind> = .None
+    for g in oc.engine.GestureKind.of_control(control.kind) { if gesture_name(g) == name { gesture = .Some(g) } }
+    let .Some(made) = gesture else { return .Err("A control of this kind cannot make this gesture.") }
+    let action: Option<oc.engine.Action> = .None
+    if j_value_at(params, "action") is .Some(given) {
+        let wanted = match action_of(given) {
+            .Ok(a) => a,
+            .Err(why) => return .Err(why),
+        }
+        let target_profile: Option<str> = match params.get_view("target") { .Some(t) => j_text_at(t, "profile"), .None => .None }
+        let folders: Option<Vec<u64>> = .None
+        if target_profile == .Some(m.active_profile.clone()) {
+            let listed: Vec<u64> = []
+            for f in eng.active_profile().folders { listed.push(f.id) }
+            folders = .Some(move listed)
+        }
+        if action_problem(m, folders, wanted, false, control.kind == .Knob) is .Some(why) { return .Err(why) }
+        action = .Some(move wanted)
+    }
+    match place_of_target(mut m, mut eng, params, true) {
+        .Ok((place, page)) => {
+            // The rule for the holder of a binding: a key is in the open folder, and every other
+            // control is on the page.
+            let location = oc.engine.Location { page, open: place.open.clone() ?? [] }
+            let binding = location.binding_id(control, made)
+            plain(oc.engine.Command.at_place(place, .SetBinding { binding, action }))
+        },
+        .Err(why) => .Err(why),
+    }
+}
+
+/// Requests about a page, with the folders as they are.
+priv fn page_change(
+    mut m: Mirror,
+    mut eng: oc.engine.Engine,
+    method: str,
+    params: std.json.Value,
+) -> Result<Change, str>
+    needs { std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+{
+    // The values come before the place: a wrong value is the first problem.
+    let background: Option<oc.engine.NewBackground> = .None
+    if method == "set_background" && j_value_at(params, "background") is .Some(b) {
+        if j_text_at(b, "type") == .Some("color") {
+            match colour_of(j_text_at(b, "color") ?? "") {
+                .Ok(c) => background = .Some(.Color(c)),
+                .Err(why) => return .Err(why),
+            }
+        } else {
+            match absolute_path(j_text_at(b, "path") ?? "") {
+                .Ok(path) => background = .Some(.Image {
+                    path,
+                    fit: oc.engine.BackgroundFit.from_key(j_text_at(b, "fit") ?? "") ?? .Fill,
+                }),
+                .Err(why) => return .Err(why),
+            }
+        }
+    }
+    let to = 0u64
+    if method == "move_page" {
+        let id: Option<str> = match params.get_view("target") { .Some(t) => j_text_at(t, "profile"), .None => .None }
+        let count = match profile_content(mut m, mut eng, id ?? "") {
+            .Ok(p) => p.pages.len(),
+            .Err(why) => return .Err(why),
+        }
+        let number: u64 = match params.get_view("to") { .Some(v) => v.as_u64() ?? 0u64, .None => 0u64 }
+        match list_place(number, count) {
+            .Ok(n) => to = n,
+            .Err(why) => return .Err(why),
+        }
+    }
+    let (place, page) = match place_of_target(mut m, mut eng, params, false) {
+        .Ok(found) => found,
+        .Err(why) => return .Err(why),
+    }
+    let profile = place.profile.clone()
+    // A selection closes the open folders.
+    if method == "select_page" { place.open = .Some([]) }
+    let command: oc.engine.Command = match method {
+        "duplicate_page" => .AddPage { copy_of: .Some(page) },
+        "rename_page" => .RenamePage { page, name: j_text_at(params, "name") ?? "" },
+        "move_page" => .MovePage { page, to },
+        "remove_page" => .RemovePage { page },
+        "select_page" => .SelectPage { page },
+        "set_background" => .SetBackground { page, background: move background },
+        "set_background_fit" => .SetBackgroundFit {
+            page,
+            fit: oc.engine.BackgroundFit.from_key(j_text_at(params, "fit") ?? "") ?? .Fill,
+        },
+        _ => .SetFirstPage { profile, page },
+    }
+    let made: Made = if method == "duplicate_page" { .Page } else { .Nothing }
+    .Ok(Change { command: oc.engine.Command.at_place(move place, move command), made: move made })
+}
+
+/// Requests that change the folders of a profile.
+priv fn folder_change(method: str, params: std.json.Value) -> Result<Change, str> needs { std.sys.Random } {
+    let place = profile_place(params)
+    let name = j_text_at(params, "name")
+    if method == "add_folder" {
+        let id = match j_text_at(params, "id") {
+            .Some(text) => match folder_id_of(text) { .Ok(n) => n, .Err(why) => return .Err(why) },
+            .None => oc.engine.random_hex_id(),
+        }
+        let copy_of: Option<u64> = .None
+        if j_text_at(params, "copy_of") is .Some(text) {
+            match folder_id_of(text) {
+                .Ok(n) => copy_of = .Some(n),
+                .Err(why) => return .Err(why),
+            }
+        }
+        return .Ok(Change {
+            command: oc.engine.Command.at_place(move place, .AddFolder { id, name, copy_of }),
+            made: .Folder { id: oc.engine.format_hex_id(id) },
+        })
+    }
+    let to = 0u64
+    if method == "move_folder" {
+        let number: u64 = match params.get_view("to") { .Some(v) => v.as_u64() ?? 0u64, .None => 0u64 }
+        if number == 0u64 { return .Err("The number of the place is from 1: 1 is the first.") }
+        to = number - 1u64
+    }
+    let folder = match folder_id_of(j_text_at(params, "folder") ?? "") {
+        .Ok(id) => id,
+        .Err(why) => return .Err(why),
+    }
+    let command: oc.engine.Command = match method {
+        "rename_folder" => .RenameFolder { folder, name: name ?? "" },
+        "move_folder" => .MoveFolder { folder, to },
+        _ => .RemoveFolder { folder },
+    }
+    plain(oc.engine.Command.at_place(move place, move command))
+}
+
+/// A folder can close only when it is the last open folder of the active location.
+priv fn close_folder_problem(m: Mirror, eng: oc.engine.Engine, target: std.json.Value) -> Option<str> {
+    if j_text_at(target, "profile") != .Some(m.active_profile.clone()) {
+        return .Some("The profile is not active, thus it has no open folder. Read `pages` to find the active profile.")
+    }
+    let place = eng.active_location()
+    let is_page = j_text_at(target, "page") == .Some(page_id_text(eng.active_profile(), place.page))
+    let last: Option<str> = match place.last_folder() { .Some(id) => .Some(oc.engine.format_hex_id(id)), .None => .None }
+    if is_page && last.is_some() && last == j_text_at(target, "folder") { .None } else { .Some("The folder is not open.") }
+}
+
+priv fn change_of(
+    mut m: Mirror,
+    mut eng: oc.engine.Engine,
+    method: str,
+    params: std.json.Value,
+) -> Result<Change, str>
+    needs { std.sys.Random, std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+{
+    let profile = j_text_at(params, "profile") ?? ""
+    let name = j_text_at(params, "name") ?? ""
+    match method {
+        "set_label" | "set_label_style" | "set_color" | "set_image" | "set_icon" | "set_image_crop" => {
+            let surface = match surface_of(m, member_of(params, "surface")) {
+                .Ok(id) => id,
+                .Err(why) => return .Err(why),
+            }
+            let edits = match face_edits(method, params) {
+                .Ok(list) => list,
+                .Err(why) => return .Err(why),
+            }
+            let is_on = j_flag_at(params, "on") ?? false
+            let commands: Vec<oc.engine.Command> = []
+            for edit in move edits { commands.push(face_command(surface, move edit, is_on)) }
+            match place_of_target(mut m, mut eng, params, true) {
+                .Ok((place, _)) => {
+                    if method == "set_label_style" {
+                        commands = [.Group { name: "Set Title Style", commands: move commands }]
+                    }
+                    plain(.AtPlace { place, commands: move commands })
+                },
+                .Err(why) => .Err(why),
+            }
+        },
+        "set_binding" => binding_change(mut m, mut eng, params),
+        "copy_control" | "paste_control" | "clear_control" | "copy_to_all_pages" | "move_control" => {
+            let first = if method == "move_control" { "from" } else { "control" }
+            let control = match control_of(m, member_of(params, first)) {
+                .Ok(id) => id,
+                .Err(why) => return .Err(why),
+            }
+            let command: oc.engine.Command = match method {
+                "copy_control" => .CopyControl { control },
+                "paste_control" => .PasteControl { control },
+                "clear_control" => .ClearControl { control },
+                "copy_to_all_pages" => .CopyToAllPages { control },
+                _ => match control_of(m, member_of(params, "to")) {
+                    .Ok(to) => .MoveControl { from: control, to },
+                    .Err(why) => return .Err(why),
+                },
+            }
+            match place_of_target(mut m, mut eng, params, true) {
+                .Ok((place, _)) => plain(oc.engine.Command.at_place(place, move command)),
+                .Err(why) => .Err(why),
+            }
+        },
+        "add_page" => .Ok(Change {
+            command: oc.engine.Command.at_place(profile_place(params), .AddPage { copy_of: .None }),
+            made: .Page,
+        }),
+        "duplicate_page" | "rename_page" | "move_page" | "remove_page" | "select_page" | "set_background" | "set_background_fit" | "set_first_page" =>
+            page_change(mut m, mut eng, method, params),
+        "add_folder" | "rename_folder" | "move_folder" | "remove_folder" => folder_change(method, params),
+        "open_folder" | "close_folder" => {
+            let command: oc.engine.Command = .CloseFolder
+            if method == "open_folder" {
+                match folder_id_of(j_text_at(params, "folder") ?? "") {
+                    .Ok(folder) => command = .OpenFolder { folder },
+                    .Err(why) => return .Err(why),
+                }
+            } else if close_folder_problem(m, eng, member_of(params, "target")) is .Some(why) {
+                return .Err(why)
+            }
+            match place_of_target(mut m, mut eng, params, true) {
+                .Ok((place, _)) => plain(oc.engine.Command.at_place(place, move command)),
+                .Err(why) => .Err(why),
+            }
+        },
+        "add_profile" => .Ok(Change {
+            command: .AddProfile { name, copy_of: j_text_at(params, "copy_of") },
+            made: .Profile,
+        }),
+        "rename_profile" => plain(.RenameProfile { profile, name }),
+        "remove_profile" => plain(.RemoveProfile { profile }),
+        "select_profile" => plain(.SelectProfile { profile }),
+        "set_default_profile" => plain(.SetDefaultProfile { profile }),
+        "set_profile_color" => match optional_colour(params, "color") {
+            .Ok(color) => plain(.SetProfileColor { profile, color }),
+            .Err(why) => .Err(why),
+        },
+        "set_profile_default_label_style" => {
+            if !has_profile(m, profile) { return .Err("The profile does not exist.") }
+            match default_title_style_of(params) {
+                .Ok(style) => plain(.SetProfileDefaultLabelStyle { profile, style }),
+                .Err(why) => .Err(why),
+            }
+        },
+        "link_application" => {
+            let link = member_of(params, "link")
+            plain(.LinkApplication {
+                profile,
+                link: oc.engine.ApplicationLink {
+                    bundle_id: j_text_at(link, "bundle_id") ?? "",
+                    name: j_text_at(link, "name") ?? "",
+                },
+            })
+        },
+        "unlink_application" => plain(.UnlinkApplication { profile, bundle_id: j_text_at(params, "bundle_id") ?? "" }),
+        "set_follow_front_application" => plain(.SetFollowFrontApplication(j_flag_at(params, "follow") ?? false)),
+        "export_profile" => match absolute_path(j_text_at(params, "path") ?? "") {
+            .Ok(path) => plain(.ExportProfile { profile, path }),
+            .Err(why) => .Err(why),
+        },
+        "import_profile" => match absolute_path(j_text_at(params, "path") ?? "") {
+            .Ok(path) => .Ok(Change { command: .ImportProfile { path }, made: .Profile }),
+            .Err(why) => .Err(why),
+        },
+        "set_device_settings" => match device_settings_of(params) {
+            .Ok(settings) => plain(.SetDeviceSettings(move settings)),
+            .Err(why) => .Err(why),
+        },
+        "undo" => .Ok(Change { command: oc.engine.Command.in_profile(profile, .Undo), made: .Place }),
+        "redo" => .Ok(Change { command: oc.engine.Command.in_profile(profile, .Redo), made: .Place }),
+        _ => .Err("This is not a change request."),
+    }
+}
+
+/// The default title style of a profile, where a colour can also be `auto`.
+priv fn default_title_style_of(params: std.json.Value) -> Result<oc.engine.LabelStyle, str> {
+    let .Some(v) = j_value_at(params, "style") else { return .Ok(oc.engine.LabelStyle.empty()) }
+    if j_text_at(v, "color") != .Some("auto") {
+        return match title_style_of(params) {
+            .Ok(style) => .Ok(style.normalized()),
+            .Err(why) => .Err(why),
+        }
+    }
+    let rest = Members.new()
+    rest.put("style", j_with(v.to_owned(), "color", .Null))
+    match title_style_of(rest.done()) {
+        .Ok(style) => {
+            style.color = .Some(.Auto)
+            .Ok(style.normalized())
+        },
+        .Err(why) => .Err(why),
+    }
+}

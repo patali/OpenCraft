@@ -13,7 +13,7 @@ pub linear struct LiveApp {
     mirror: oc.control.Mirror,
     dispatcher: oc.actions.ActionDispatcher,
     requests: std.sync.Channel<oc.engine.Request>,
-    listener: Option<std.os.Fd>,
+    control: Option<oc.control.ControlServer>,
     /// Icons for the picker and for the control socket.
     icons: Option<oc.engine.IconSet>,
     state: ViewState,
@@ -45,7 +45,7 @@ fn LiveApp.new(
         mirror: oc.control.Mirror.new(),
         dispatcher: oc.actions.ActionDispatcher.new(),
         requests: move requests,
-        listener: .None,
+        control: .None,
         icons: .None,
         state: move state,
         no_device,
@@ -148,7 +148,7 @@ fn LiveApp.run_commands(mut a: LiveApp, now_ns: u64) needs {
     if a.show_engine_events(now_ns) { a.dirty = true }
 }
 
-/// Start or stop the control socket, and serve one program that waits.
+/// Start or stop the control socket, and serve the programs that are connected.
 fn LiveApp.serve_programs(mut a: LiveApp, now_ns: u64) needs {
     std.sys.Random,
     std.sys.Fs,
@@ -171,37 +171,26 @@ fn LiveApp.serve_programs(mut a: LiveApp, now_ns: u64) needs {
     } else if !needs_icons && a.icons is .Some(_) {
         a.icons = .None
     }
-    let client: Option<std.os.Fd> = match a.listener {
-        .Some(fd) => {
-            let asked: Option<std.os.Fd> = try { std.sys.Net.accept_nonblocking(fd)? }
-            move asked
-        },
-        .None => .None,
+    let has_answered = false
+    if std.mem.replace(mut a.control, .None) is .Some(server) {
+        if a.icons is .Some(set) { has_answered = server.tick(mut a.mirror, mut a.eng, set, now_ns) }
+        if std.mem.replace(mut a.control, .Some(move server)) is .Some(other) { other.stop() }
     }
-    let .Some(client_fd) = move client else { return }
-    match a.icons {
-        .Some(set) => oc.control.serve_one_connection(move client_fd, mut a.mirror, mut a.eng, set, a.home),
-        .None => {
-            let _closed = try { std.sys.Net.close(move client_fd)?; true } catch { std.sys.IoError { .. } => false }
-        },
-    }
-    if a.show_engine_events(now_ns) { a.dirty = true }
+    if has_answered && show_events(a.mirror.take_news(), mut a.state, now_ns) { a.dirty = true }
 }
 
 /// Bring the control socket (off by default, decision 0040) to the setting of the shell.
 fn LiveApp.set_listening(mut a: LiveApp) needs { std.sys.Net, std.sys.Fs, std.sys.Unix } {
-    let sock_path = a.state.control_socket_path.clone()
     if !a.state.shell.allow_control {
-        close_listener(std.mem.replace(mut a.listener, .None), sock_path)
+        if std.mem.replace(mut a.control, .None) is .Some(server) { server.stop() }
         return
     }
-    if a.listener is .Some(_) { return }
-    match try { oc.control.listen_control_socket(sock_path)? } {
-        .Ok(fd) => {
-            let _nb = try { std.sys.Net.set_nonblocking(fd, true)? }
-            close_listener(std.mem.replace(mut a.listener, .Some(move fd)), sock_path)
+    if a.control is .Some(_) { return }
+    match oc.control.ControlServer.start(a.state.control_socket_path, a.home, APP_VERSION) {
+        .Ok(server) => {
+            if std.mem.replace(mut a.control, .Some(move server)) is .Some(old) { old.stop() }
         },
-        .Err(err) => a.state.push_problem("Other programs cannot control OpenCraft: ${err}."),
+        .Err(why) => a.state.push_problem("Other programs cannot control OpenCraft: ${why}."),
     }
 }
 
@@ -215,9 +204,8 @@ fn LiveApp.finish(move a: LiveApp) needs {
     oc.core.SleepClock,
     oc.engine.TextRenderer,
 } {
-    let sock_path = a.state.control_socket_path.clone()
-    let LiveApp { eng, requests, listener, .. } = move a
-    close_listener(move listener, sock_path)
+    let LiveApp { eng, requests, control, .. } = move a
+    if move control is .Some(server) { server.stop() }
     eng.finish()
     std.sync.Channel.release(move requests)
 }
@@ -338,13 +326,6 @@ priv fn handle_shell_event(mut s: ViewState, move ev: oc.sys.ShellEvent, temp_pn
     }
 }
 
-priv fn close_listener(move l: Option<std.os.Fd>, sock_path: str) needs { std.sys.Net, std.sys.Fs } {
-    if move l is .Some(lfd) {
-        let _closed = try { std.sys.Net.close(move lfd)?; true } catch { std.sys.IoError { .. } => false }
-        let _removed = try { std.sys.Fs.remove(sock_path)?; true } catch { std.sys.IoError { .. } => false }
-    }
-}
-
 /// "09:05".
 priv fn clock_text(t: oc.actions.LocalTime) -> str {
     "${two_digits(t.hour)}:${two_digits(t.minute)}"
@@ -359,10 +340,17 @@ priv fn drain_engine_events(
     now_ns: u64,
 ) -> bool needs { std.sys.Stdio, oc.actions.WallClock } {
     let evs = eng.drain_events()
+    for ev in evs { mirror.apply_event(ev) }
+    show_events(move evs, mut state, now_ns)
+}
+
+/// Bring events into the window and the log. True if there were any.
+priv fn show_events(move evs: Vec<oc.engine.Event>, mut state: ViewState, now_ns: u64) -> bool
+    needs { std.sys.Stdio, oc.actions.WallClock }
+{
     if evs.is_empty() { return false }
     for ev in move evs {
         log_event(ev)
-        mirror.apply_event(ev)
         state.apply_event(move ev, now_ns)
     }
     if state.last_input is .Some(li) {

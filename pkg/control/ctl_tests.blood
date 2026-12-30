@@ -1,0 +1,414 @@
+/// The clients of the control socket: the arguments of `opencraft ctl`, its exit statuses, the
+/// skill, and the MCP server.
+namespace oc.control
+
+priv fn test_context(dir: str, is_running: bool) -> ControlContext {
+    ControlContext {
+        socket_path: std.path.join(dir, SOCKET_FILE_NAME),
+        is_running,
+        app_version: "9.8.7",
+        home: TEST_HOME,
+        current_dir: .Some("/work"),
+        skill_text: "the skill",
+        is_pretty: false,
+        answer_limit_s: .Some(1u64),
+    }
+}
+
+/// The arguments after `opencraft ctl` in a command line, with the quotation marks of a shell.
+priv fn shell_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let has_word = false
+    let quote = 0u8
+    for i in 0u64..line.len() {
+        let b = line.byte(i)
+        if quote != 0u8 {
+            if b == quote { quote = 0u8 } else { word = "${word}${line[i..(i + 1u64)]}" }
+        } else if b == 39u8 || b == 34u8 {
+            quote = b
+            has_word = true
+        } else if b == 32u8 {
+            if has_word { out.push(word.clone()) }
+            word = ""
+            has_word = false
+        } else {
+            word = "${word}${line[i..(i + 1u64)]}"
+            has_word = true
+        }
+    }
+    if has_word { out.push(word) }
+    let arguments: Vec<str> = []
+    for i in 2u64..out.len() { arguments.push(out[i].clone()) }
+    arguments
+}
+
+/// The parameters of a command line as JSON text, or the problem.
+priv fn params_of(line: str, base: str) -> str {
+    let ctx = test_context("/none", false)
+    match parse_arguments(shell_words("opencraft ctl ${line}")) {
+        .Ok(.Run { command, flags }) => {
+            let start = match j_parse(js(base)) { .Ok(v) => v, .Err(_) => std.json.Value.Null }
+            match checked_params(ctx, command, flags, start) {
+                .Ok(v) => v.encode(),
+                .Err(why) => why.text,
+            }
+        },
+        .Ok(_) => "help",
+        .Err(why) => why,
+    }
+}
+
+priv const TEST_DEVICE: str = "{'brightness':50,'screen_off_minutes':3,'haptic':true,'knob_lights':{'mode':'effect','brightness':50,'colors':['#fff']}}"
+
+test "ctl flags make the parameters of the protocol" {
+    let place = "--profile p --page g"
+    let target = "'target':{'profile':'p','page':'g'}"
+    let label = params_of("surface set-label ${place} --surface key_face:2", "{}")
+    assert label == js("{${target},'surface':{'kind':'key_face','number':2}}")
+    assert params_of("surface set-label ${place} --surface=key_face:2 --label=a=b --on yes", "{}") ==
+        js("{${target},'surface':{'kind':'key_face','number':2},'label':'a=b','on':true}")
+    let style = params_of("surface set-label-style ${place} --surface key_face:2 --position top --italic on", "{}")
+    let parsed_style = match j_parse(style) { .Ok(v) => at_path(v, "style").encode(), .Err(_) => "" }
+    for part in ["'position':'top'", "'size':20", "'bold':true", "'italic':true", "'underline':false"] { assert parsed_style.contains(js(part)) }
+    assert !parsed_style.contains("font")
+    // With no value, the default style.
+    assert params_of("surface set-label-style ${place} --surface key_face:2", "{}") == label
+
+    let binding = "binding set ${place} --control key:0 --gesture press"
+    assert params_of("${binding} --action-kind hotkey --setting key=cmd+c --setting repeat=3", "{}").contains(
+        js("'action':{'kind':'hotkey','settings':{'key':'cmd+c','repeat':3}}"))
+    assert params_of("${binding} --action-kind t --setting 'text=\"2026\"'", "{}").contains(js("'settings':{'text':'2026'}"))
+    assert params_of("${binding} --action null", "{}").contains(js("'action':null"))
+    // Settings with no kind are a problem, and not a removal of the action.
+    assert params_of("${binding} --setting a=b", "{}").contains("The arguments are not correct: missing field `kind`.")
+    assert params_of("surface set-image ${place} --surface key_face:0 --path a.png", "{}").contains(js("'path':'/work/a.png'"))
+    assert params_of("surface set-image ${place} --surface key_face:0 --path ~/a.png", "{}").contains(js("'path':'/Users/demo/a.png'"))
+    assert params_of("page set-background ${place} --image /tmp/a.png", "{}").contains(js("'background':{'path':'/tmp/a.png','type':'image','fit':'fill'}"))
+    assert params_of("page set-background ${place}", "{}") == js("{${target}}")
+    assert params_of("folder open ${place} --inside i --folder f", "{}") == js("{'target':{'profile':'p','page':'g','folder':'i'},'folder':'f'}")
+    // A device value that is not given stays.
+    let device = match j_parse(params_of("device set-settings --brightness 10 --knob-colors #000,#111", TEST_DEVICE)) { .Ok(v) => v, .Err(_) => std.json.Value.Null }
+    assert at_path(device, "brightness").as_i64() == .Some(10)
+    assert at_path(device, "screen_off_minutes").as_i64() == .Some(3)
+    assert at_path(device, "knob_lights.colors").encode() == js("['#000','#111']")
+    assert text_at(device, "knob_lights.mode") == "effect"
+}
+
+test "ctl finds arguments that are not correct before a connection" {
+    provide { std.sys.Host } {
+        let ctx = test_context("/none", false)
+        let target = "--profile p --page g"
+        for pair in [
+            ("", "No command."),
+            ("--name x", "The argument --name must follow a command."),
+            ("nothing", "`nothing` is not a command. See `opencraft ctl --help`."),
+            ("profile nothing", "`profile nothing` is not a command. See `opencraft ctl --help`."),
+            ("device", "`device` needs one of: settings, set-settings."),
+            ("profile add", "The argument --name is needed."),
+            ("profile add --name", "The argument --name needs a value."),
+            ("profile add --name a --name b", "The argument --name is given twice."),
+            ("profile add --name a --colour red", "`profile add` has no argument --colour. See `opencraft ctl profile add --help`."),
+            ("profile add --name a extra", "The argument extra is not correct for `profile add`. Write a flag as --name VALUE."),
+            ("page move ${target} --to x", "The value of --to must be a whole number, not \"x\"."),
+            ("page set-background ${target} --color red --image /a", "Give --color or --image, not both."),
+            ("page set-background ${target} --color red --fit fit", "--fit is for an image."),
+            ("page set-background ${target} --fit fit", "Give --color or --image with --fit."),
+            ("binding set ${target} --control key:0 --gesture press --action {} --action-kind x", "Use --action or --action-kind, not both."),
+            ("binding set ${target} --control key:0 --gesture press --action {", "The value of --action is not JSON: "),
+            ("binding set ${target} --control key:0 --gesture press --action-kind x --setting a", "The value of --setting must be KEY=VALUE, not \"a\"."),
+            ("binding set ${target} --control key:0 --gesture bad --action-kind x", "The arguments are not correct: unknown variant `bad`"),
+            ("surface set-icon ${target} --surface wall:1 --icon-name x", "The arguments are not correct: unknown variant `wall`"),
+            ("surface set-label ${target} --surface key_face", "The value of --surface must be kind:number, for example key_face:3."),
+            ("surface set-label ${target} --surface key_face:256", "The number in --surface must be from 0 to 255."),
+            ("profile follow --follow maybe", "The value of --follow must be true or false, not \"maybe\"."),
+            ("content --page g", "The arguments are not correct: missing field `profile`."),
+            ("device set-settings --brightness x", "The value of --brightness must be a whole number, not \"x\"."),
+        ] {
+            let (status, out, err) = run_ctl(ctx, shell_words("opencraft ctl ${pair.0}"))
+            assert status == EXIT_ARGUMENTS
+            assert out.is_empty()
+            assert (if err.starts_with(pair.1) { pair.1 } else { err }) == pair.1
+            assert err.contains("--help`.\n")
+        }
+    }
+}
+
+test "each command has a correct example, one tool and one request" {
+    let methods: Vec<str> = []
+    let names: Vec<str> = []
+    for c in all_commands() {
+        assert !names.contains(c.name)
+        assert !methods.contains(c.method)
+        names.push(c.name.clone())
+        methods.push(c.method.clone())
+        let base = if c.base() is .Some(_) { TEST_DEVICE } else { "{}" }
+        assert c.example.starts_with("opencraft ctl ${c.name}")
+        let made = params_of(c.example[14u64..c.example.len()].clone(), base)
+        assert (if made.starts_with("{") { "" } else { "${c.name}: ${made}" }) == ""
+    }
+    for m in all_methods() { assert m == "hello" || methods.contains(m) }
+    assert methods.len() + 1u64 == all_methods().len()
+}
+
+test "the skill agrees with the commands" {
+    provide { std.sys.Host } {
+        let skill = std.sys.Fs.read_text("assets/skill.md")?
+        for c in all_commands() {
+            assert (if skill.contains("| `${c.name}` |") { "" } else { c.name.clone() }) == ""
+        }
+        let is_code = false
+        let lines = 0u64
+        for line in skill.split("\n") {
+            if line.starts_with("```") { is_code = !is_code }
+            if line.starts_with("| `") {
+                // The row names only commands that exist, with flags that exist.
+                let cells = line.split("|")
+                let name = cells[1].trim().replace("`", "")
+                let command = find_command(name)
+                assert (if command.is_some() { "" } else { name.clone() }) == ""
+                if command is .Some(c) {
+                    let parts = cells[2].split("--")
+                    for i in 1u64..parts.len() {
+                        let flag = ""
+                        for j in 0u64..parts[i].len() {
+                            let b = parts[i].byte(j)
+                            if !(b >= 97u8 && b <= 122u8) && b != 45u8 { break }
+                            flag = "${flag}${parts[i][j..(j + 1u64)]}"
+                        }
+                        assert (if argument_of(c, flag).is_some() { "" } else { "${name} --${flag}" }) == ""
+                    }
+                }
+            }
+            if !is_code || !line.starts_with("opencraft ctl ") { continue }
+            lines += 1u64
+            let made = params_of(line[14u64..line.len()].clone(), "{}")
+            assert (if made.starts_with("{") || made == "help" { "" } else { "${line}: ${made}" }) == ""
+        }
+        assert lines >= 8u64
+    }
+}
+
+test "ctl CLI parsing, help, skill install, and MCP protocol offline" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let skill = std.sys.Fs.read_text("assets/skill.md")?
+        let ctx = test_context(td.path(), false)
+        ctx.skill_text = skill.clone()
+
+        // ctl help & skill & skill --install
+        let (c_h, out_h, _) = run_ctl(ctx, ["--help"])
+        assert c_h == EXIT_DONE && out_h.contains("surface set-label") && out_h.contains("Exit status:")
+        for asked in ["help surface set-label", "surface set-label --help", "surface set-label --profile p -h"] {
+            let (status, out, _) = run_ctl(ctx, asked.split(" "))
+            assert status == EXIT_DONE && out.starts_with("opencraft ctl surface set-label\n\nSet the text of a surface, or remove it.\n\nArguments:\n  --profile  (needed) ")
+        }
+        let (c_v, out_v, _) = run_ctl(ctx, ["--version"])
+        assert c_v == EXIT_DONE && out_v == "opencraft 9.8.7\nprotocol 1\n"
+
+        let (c_s, out_s, _) = run_ctl(ctx, ["skill"])
+        assert c_s == EXIT_DONE && out_s == skill
+        let (c_b, _, err_b) = run_ctl(ctx, ["skill", "--unknown"])
+        assert c_b == EXIT_ARGUMENTS && err_b == "The arguments are not correct.\nSee `opencraft ctl skill --help`.\n"
+
+        let (c_i, out_i, _) = run_ctl(ctx, ["skill", "--install", td.path()])
+        assert c_i == EXIT_DONE
+        let installed = std.path.join(std.path.join(td.path(), "opencraft"), "SKILL.md")
+        assert out_i.contains(installed)
+        assert oc.engine.fs_exists(installed)
+        assert std.sys.Fs.read_text(installed)? == skill
+
+        // MCP initialize (legacy 2025-11-25).
+        let legacy = McpSession.new()
+        let init_r = mcp_text(mut legacy, "{'jsonrpc':'2.0','id':1,'method':'initialize','params':{}}", ctx)
+        assert init_r.contains(LEGACY) && init_r.contains(SERVER_NAME) && init_r.contains("9.8.7")
+        assert init_r.contains("Rules that prevent damage")
+        assert !mcp_text(mut legacy, "{'jsonrpc':'2.0','id':1,'method':'tools/list'}", ctx).contains("ttlMs")
+
+        // MCP server/discover (modern 2026-07-28).
+        let modern = McpSession.new()
+        let meta = "'_meta':{'${VERSION_KEY}':'${MODERN}','${CAPABILITIES_KEY}':{}}"
+        let disc_r = mcp_text(mut modern, "{'jsonrpc':'2.0','id':'a','method':'server/discover','params':{${meta}}}", ctx)
+        assert disc_r.contains(js("'supportedVersions':['${MODERN}']"))
+        for part in ["'id':'a'", "'ttlMs':3600000", "'cacheScope':'public'", "'resultType':'complete'", "'${SERVER_KEY}':{'name':'opencraft','version':'9.8.7'}"] {
+            assert disc_r.contains(js(part))
+        }
+
+        // MCP notification produces no response.
+        assert mcp_text(mut modern, "{'jsonrpc':'2.0','method':'notifications/initialized'}", ctx) == ""
+
+        // MCP tools/list exposes all 4 tools.
+        let tl_r = mcp_text(mut modern, "{'jsonrpc':'2.0','id':3,'method':'tools/list','params':{${meta}}}", ctx)
+        assert tl_r.contains(READ_TOOL) && tl_r.contains(CHANGE_TOOL) && tl_r.contains(REMOVE_TOOL) && tl_r.contains(HELP_TOOL)
+        assert tl_r.contains(js("'destructiveHint':true")) && tl_r.contains("`profile export`")
+
+        // MCP opencraft_help works offline.
+        let hlp_r = mcp_text(mut modern, "{'jsonrpc':'2.0','id':4,'method':'tools/call','params':{${meta},'name':'opencraft_help','arguments':{'command':'surface set-label'}}}", ctx)
+        assert hlp_r.contains("Set the text of a surface, or remove it.") && hlp_r.contains("\"isError\":false")
+
+        // MCP read when OpenCraft is not running returns isError: true gracefully.
+        let err_r = mcp_text(mut modern, "{'jsonrpc':'2.0','id':5,'method':'tools/call','params':{${meta},'name':'opencraft_read','arguments':{'command':'state'}}}", ctx)
+        assert err_r.contains("\"isError\":true") && err_r.contains("OpenCraft does not run. Start OpenCraft, and try again.")
+    }
+}
+
+/// The answer of the MCP server to one line, or an empty text.
+priv fn mcp_text(mut s: McpSession, line: str, ctx: ControlContext) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Poll } {
+    s.line(std.bytes.of_str(js(line)), ctx).answer ?? ""
+}
+
+test "the MCP server refuses a message or an argument with its reason" {
+    provide { std.sys.Host } {
+        let ctx = test_context("/none", false)
+        let s = McpSession.new()
+        for pair in [
+            ("{bad", "'code':-32700"),
+            ("[]", "A message must be a JSON object."),
+            ("{'id':1,'method':'ping'}", "'code':-32600"),
+            ("{'jsonrpc':'2.0','id':1,'method':5}", "The method of a request must be a text."),
+            ("{'jsonrpc':'2.0','id':1,'method':'ping','params':[]}", "The params of a request must be an object."),
+            ("{'jsonrpc':'2.0','id':null,'method':'ping'}", "The id of a request must be a text or a whole number"),
+            ("{'jsonrpc':'2.0','id':1.5,'method':'ping'}", "The id of a request must be a text or a whole number"),
+            ("{'jsonrpc':'2.0','id':1,'method':'ping'}", "'result':{}"),
+            ("{'jsonrpc':'2.0','id':1,'method':'tools/list'}", "the client did not send initialize."),
+            ("{'jsonrpc':'2.0','id':1,'method':'tools/list','params':{'_meta':{'${VERSION_KEY}':'2020-01-01'}}}", "'code':-32022"),
+            ("{'jsonrpc':'2.0','id':1,'method':'tools/list','params':{'_meta':{'${VERSION_KEY}':'${MODERN}'}}}", "'code':-32602"),
+            ("{'jsonrpc':'2.0','id':1,'method':'nothing','params':{'_meta':{'${VERSION_KEY}':'${MODERN}','${CAPABILITIES_KEY}':{}}}}", "'code':-32601"),
+        ] {
+            assert mcp_text(mut s, pair.0, ctx).contains(js(pair.1))
+        }
+        let response = s.line(std.bytes.of_str(js("{'jsonrpc':'2.0','id':1,'result':{}}")), ctx)
+        assert response.answer.is_none() && (response.note ?? "").starts_with("OpenCraft received a response")
+        let not_text = s.line([255u8, 254u8], ctx)
+        assert (not_text.answer ?? "").contains("The message is not UTF-8 text")
+        assert mcp_text(mut s, "  ", ctx) == ""
+
+        for pair in [
+            ("'opencraft_read','arguments':{'command':'undo'}", "`undo` is a change. Use opencraft_change for it."),
+            ("'opencraft_change','arguments':{'command':'page remove'}", "`page remove` removes data or writes a file. Use opencraft_remove for it."),
+            ("'opencraft_read','arguments':{'command':'nothing'}", "`nothing` is not a command."),
+            ("'opencraft_read','arguments':{'command':'state','extra':1}", "Put the arguments of the command in `args`."),
+            ("'opencraft_read','arguments':{'command':'state','args':[]}", "The argument `args` of opencraft_read must be an object."),
+            ("'opencraft_read','arguments':{'command':'state','args':{'a':1}}", "`state` has no arguments, and the argument `a` is not correct."),
+            ("'opencraft_read','arguments':{'command':'icons','args':{'search':1}}", "The argument `search` must be a text."),
+            ("'opencraft_change','arguments':{'command':'profile follow','args':{'follow':'true'}}", "The argument `follow` must be true or false."),
+            ("'opencraft_change','arguments':{'command':'device set-settings','args':{'brightness':'5'}}", "The argument `brightness` must be a whole number."),
+            ("'opencraft_change','arguments':{'command':'device set-settings','args':{'knob-colors':[1]}}", "The argument `knob-colors` must be an array of texts."),
+            ("'opencraft_help','arguments':{'a':1}", "opencraft_help has only the argument `command`."),
+            ("'opencraft_read'", "The request of opencraft_read has no command."),
+        ] {
+            let _start = mcp_text(mut s, "{'jsonrpc':'2.0','id':1,'method':'initialize'}", ctx)
+            let answer = mcp_text(mut s, "{'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':${pair.0}}}", ctx)
+            assert answer.contains("\"isError\":true")
+            assert (if answer.contains(pair.1) { pair.1 } else { answer }) == pair.1
+        }
+        assert mcp_text(mut s, "{'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'other'}}", ctx).contains("OpenCraft has no tool `other`.")
+    }
+}
+
+test "the MCP configuration names the executable as one word of the shell" {
+    let plain = "/Applications/OpenCraft.app/Contents/MacOS/opencraft"
+    for pair in [
+        ("--config claude", "claude mcp add --scope user opencraft -- ${plain} mcp\n"),
+        ("--config=codex", "codex mcp add opencraft -- ${plain} mcp\n"),
+        ("--config", js("{\n  'mcpServers': {\n    'opencraft': {\n      'command': '${plain}',\n      'args': [\n        'mcp'\n      ]\n    }\n  }\n}\n")),
+    ] {
+        assert match mcp_start(pair.0.split(" "), plain) { .Text(text) => text == pair.1, _ => false }
+    }
+    assert shell_word("/a b/it's") == "'/a b/it'\\''s'"
+    assert mcp_start([], plain) is .Serve
+    assert match mcp_start(["--help"], plain) { .Text(text) => text.contains("--config [AGENT]"), _ => false }
+    assert match mcp_start(["--config", "cursor"], plain) {
+        .Problem(why) => why == "OpenCraft does not know the agent \"cursor\". Give `claude`, `codex`, or no agent.\nSee `opencraft mcp --help`.\n",
+        _ => false,
+    }
+    assert match mcp_start(["serve"], plain) { .Problem(why) => why.starts_with("The argument serve is not correct."), _ => false }
+}
+
+/// Answer one connection with fixed lines, one for each request.
+priv fn answer_with(listener: std.os.Fd, answers: Vec<str>) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Poll } {
+    match try { std.sys.Unix.accept(listener)? } {
+        .Ok(fd) => {
+            let c = Connection { fd: move fd, input: std.bytes.Bytes.new(), answer_limit_s: .Some(5u64) }
+            for line in answers {
+                let _request = received(mut c)
+                let _sent = try { c.write_line(js(line))? }
+            }
+            c.close()
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+/// The result of a command against a server that gives fixed answers.
+priv fn ctl_against(ctx: ControlContext, arguments: [str], answers: Vec<str>) -> (u8, str, str)
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let listener = std.sys.Unix.listen_with_mode(ctx.socket_path, 1, 0o600u32)?
+    let result = scope {
+        let server = fork { answer_with(listener, answers) }
+        let found = run_ctl(ctx, arguments)
+        let _served = std.tasks.Task.join_ok(move server)
+        found
+    }
+    std.sys.Net.close_quiet(move listener)
+    std.sys.Fs.remove(ctx.socket_path)?
+    result
+}
+
+test "ctl exit statuses tell why there is no result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let ctx = test_context(td.path(), false)
+        let (off, _, off_text) = run_ctl(ctx, ["layout"])
+        assert off == EXIT_NOT_RUNNING && off_text == "OpenCraft does not run. Start OpenCraft, and try again.\n"
+        ctx.is_running = true
+        let (no_control, _, control_text) = run_ctl(ctx, ["layout"])
+        assert no_control == EXIT_CONTROL_OFF && control_text.contains("it does not allow control by other programs")
+        // The file of a socket that nobody serves.
+        let dead = std.sys.Unix.listen_with_mode(ctx.socket_path, 1, 0o600u32)?
+        std.sys.Net.close_quiet(move dead)
+        let (unserved, _, unserved_text) = run_ctl(ctx, ["layout"])
+        assert unserved == EXIT_REFUSED && unserved_text.contains("the control socket does not answer")
+        std.sys.Fs.remove(ctx.socket_path)?
+
+        let hello = "{'id':1,'result':{'version':1,'app_version':'9.8.7'}}"
+        let (done, out, err) = ctl_against(ctx, ["layout"], [hello.clone(), "{'id':3,'result':{'name':'N4'}}"])?
+        assert done == EXIT_DONE && out == js("{'name':'N4'}\n") && err == ""
+        ctx.is_pretty = true
+        let (_, wide, _) = ctl_against(ctx, ["layout"], [hello.clone(), "{'id':3,'result':{'name':'N4'}}"])?
+        assert wide == js("{\n  'name': 'N4'\n}\n")
+        let (refused_status, _, refused_text) = ctl_against(ctx, ["layout"], [hello.clone(), "{'id':3,'error':{'code':'engine_problem','text':'No.'}}"])?
+        assert refused_status == EXIT_REFUSED && refused_text == "No.\n"
+        let (old, _, old_text) = ctl_against(ctx, ["layout"], ["{'id':1,'error':{'code':'version_mismatch','text':'Other.'}}"])?
+        assert old == EXIT_VERSION && old_text == "Other.\n"
+        let (new, _, new_text) = ctl_against(ctx, ["layout"], ["{'id':1,'result':{'version':2,'app_version':'10'}}"])?
+        assert new == EXIT_VERSION && new_text == "This client uses protocol version 1. OpenCraft 10 uses version 2.\n"
+        let (ended, _, ended_text) = ctl_against(ctx, ["layout"], [hello.clone()])?
+        assert ended == EXIT_REFUSED && ended_text.contains("OpenCraft closed the connection")
+        // The device command reads the settings first, and changes one value.
+        let (set, _, set_text) = ctl_against(ctx, ["device", "set-settings", "--brightness", "5"], [
+            hello.clone(),
+            "{'id':2,'result':${TEST_DEVICE}}",
+            "{'id':3,'result':{'profile':null,'page':null,'folder':null}}",
+        ])?
+        assert set == EXIT_DONE && set_text == ""
+    }
+}
+
+test "an answer that does not come ends the request with its limit" {
+    provide { std.sys.Host } {
+        let td = short_dir()?
+        defer drop_td_c(move td)
+        let ctx = test_context(td.path(), true)
+        // It takes the connection into its queue and never answers.
+        let listener = std.sys.Unix.listen_with_mode(ctx.socket_path, 1, 0o600u32)?
+        let (status, _, text) = run_ctl(ctx, ["layout"])
+        std.sys.Net.close_quiet(move listener)
+        assert status == EXIT_REFUSED
+        assert text == "OpenCraft did not answer within 1 second. The change can be done or not done: read the state before you try again.\n"
+    }
+}

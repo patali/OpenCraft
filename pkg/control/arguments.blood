@@ -1,0 +1,304 @@
+/// The arguments of `opencraft ctl`: find the command, read the flags, and make the parameters of
+/// the request. The text of the help is here too.
+namespace oc.control
+
+/// What the arguments ask for.
+priv enum Parsed {
+    /// The help of the client, or of one command.
+    Help(Option<CtlCommand>),
+    Version,
+    Run { command: CtlCommand, flags: Vec<(CommandArg, str)> },
+}
+
+/// A text in quotation marks, with its control characters visible.
+priv fn quoted(text: str) -> str { j_text(text).encode() }
+
+/// Find the command and read the flags. An error is a text for the person.
+priv fn parse_arguments(arguments: [str]) -> Result<Parsed, str> {
+    let words: Vec<str> = []
+    for a in arguments {
+        if a.starts_with("-") { break }
+        words.push(a.clone())
+    }
+    let wants_help = false
+    for i in words.len()..arguments.len() {
+        if arguments[i] == "--version" { return .Ok(.Version) }
+        if arguments[i] == "--help" || arguments[i] == "-h" { wants_help = true }
+    }
+    if words.is_empty() {
+        if arguments.is_empty() { return .Err("No command.") }
+        if wants_help { return .Ok(.Help(.None)) }
+        return .Err("The argument ${arguments[0]} must follow a command.")
+    }
+    if words[0] == "help" {
+        if words.len() == 1u64 { return .Ok(.Help(.None)) }
+        let asked: Vec<str> = []
+        for i in 1u64..words.len() { asked.push(words[i].clone()) }
+        return match find_command(std.text.join(asked, " ")) {
+            .Some(c) => .Ok(.Help(.Some(c))),
+            .None => .Err(unknown_command(asked)),
+        }
+    }
+    let name = std.text.join(words, " ")
+    let .Some(command) = find_command(name) else { return .Err(unknown_command(words)) }
+    if wants_help { return .Ok(.Help(.Some(command))) }
+    let flags: Vec<(CommandArg, str)> = []
+    let i = words.len()
+    while i < arguments.len() {
+        let token = arguments[i].clone()
+        i += 1u64
+        if !token.starts_with("--") {
+            return .Err("The argument ${token} is not correct for `${name}`. Write a flag as --name VALUE.")
+        }
+        let flag = token[2u64..token.len()].clone()
+        let inline: Option<str> = .None
+        if split_at_equals(flag) is .Some((name_part, value_part)) {
+            flag = name_part.clone()
+            inline = .Some(value_part.clone())
+        }
+        let .Some(arg) = argument_of(command, flag) else {
+            return .Err("`${name}` has no argument --${flag}. See `opencraft ctl ${name} --help`.")
+        }
+        let value: str = match inline {
+            .Some(v) => v,
+            .None => {
+                if i >= arguments.len() { return .Err("The argument --${flag} needs a value.") }
+                i += 1u64
+                arguments[i - 1u64].clone()
+            },
+        }
+        if arg.kind != .Setting && has_flag_of(flags, flag) { return .Err("The argument --${flag} is given twice.") }
+        flags.push((arg, value))
+    }
+    .Ok(.Run { command, flags: move flags })
+}
+
+/// The parts before and after the first `=`.
+priv fn split_at_equals(text: str) -> Option<(str, str)> {
+    for i in 0u64..text.len() {
+        if text.byte(i) == 61u8 { return .Some((text[0u64..i].clone(), text[(i + 1u64)..text.len()].clone())) }
+    }
+    .None
+}
+
+priv fn argument_of(command: CtlCommand, flag: str) -> Option<CommandArg> {
+    for a in command.args { if a.flag == flag { return .Some(a.clone()) } }
+    .None
+}
+
+priv fn has_flag_of(flags: [(CommandArg, str)], flag: str) -> bool {
+    for given in flags { if given.0.flag == flag { return true } }
+    false
+}
+
+priv fn unknown_command(words: [str]) -> str {
+    let names: Vec<str> = []
+    for c in all_commands() {
+        if c.name.starts_with("${words[0]} ") { names.push(c.name[(words[0].len() + 1u64)..c.name.len()].clone()) }
+    }
+    if names.is_empty() || words.len() > 1u64 {
+        return "`${std.text.join(words.to_vec(), " ")}` is not a command. See `opencraft ctl --help`."
+    }
+    "`${words[0]}` needs one of: ${std.text.join(names, ", ")}."
+}
+
+/// The parameters of the request. `base` is the result of the read request of the command, for a
+/// command that has one.
+priv fn request_params(
+    ctx: ControlContext,
+    command: CtlCommand,
+    flags: [(CommandArg, str)],
+    base: std.json.Value,
+) -> Result<std.json.Value, str> {
+    for a in command.args {
+        if a.is_required && !has_flag_of(flags, a.flag) { return .Err("The argument --${a.flag} is needed.") }
+    }
+    // `--action` and `--action-kind` both fill the same object.
+    for first in flags {
+        for second in flags {
+            if second.0.path.starts_with("${first.0.path}.") {
+                return .Err("Use --${first.0.flag} or --${second.0.flag}, not both.")
+            }
+        }
+    }
+    if !base.is_object() { return .Err("OpenCraft gave no value to start from.") }
+    let params = base.clone()
+    for given in flags {
+        let (arg, text) = given
+        let path = arg.path.clone()
+        let value: std.json.Value = .Null
+        if arg.kind == .Setting {
+            let .Some((key, raw)) = split_at_equals(text) else {
+                return .Err("The value of --${arg.flag} must be KEY=VALUE, not ${quoted(text)}.")
+            }
+            path = "${arg.path}.${key}"
+            value = match j_parse(raw) { .Ok(v) => v, .Err(_) => j_text(raw) }
+        } else {
+            match flag_value_of(ctx, arg, text) {
+                .Ok(v) => value = v,
+                .Err(why) => return .Err(why),
+            }
+        }
+        match with_value_at(params, path.split("."), 0u64, value) {
+            .Some(next) => params = next,
+            .None => return .Err("The arguments for ${path} do not agree."),
+        }
+    }
+    for a in command.args {
+        let .Some(standard) = a.fill else { continue }
+        let names = a.path.split(".")
+        let .Some(parent) = params.get_view(names[0]) else { continue }
+        if parent.get_view(names[1]) is .Some(_) { continue }
+        match flag_value_of(ctx, a, standard) {
+            .Ok(v) => params = with_value_at(params, names, 0u64, v) ?? params.clone(),
+            .Err(why) => return .Err(why),
+        }
+    }
+    if command.method == "set_background" { return typed_background(params) }
+    .Ok(params)
+}
+
+/// `v` with `value` at the path `names[at..]`. `None` if a part of the path is not an object.
+priv fn with_value_at(v: std.json.Value, names: [str], at: u64, value: std.json.Value) -> Option<std.json.Value> {
+    if !v.is_object() { return .None }
+    if at + 1u64 == names.len() { return .Some(j_with(v.clone(), names[at], value.clone())) }
+    let inner = match v.get_view(names[at]) {
+        .Some(found) => with_value_at(found, names, at + 1u64, value),
+        .None => with_value_at(Members.new().done(), names, at + 1u64, value),
+    }
+    match inner {
+        .Some(next) => .Some(j_with(v.clone(), names[at], next)),
+        .None => .None,
+    }
+}
+
+/// The type of a background is in `background.color` or in `background.path`.
+priv fn typed_background(params: std.json.Value) -> Result<std.json.Value, str> {
+    if params.get_view("background") is .None { return .Ok(params.clone()) }
+    let background = member_of(params, "background")
+    let has_colour = background.get_view("color") is .Some(_)
+    let has_image = background.get_view("path") is .Some(_)
+    let has_fit = background.get_view("fit") is .Some(_)
+    if has_colour && has_image { return .Err("Give --color or --image, not both.") }
+    if !has_colour && !has_image { return .Err("Give --color or --image with --fit.") }
+    if has_colour && has_fit { return .Err("--fit is for an image.") }
+    let typed = j_with(background.clone(), "type", j_text(if has_colour { "color" } else { "image" }))
+    if has_image && !has_fit { typed = j_with(typed, "fit", j_text("fill")) }
+    .Ok(j_with(params.clone(), "background", typed))
+}
+
+/// The value of a flag as JSON data.
+priv fn flag_value_of(ctx: ControlContext, arg: CommandArg, text: str) -> Result<std.json.Value, str> {
+    match arg.kind {
+        .Text | .Setting => .Ok(j_text(text)),
+        .Int => match whole_number(text) {
+            .Some(n) => .Ok(j_number(n)),
+            .None => .Err("The value of --${arg.flag} must be a whole number, not ${quoted(text)}."),
+        },
+        .Bool => match text {
+            "true" | "on" | "yes" => .Ok(j_flag(true)),
+            "false" | "off" | "no" => .Ok(j_flag(false)),
+            _ => .Err("The value of --${arg.flag} must be true or false, not ${quoted(text)}."),
+        },
+        .Json => match j_parse(text) {
+            .Ok(v) => .Ok(v),
+            .Err(why) => .Err("The value of --${arg.flag} is not JSON: ${why}."),
+        },
+        .Path => match full_path(ctx, text) {
+            .Ok(path) => .Ok(j_text(path)),
+            .Err(why) => .Err(why),
+        },
+        .Surface | .Control => {
+            let parts = text.split(":")
+            if parts.len() < 2u64 {
+                return .Err("The value of --${arg.flag} must be kind:number, for example key_face:3.")
+            }
+            let digits = text[(parts[0].len() + 1u64)..text.len()]
+            let number = whole_number(digits) ?? -1
+            if number < 0 || number > 255 { return .Err("The number in --${arg.flag} must be from 0 to 255.") }
+            let out = Members.new()
+            out.text("kind", parts[0])
+            out.number("number", number)
+            .Ok(out.done())
+        },
+        .List => {
+            let items: Vec<str> = []
+            for part in text.split(",") {
+                let item = part.trim().clone()
+                if !item.is_empty() { items.push(item) }
+            }
+            .Ok(j_texts(items))
+        },
+    }
+}
+
+priv fn whole_number(text: str) -> Option<i64> { try { std.num.parse_i64(text)? } }
+
+/// A file input of a request is an absolute path. `~/` is the home directory, and another relative
+/// path is relative to the current directory.
+priv fn full_path(ctx: ControlContext, text: str) -> Result<str, str> {
+    if text.starts_with("/") { return .Ok(text.clone()) }
+    if text.starts_with("~/") {
+        if ctx.home.is_empty() { return .Err("OpenCraft cannot find the home directory.") }
+        return .Ok(std.path.join(ctx.home, text[2u64..text.len()].clone()))
+    }
+    match ctx.current_dir {
+        .Some(dir) => .Ok(std.path.join(dir, text)),
+        .None => .Err("OpenCraft cannot read the current directory."),
+    }
+}
+
+/// The text of `opencraft ctl --help`.
+priv fn client_help() -> str {
+    let commands = all_commands()
+    let width = 0u64
+    for c in commands { width = std.num.max(width, c.name.len()) }
+    let rows: Vec<str> = []
+    for c in commands {
+        let sentences = c.help.split(". ")
+        let first = sentences[0].clone()
+        if first.ends_with(".") { first = first[0u64..(first.len() - 1u64)].clone() }
+        let gap = ""
+        for _ in c.name.len()..width { gap = "${gap} " }
+        rows.push("  ${c.name}${gap}  ${first}\n")
+    }
+    let intro = r#"opencraft ctl: control a running OpenCraft from the command line.
+
+Usage: opencraft ctl <command> [--flag value]...
+       opencraft ctl <command> --help
+       opencraft ctl help <command>
+       opencraft ctl --version
+
+OpenCraft must run, and the setting "Allow control by other programs" must be
+on. The result goes to the standard output as JSON. A problem goes to the
+standard error as text. A profile, a page, and a folder have an identity: read
+it with `profile list`, `page list`, and `folder list`. A change gives the
+identities of the things that it made. The commands and the output can change
+in each release before version 1.0.
+
+`opencraft ctl skill` writes the skill for an agent. OpenCraft need not run for it.
+
+Commands:
+"#
+    let statuses = r#"
+Exit status:
+  0  The command was done.
+  1  OpenCraft refused the command. The standard error has the problem.
+  2  The arguments are not correct.
+  3  OpenCraft does not run.
+  4  OpenCraft runs, and the setting "Allow control by other programs" is off.
+  5  The protocol version of this client is not the version of OpenCraft.
+"#
+    "${intro}${std.text.join(rows, "")}${statuses}"
+}
+
+/// The text of `opencraft ctl <command> --help`.
+priv fn command_help(c: CtlCommand) -> str {
+    let rows: Vec<str> = []
+    for a in c.args {
+        let need = if a.is_required { "(needed) " } else { "" }
+        rows.push("  --${a.flag}  ${need}${a.help}\n")
+    }
+    let list = if rows.is_empty() { "This command has no arguments.\n" } else { "Arguments:\n${std.text.join(rows, "")}" }
+    "opencraft ctl ${c.name}\n\n${c.help}\n\n${list}\nExample:\n  ${c.example}\n"
+}

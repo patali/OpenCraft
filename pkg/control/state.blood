@@ -1,51 +1,49 @@
+/// What the control socket shows of the engine. It has no rendered image, no input, no identity of
+/// the device, and no log.
 namespace oc.control
 
-/// Mirror of public engine state exposed over the control socket.
-/// Intentionally holds NO rendered image bytes, NO serial numbers, and NO logs.
+/// Copy of the state that the engine sends as events.
 pub struct Mirror {
-    pub layout: Option<oc.engine.DeviceLayout>,
-    pub kinds: Vec<oc.engine.KindDescription>,
-    pub profiles: Vec<oc.engine.ProfileEntry>,
-    pub active_profile: str,
-    pub default_profile: str,
-    pub follow_front: bool,
-    pub page_names: Vec<str>,
-    pub page_ids: Vec<u64>,
-    pub location: oc.engine.Location,
-    pub first_page: u64,
-    pub folders: Vec<oc.engine.FolderEntry>,
-    pub bindings: Vec<oc.engine.BindingState>,
-    pub surfaces: Vec<(oc.core.SurfaceId, oc.engine.SurfaceContent)>,
-    pub background: Option<oc.engine.Background>,
-    pub device_settings: oc.engine.DeviceSettings,
-    pub undo_name: Option<str>,
-    pub redo_name: Option<str>,
-    pub connected: bool,
-    pub firmware: Option<str>,
+    layout: Option<oc.engine.DeviceLayout>,
+    kinds: Vec<oc.engine.KindDescription>,
+    statuses: Vec<(str, oc.engine.Status)>,
+    profiles: Vec<oc.engine.ProfileEntry>,
+    active_profile: str,
+    default_profile: str,
+    cause: oc.engine.ActiveCause,
+    follow_front: bool,
+    device_settings: Option<oc.engine.DeviceSettings>,
+    /// Undo name and redo name of each profile that was active. The history of a profile that is
+    /// not active cannot change.
+    histories: Vec<(str, Option<str>, Option<str>)>,
+    connected: bool,
+    firmware: Option<str>,
+    /// Answers of the action kinds that a client waits for, by the identity of the question.
+    choices: Vec<(u64, Option<Vec<oc.engine.ChoiceOption>>)>,
+    /// The window counts its questions up from 1, thus the control socket counts down. A late
+    /// answer cannot match a question of a new connection.
+    next_choice: u64,
+    /// Events that a request made. The window must get them too.
+    news: Vec<oc.engine.Event>,
 }
 
 pub fn Mirror.new() -> Mirror {
-    let sup = oc.core.descriptors()[0].settings
     Mirror {
         layout: .None,
         kinds: [],
+        statuses: [],
         profiles: [],
         active_profile: "",
         default_profile: "",
-        follow_front: true,
-        page_names: [],
-        page_ids: [],
-        location: oc.engine.Location.start(),
-        first_page: 0u64,
-        folders: [],
-        bindings: [],
-        surfaces: [],
-        background: .None,
-        device_settings: oc.engine.DeviceSettings.defaults(sup),
-        undo_name: .None,
-        redo_name: .None,
+        cause: .Selected,
+        follow_front: false,
+        device_settings: .None,
+        histories: [],
         connected: false,
         firmware: .None,
+        choices: [],
+        next_choice: 0xFFFF_FFFF_FFFF_FFFFu64,
+        news: [],
     }
 }
 
@@ -53,48 +51,38 @@ pub fn Mirror.apply_event(mut m: Mirror, ev: oc.engine.Event) {
     match ev {
         .Layout(layout) => m.layout = .Some(layout.clone()),
         .Kinds(kinds) => m.kinds = kinds.clone(),
-        .Profiles { profiles, active, default, .. } => {
+        .Status { kind, status } => {
+            for i in 0u64..m.statuses.len() {
+                if m.statuses[i].0 == kind {
+                    m.statuses[i].1 = status.clone()
+                    return
+                }
+            }
+            m.statuses.push((kind.clone(), status.clone()))
+        },
+        .Choices { id, options } => {
+            for i in 0u64..m.choices.len() {
+                if m.choices[i].0 == id { m.choices[i].1 = .Some(options.clone()) }
+            }
+        },
+        .Profiles { profiles, active, default, cause } => {
             m.profiles = profiles.clone()
             m.active_profile = active.clone()
             m.default_profile = default.clone()
+            m.cause = cause.clone()
         },
         .FollowFrontApplication(on) => m.follow_front = on,
-        .Pages { names, ids, location, first, folders } => {
-            m.page_names = names.clone()
-            m.page_ids = ids.clone()
-            m.location = location.clone()
-            m.first_page = first
-            m.folders = folders.clone()
-            m.bindings = []
-        },
-        .Binding(bs) => {
-            let found = for i in 0u64..m.bindings.len() {
-                if m.bindings[i].binding == bs.binding {
-                    m.bindings[i] = bs.clone()
-                    break true
-                }
-            } else {
-                false
-            }
-            if !found { m.bindings.push(bs.clone()) }
-        },
         .History { undo, redo } => {
-            m.undo_name = undo.clone()
-            m.redo_name = redo.clone()
-        },
-        .DeviceSettings(ds) => m.device_settings = ds.clone(),
-        .Surface(ss) => {
-            let found = for i in 0u64..m.surfaces.len() {
-                if m.surfaces[i].0 == ss.id {
-                    m.surfaces[i].1 = ss.content.clone()
-                    break true
+            for i in 0u64..m.histories.len() {
+                if m.histories[i].0 == m.active_profile {
+                    m.histories[i].1 = undo.clone()
+                    m.histories[i].2 = redo.clone()
+                    return
                 }
-            } else {
-                false
             }
-            if !found { m.surfaces.push((ss.id, ss.content.clone())) }
+            m.histories.push((m.active_profile.clone(), undo.clone(), redo.clone()))
         },
-        .Background(bg) => m.background = bg.background.clone(),
+        .DeviceSettings(ds) => m.device_settings = .Some(ds.clone()),
         .Connected => m.connected = true,
         .Firmware(fw) => m.firmware = fw.clone(),
         .Disconnected => {
@@ -105,309 +93,523 @@ pub fn Mirror.apply_event(mut m: Mirror, ev: oc.engine.Event) {
     }
 }
 
-pub fn Mirror.drain_from(mut m: Mirror, mut eng: oc.engine.Engine) {
-    let evs = eng.drain_events()
-    for ev in evs {
+/// Take the events of the engine, and keep them for the window.
+priv fn take_engine_events(mut m: Mirror, mut eng: oc.engine.Engine) {
+    for ev in move eng.drain_events() {
         m.apply_event(ev)
+        m.news.push(move ev)
     }
 }
 
-pub fn Mirror.active_page_hex(m: Mirror) -> Option<str> {
-    if m.location.page < m.page_ids.len() {
-        .Some(oc.engine.format_hex_id(m.page_ids[m.location.page]))
-    } else {
-        .None
-    }
-}
+/// The events that the requests made since the last call.
+pub fn Mirror.take_news(mut m: Mirror) -> Vec<oc.engine.Event> { std.mem.replace(mut m.news, []) }
 
-pub fn Mirror.page_number_of_hex(m: Mirror, hex: str) -> Option<u64> {
-    let .Some(pid) = oc.engine.parse_hex_id(hex) else { return .None }
-    for i in 0u64..m.page_ids.len() {
-        if m.page_ids[i] == pid { return .Some(i) }
+priv fn kind_of(m: Mirror, kind: str) -> Option<view oc.engine.KindDescription> from { m } {
+    for i in 0u64..m.kinds.len() {
+        if m.kinds[i].kind == kind { return .Some(m.kinds[i]) }
     }
     .None
 }
 
-priv fn write_face_json(mut w: std.json.Writer, f: oc.engine.SurfaceFace, home: str) {
-    w.begin_object()
-    write_opt_str(mut w, "label", f.label)
-    match f.color {
-        .Some(c) => w.field_str("color", c.to_hex()),
-        .None => w.field_null("color"),
-    }
-    match f.image {
-        .Some(p) => w.field_str("image", redact_home_text(p, home)),
-        .None => w.field_null("image"),
-    }
-    match f.icon {
-        .Some(ic) => {
-            w.key("icon")
-            w.begin_object()
-            w.field_str("name", ic.name)
-            match ic.color {
-                .Some(c) => w.field_str("color", c.to_hex()),
-                .None => w.field_null("color"),
-            }
-            w.end_object()
-        },
-        .None => w.field_null("icon"),
-    }
-    w.end_object()
+priv fn has_profile(m: Mirror, id: str) -> bool {
+    for p in m.profiles { if p.id == id { return true } }
+    false
 }
 
-pub fn json_layout(m: Mirror) -> str {
-    let w = std.json.Writer.new()
-    match m.layout {
-        .None => {
-            w.begin_object()
-            w.field_str("model", "")
-            w.key("surfaces")
-            w.begin_array()
-            w.end_array()
-            w.key("controls")
-            w.begin_array()
-            w.end_array()
-            w.end_object()
-        },
-        .Some(l) => {
-            w.begin_object()
-            w.field_str("name", l.name)
-            w.field_u64("display_width", l.display_width.to_u64())
-            w.field_u64("display_height", l.display_height.to_u64())
-            w.key("surfaces")
-            w.begin_array()
-            for s in l.surfaces {
-                w.begin_object()
-                w.key("id")
-                write_surface_id(mut w, s.id)
-                w.field_u64("width", s.width.to_u64())
-                w.field_u64("height", s.height.to_u64())
-                w.field_u64("x", s.x.to_u64())
-                w.field_u64("y", s.y.to_u64())
-                w.end_object()
-            }
-            w.end_array()
-            w.key("controls")
-            w.begin_array()
-            for c in l.controls {
-                w.begin_object()
-                w.key("id")
-                write_control_id(mut w, c.id)
-                w.field_u64("row", c.row.to_u64())
-                w.field_u64("column", c.column.to_u64())
-                match c.surface {
-                    .Some(sid) => {
-                        w.key("surface")
-                        write_surface_id(mut w, sid)
-                    },
-                    .None => w.field_null("surface"),
-                }
-                w.key("gestures")
-                w.begin_array()
-                match c.id.kind {
-                    .Key => { w.str("press"); w.str("long_press"); w.str("double_press") },
-                    .Knob => { w.str("turn_left"); w.str("turn_right"); w.str("push") },
-                    .BarPanel => { w.str("tap") },
-                    .TouchBar => { w.str("swipe_left"); w.str("swipe_right") },
-                }
-                w.end_array()
-                w.end_object()
-            }
-            w.end_array()
-            w.end_object()
-        },
-    }
-    w.finish()
-}
-
-pub fn json_kinds(m: Mirror) -> str {
-    let w = std.json.Writer.new()
-    w.begin_array()
-    for k in m.kinds {
-        w.begin_object()
-        w.field_str("kind", k.kind)
-        w.field_str("name", k.name)
-        w.field_str("group", k.group)
-        write_opt_str(mut w, "icon", k.icon)
-        write_opt_str(mut w, "help", k.help)
-        w.field_bool("needs_accessibility", k.needs_accessibility)
-        w.field_bool("folder_back", k.folder_back)
-        w.key("fields")
-        w.begin_array()
-        for f in k.fields {
-            w.begin_object()
-            w.field_str("key", f.key)
-            w.field_str("label", f.label)
-            w.end_object()
-        }
-        w.end_array()
-        w.end_object()
-    }
-    w.end_array()
-    w.finish()
-}
-
-pub fn json_icons(icons: oc.engine.IconSet, search: Option<str>) -> str {
-    let w = std.json.Writer.new()
-    w.begin_array()
-    let idxs = match search {
-        .Some(q) => icons.search(q, 200u64),
-        .None => icons.search("", 0u64),
-    }
-    for i in idxs {
-        w.str(icons.icons[i].name)
-    }
-    w.end_array()
-    w.finish()
-}
-
-pub fn json_profiles(m: Mirror) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("active", m.active_profile)
-    w.field_str("default", m.default_profile)
-    w.field_bool("follow_front_application", m.follow_front)
-    w.key("profiles")
-    w.begin_array()
-    for p in m.profiles {
-        w.begin_object()
-        w.field_str("id", p.id)
-        w.field_str("name", p.name)
-        match p.color {
-            .Some(c) => w.field_str("color", c.to_hex()),
-            .None => w.field_null("color"),
-        }
-        w.field_bool("default", p.is_default)
-        w.key("applications")
-        w.begin_array()
-        for a in p.applications {
-            w.begin_object()
-            w.field_str("bundle_id", a.bundle_id)
-            w.field_str("name", a.name)
-            w.end_object()
-        }
-        w.end_array()
-        w.end_object()
-    }
-    w.end_array()
-    w.end_object()
-    w.finish()
-}
-
-pub fn json_pages(m: Mirror) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("profile", m.active_profile)
-    w.key("pages")
-    w.begin_array()
-    for i in 0u64..m.page_names.len() {
-        w.begin_object()
-        if i < m.page_ids.len() {
-            w.field_str("id", oc.engine.format_hex_id(m.page_ids[i]))
-        }
-        w.field_str("name", m.page_names[i])
-        w.field_bool("first", i == m.first_page)
-        w.end_object()
-    }
-    w.end_array()
-    w.key("location")
-    w.begin_object()
-    write_opt_str(mut w, "page", m.active_page_hex())
-    w.key("open")
-    w.begin_array()
-    for fid in m.location.open {
-        w.str(oc.engine.format_hex_id(fid))
-    }
-    w.end_array()
-    w.end_object()
-    w.end_object()
-    w.finish()
-}
-
-pub fn json_folders(m: Mirror) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("profile", m.active_profile)
-    w.key("folders")
-    w.begin_array()
-    for f in m.folders {
-        w.begin_object()
-        w.field_str("id", oc.engine.format_hex_id(f.id))
-        w.field_str("name", f.name)
-        w.end_object()
-    }
-    w.end_array()
-    w.end_object()
-    w.finish()
-}
-
-pub fn json_content(m: Mirror, home: str) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("profile", m.active_profile)
-    write_opt_str(mut w, "page", m.active_page_hex())
-    write_opt_hex_id(mut w, "folder", m.location.last_folder())
-    w.key("surfaces")
-    w.begin_array()
-    for pair in m.surfaces {
-        w.begin_object()
-        w.key("surface")
-        write_surface_id(mut w, pair.0)
-        w.key("base")
-        write_face_json(mut w, pair.1.base, home)
-        match pair.1.on_face {
-            .Some(onf) => {
-                w.key("on")
-                write_face_json(mut w, onf, home)
+/// The content of a profile. It does not select the profile.
+priv fn profile_content(mut m: Mirror, mut eng: oc.engine.Engine, id: str) -> Result<oc.engine.Profile, str>
+    needs { std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+{
+    if id == m.active_profile { return .Ok(eng.active_profile().to_owned()) }
+    if !has_profile(m, id) { return .Err("The profile does not exist.") }
+    take_engine_events(mut m, mut eng)
+    let _on = eng.command(.ReadProfile { id: 0u64, profile: id.clone() })
+    let answer: Result<oc.engine.Profile, str> = .Err("The engine is not available.")
+    for ev in move eng.drain_events() {
+        match move ev {
+            .ProfileRead { profile, .. } => answer = move profile,
+            other => {
+                m.apply_event(other)
+                m.news.push(move other)
             },
-            .None => w.field_null("on"),
-        }
-        w.end_object()
-    }
-    w.end_array()
-    w.key("bindings")
-    w.begin_array()
-    for bs in m.bindings {
-        if bs.action is .Some(act) {
-            w.begin_object()
-            w.key("control")
-            write_control_id(mut w, bs.binding.control)
-            w.field_str("gesture", gesture_name(bs.binding.gesture))
-            w.field_bool("available", bs.available)
-            w.key("action")
-            write_action(mut w, act, home)
-            w.end_object()
         }
     }
-    w.end_array()
-    w.end_object()
-    w.finish()
+    answer
 }
 
-pub fn json_device_settings(m: Mirror) -> str {
-    let w = std.json.Writer.new()
-    write_device_settings(mut w, m.device_settings)
-    w.finish()
+priv fn colour_json(c: Option<oc.engine.Color>) -> std.json.Value {
+    match c {
+        .Some(found) => j_text(found.to_hex()),
+        .None => .Null,
+    }
 }
 
-pub fn json_history(m: Mirror) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    write_opt_str(mut w, "undo", m.undo_name)
-    write_opt_str(mut w, "redo", m.redo_name)
-    w.end_object()
-    w.finish()
+priv fn layout_json(layout: Option<oc.engine.DeviceLayout>) -> std.json.Value {
+    let .Some(l) = layout else { return .Null }
+    let surfaces: Vec<std.json.Value> = []
+    for s in l.surfaces {
+        let one = Members.new()
+        one.put("id", surface_json(s.id))
+        one.number("x", s.x.to_i64())
+        one.number("y", s.y.to_i64())
+        one.number("width", s.width.to_i64())
+        one.number("height", s.height.to_i64())
+        surfaces.push(one.done())
+    }
+    let controls: Vec<std.json.Value> = []
+    for c in l.controls {
+        let gestures: Vec<str> = []
+        for g in oc.engine.GestureKind.of_control(c.id.kind) { gestures.push(gesture_name(g)) }
+        let one = Members.new()
+        one.put("id", control_json(c.id))
+        one.number("row", c.row.to_i64())
+        one.number("column", c.column.to_i64())
+        one.put("surface", match c.surface { .Some(id) => surface_json(id), .None => .Null })
+        one.put("feedback_surface", match c.feedback_surface { .Some(id) => surface_json(id), .None => .Null })
+        one.put("gestures", j_texts(gestures))
+        controls.push(one.done())
+    }
+    let settings = Members.new()
+    settings.number("lowest_brightness", l.settings.lowest_brightness.to_i64())
+    settings.number("knob_lights", l.settings.knob_lights.to_i64())
+    settings.flag("haptic", l.settings.haptic)
+    let out = Members.new()
+    out.text("name", l.name)
+    out.number("display_width", l.display_width.to_i64())
+    out.number("display_height", l.display_height.to_i64())
+    out.put("surfaces", j_list(move surfaces))
+    out.put("controls", j_list(move controls))
+    out.put("settings", settings.done())
+    out.done()
 }
 
-pub fn json_connection(m: Mirror) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_bool("connected", m.connected)
-    write_opt_str(mut w, "firmware", m.firmware)
-    w.end_object()
-    w.finish()
+priv fn choices_json(options: [oc.engine.ChoiceOption]) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for o in options {
+        let one = Members.new()
+        one.text("value", o.value)
+        one.text("label", o.label)
+        out.push(one.done())
+    }
+    j_list(move out)
 }
 
-pub fn json_state(m: Mirror, home: str) -> str {
-    "{\"layout\":${json_layout(m)},\"profiles\":${json_profiles(m)},\"pages\":${json_pages(m)},\"folders\":${json_folders(m)},\"content\":${json_content(m, home)},\"device_settings\":${json_device_settings(m)},\"history\":${json_history(m)},\"connection\":${json_connection(m)}}"
+priv fn input_json(input: oc.engine.InputType) -> std.json.Value {
+    let out = Members.new()
+    match input {
+        .Text => out.text("type", "text"),
+        .LongText => out.text("type", "long_text"),
+        .Integer { min, max } => {
+            out.text("type", "integer")
+            out.number("min", min)
+            out.number("max", max)
+        },
+        .Choice { options } => {
+            out.text("type", "choice")
+            out.put("options", choices_json(options))
+        },
+        .RuntimeChoice => out.text("type", "runtime_choice"),
+        .RuntimeChoiceList => out.text("type", "runtime_choice_list"),
+        .Profile => out.text("type", "profile"),
+        .Colour => out.text("type", "colour"),
+        .Toggle => out.text("type", "toggle"),
+        .Hotkey => out.text("type", "hotkey"),
+        .Path { kind } => {
+            let path = Members.new()
+            match kind {
+                .File => path.text("type", "file"),
+                .Application { bundle_id } => {
+                    path.text("type", "application")
+                    path.text("bundle_id", bundle_id)
+                },
+            }
+            out.text("type", "path")
+            out.put("kind", path.done())
+        },
+        .Action => out.text("type", "action"),
+        .ActionList => out.text("type", "action_list"),
+        .TimedActionList => out.text("type", "timed_action_list"),
+        .TurnList => out.text("type", "turn_list"),
+        .Folder => out.text("type", "folder"),
+    }
+    out.done()
+}
+
+priv fn shown_when_json(rule: oc.engine.ShownWhen) -> std.json.Value {
+    let out = Members.new()
+    out.text("field", rule.field)
+    out.text("key", rule.key)
+    out.put("values", j_texts(rule.values))
+    out.done()
+}
+
+priv fn status_json(m: Mirror, kind: str) -> std.json.Value {
+    for s in m.statuses {
+        if s.0 != kind { continue }
+        let out = Members.new()
+        match s.1 {
+            .Ready => out.text("state", "ready"),
+            .NeedsUser { text, button } => {
+                out.text("state", "needs_user")
+                out.text("text", text)
+                out.text("button", button)
+            },
+        }
+        return out.done()
+    }
+    .Null
+}
+
+priv fn kinds_json(m: Mirror) -> std.json.Value {
+    let kinds: Vec<std.json.Value> = []
+    for k in m.kinds {
+        let fields: Vec<std.json.Value> = []
+        for f in k.fields {
+            let one = Members.new()
+            one.text("key", f.key)
+            one.text("label", f.label)
+            one.put("input", input_json(f.input))
+            one.put("default", match f.default { .Some(v) => setting_json(v), .None => .Null })
+            fields.push(one.done())
+        }
+        let rules: Vec<std.json.Value> = []
+        for rule in k.shown_when { rules.push(shown_when_json(rule)) }
+        let out = Members.new()
+        out.text("kind", k.kind)
+        out.text("name", k.name)
+        out.text("group", k.group)
+        out.opt_text("help", k.help)
+        out.opt_text("icon", k.icon)
+        out.flag("needs_accessibility", k.needs_accessibility)
+        out.flag("receives_release", k.receives_release)
+        if k.handles_long_press { out.flag("handles_long_press", true) }
+        if k.knob_group { out.flag("knob_group", true) }
+        out.put("fields", j_list(move fields))
+        match k.direction {
+            .Some(d) => {
+                let one = Members.new()
+                one.text("key", d.key)
+                one.text("right", d.right)
+                one.text("left", d.left)
+                out.put("direction", one.done())
+            },
+            .None => out.put("direction", .Null),
+        }
+        match k.states {
+            .Some(s) => {
+                let one = Members.new()
+                one.opt_text("on_label", s.on_label)
+                out.put("states", one.done())
+            },
+            .None => out.put("states", .Null),
+        }
+        out.flag("folder_back", k.folder_back)
+        if k.steps is .Some(steps) { out.text("steps", steps) }
+        out.put("shown_when", j_list(move rules))
+        out.put("permission_when", match k.permission_when { .Some(rule) => shown_when_json(rule), .None => .Null })
+        out.put("status", status_json(m, k.kind))
+        kinds.push(out.done())
+    }
+    j_list(move kinds)
+}
+
+priv fn icons_json(icons: oc.engine.IconSet, search: str) -> std.json.Value {
+    let names: Vec<str> = []
+    for i in icons.search(search, 0u64) { names.push(icons.icons[i].name.clone()) }
+    let out = Members.new()
+    out.text("set", oc.engine.ICON_SET_NAME)
+    out.text("version", oc.engine.ICON_SET_VERSION)
+    out.put("icons", j_texts(names))
+    out.done()
+}
+
+priv fn link_json(link: oc.engine.ApplicationLink) -> std.json.Value {
+    let out = Members.new()
+    out.text("bundle_id", link.bundle_id)
+    out.text("name", link.name)
+    out.done()
+}
+
+priv fn default_label_style_json(s: oc.engine.LabelStyle) -> std.json.Value {
+    let out = Members.new()
+    match s.font {
+        .Some(.Auto) => out.text("font", oc.engine.SYSTEM_FONT_WORD),
+        .Some(.Value(name)) => out.text("font", name),
+        .None => {},
+    }
+    match s.position {
+        .Some(.Auto) => out.text("position", "auto"),
+        .Some(.Value(p)) => out.text("position", label_position_name(p)),
+        .None => {},
+    }
+    if s.size is .Some(n) { out.number("size", n.to_i64()) }
+    match s.color {
+        .Some(.Auto) => out.text("color", "auto"),
+        .Some(.Value(c)) => out.text("color", c.to_hex()),
+        .None => {},
+    }
+    if s.bold is .Some(on) { out.flag("bold", on) }
+    if s.italic is .Some(on) { out.flag("italic", on) }
+    if s.underline is .Some(on) { out.flag("underline", on) }
+    out.done()
+}
+
+/// The identity and the name of each page.
+priv fn page_list_json(p: oc.engine.Profile) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for page in p.pages {
+        let one = Members.new()
+        one.text("id", oc.engine.format_hex_id(page.id))
+        one.text("name", page.name)
+        out.push(one.done())
+    }
+    j_list(move out)
+}
+
+priv fn page_id_text(p: oc.engine.Profile, number: u64) -> str {
+    if number < p.pages.len() { oc.engine.format_hex_id(p.pages[number].id) } else { "" }
+}
+
+priv fn folder_list_json(p: oc.engine.Profile) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for f in p.folders {
+        let one = Members.new()
+        one.text("id", oc.engine.format_hex_id(f.id))
+        one.text("name", f.page.name)
+        out.push(one.done())
+    }
+    j_list(move out)
+}
+
+priv fn location_json(l: oc.engine.Location, p: oc.engine.Profile) -> std.json.Value {
+    let open: Vec<str> = []
+    for id in l.open { open.push(oc.engine.format_hex_id(id)) }
+    let out = Members.new()
+    out.text("page", page_id_text(p, l.page))
+    out.put("open", j_texts(open))
+    out.done()
+}
+
+priv fn profile_entry_json(entry: oc.engine.ProfileEntry, content: Option<oc.engine.Profile>) -> std.json.Value {
+    let applications: Vec<std.json.Value> = []
+    let applied: Vec<std.json.Value> = []
+    for link in entry.applications {
+        applications.push(link_json(link))
+        if entry.applied.contains(link.bundle_id) { applied.push(link_json(link)) }
+    }
+    let owners: Vec<std.json.Value> = []
+    for owner in entry.link_owners {
+        let one = Members.new()
+        one.text("bundle_id", owner.bundle_id)
+        one.text("profile", owner.profile)
+        owners.push(one.done())
+    }
+    let out = Members.new()
+    out.text("id", entry.id)
+    out.text("name", entry.name)
+    out.put("color", colour_json(entry.color))
+    out.put("pages", match content { .Some(p) => page_list_json(p), .None => j_list([]) })
+    out.text("first_page", match content { .Some(p) => page_id_text(p, p.first_page()), .None => "" })
+    out.put("applications", j_list(move applications))
+    out.put("applied", j_list(move applied))
+    out.put("link_owners", j_list(move owners))
+    out.put("default_label_style", match content {
+        .Some(p) => default_label_style_json(p.default_label_style),
+        .None => Members.new().done(),
+    })
+    out.done()
+}
+
+priv fn profiles_json(mut m: Mirror, mut eng: oc.engine.Engine) -> std.json.Value
+    needs { std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+{
+    let entries: Vec<std.json.Value> = []
+    for entry in m.profiles.clone() {
+        // The list names a profile also when its file cannot be read.
+        let content: Option<oc.engine.Profile> = match profile_content(mut m, mut eng, entry.id) {
+            .Ok(p) => .Some(p),
+            .Err(_) => .None,
+        }
+        entries.push(profile_entry_json(entry, content))
+    }
+    let cause = Members.new()
+    match m.cause {
+        .Selected => cause.text("state", "selected"),
+        .Linked { bundle_id } => {
+            cause.text("state", "linked")
+            cause.text("bundle_id", bundle_id)
+        },
+        .Default => cause.text("state", "default"),
+    }
+    let out = Members.new()
+    out.put("profiles", j_list(move entries))
+    out.text("active", m.active_profile)
+    out.text("default", m.default_profile)
+    out.put("cause", cause.done())
+    out.flag("follow_front_application", m.follow_front)
+    out.done()
+}
+
+/// The pages of a profile. A profile that is not active has no location.
+priv fn pages_json(id: str, p: oc.engine.Profile, location: Option<oc.engine.Location>) -> std.json.Value {
+    let out = Members.new()
+    out.text("profile", id)
+    out.put("pages", page_list_json(p))
+    out.put("location", match location { .Some(l) => location_json(l, p), .None => .Null })
+    out.text("first", page_id_text(p, p.first_page()))
+    out.put("folders", folder_list_json(p))
+    out.done()
+}
+
+/// The members of a face. The style has the values that show: a part with no own value shows the
+/// default title style of the profile.
+priv fn put_face(mut out: Members, face: oc.engine.SurfaceFace, profile_default: oc.engine.LabelStyle) {
+    let style = face.label_style.resolve(profile_default)
+    let shown = Members.new()
+    shown.opt_text("font", style.font)
+    shown.put("position", match style.position { .Some(p) => j_text(label_position_name(p)), .None => .Null })
+    shown.number("size", style.size.to_i64())
+    shown.put("color", colour_json(style.color))
+    shown.flag("bold", style.bold)
+    shown.flag("italic", style.italic)
+    shown.flag("underline", style.underline)
+    out.opt_text("label", face.label)
+    out.put("label_style", shown.done())
+    out.put("color", colour_json(face.color))
+    out.opt_text("image", face.image)
+    match face.icon {
+        .Some(icon) => {
+            let one = Members.new()
+            one.text("name", icon.name)
+            one.put("color", colour_json(icon.color))
+            out.put("icon", one.done())
+        },
+        .None => out.put("icon", .Null),
+    }
+    if face.image_crop is .Some(crop) {
+        out.number("image_zoom", crop.zoom.to_i64())
+        out.number("image_offset_x", crop.x.to_i64())
+        out.number("image_offset_y", crop.y.to_i64())
+    }
+}
+
+/// True if a press of the control holds its action: a long press and a double press then never run.
+priv fn press_holds(m: Mirror, l: oc.engine.Location, p: oc.engine.Profile, control: oc.core.ControlId) -> bool {
+    if control.kind != .Key { return false }
+    let .Some((_, action)) = l.binding(p, control, .Press) else { return false }
+    match kind_of(m, action.kind) { .Some(k) => k.receives_release, .None => false }
+}
+
+/// The surfaces and the bindings of a location in the profile `id`.
+priv fn content_json(m: Mirror, id: str, p: oc.engine.Profile, l: oc.engine.Location) -> std.json.Value {
+    let surfaces: Vec<std.json.Value> = []
+    if m.layout is .Some(layout) {
+        for s in layout.surfaces {
+            let content = l.content(p, s.id)
+            let one = Members.new()
+            one.put("id", surface_json(s.id))
+            put_face(mut one, content.base, p.default_label_style)
+            if content.on_face is .Some(on) {
+                let face = Members.new()
+                put_face(mut face, on, p.default_label_style)
+                one.put("on", face.done())
+            }
+            surfaces.push(one.done())
+        }
+    }
+    let bindings: Vec<std.json.Value> = []
+    for pair in l.bindings(p) {
+        let binding = pair.0
+        let one = Members.new()
+        one.text("page", page_id_text(p, binding.page))
+        one.opt_text("folder", match binding.folder { .Some(f) => .Some(oc.engine.format_hex_id(f)), .None => .None })
+        one.put("control", control_json(binding.control))
+        one.text("gesture", gesture_name(binding.gesture))
+        one.put("action", action_json(pair.1))
+        one.flag("available", kind_of(m, pair.1.kind).is_some())
+        if binding.gesture is .LongPress | .DoublePress && press_holds(m, l, p, binding.control) {
+            one.text("inert_by", "press")
+        }
+        bindings.push(one.done())
+    }
+    let out = Members.new()
+    out.text("profile", id)
+    out.put("location", location_json(l, p))
+    let background: Option<oc.engine.Background> = if l.page < p.pages.len() { p.pages[l.page].background.clone() } else { .None }
+    match background {
+        .Some(.Color(c)) => {
+            let one = Members.new()
+            one.text("type", "color")
+            one.text("color", c.to_hex())
+            out.put("background", one.done())
+        },
+        .Some(.Image { image: name, fit }) => {
+            let one = Members.new()
+            one.text("type", "image")
+            one.text("image", name)
+            one.text("fit", fit.key())
+            out.put("background", one.done())
+        },
+        .None => out.put("background", .Null),
+    }
+    out.put("surfaces", j_list(move surfaces))
+    out.put("bindings", j_list(move bindings))
+    out.done()
+}
+
+priv fn device_settings_json(settings: Option<oc.engine.DeviceSettings>) -> std.json.Value {
+    let .Some(s) = settings else { return .Null }
+    let colors: Vec<str> = []
+    for c in s.knob_lights.colors { colors.push(c.to_hex()) }
+    let lights = Members.new()
+    lights.text("mode", s.knob_lights.mode.name())
+    lights.number("brightness", s.knob_lights.brightness.to_i64())
+    lights.put("colors", j_texts(colors))
+    let out = Members.new()
+    out.number("brightness", s.brightness.to_i64())
+    out.number("screen_off_minutes", s.screen_off_minutes.to_i64())
+    out.flag("haptic", s.haptic)
+    out.put("knob_lights", lights.done())
+    out.done()
+}
+
+priv fn history_json(m: Mirror, profile: str) -> std.json.Value {
+    let undo: Option<str> = .None
+    let redo: Option<str> = .None
+    for h in m.histories {
+        if h.0 == profile {
+            undo = h.1.clone()
+            redo = h.2.clone()
+        }
+    }
+    let out = Members.new()
+    out.text("profile", profile)
+    out.opt_text("undo", undo)
+    out.opt_text("redo", redo)
+    out.done()
+}
+
+priv fn connection_json(m: Mirror) -> std.json.Value {
+    let out = Members.new()
+    out.flag("connected", m.connected)
+    out.opt_text("firmware", m.firmware)
+    out.done()
+}
+
+priv fn state_json(mut m: Mirror, mut eng: oc.engine.Engine) -> std.json.Value
+    needs { std.sys.Fs, oc.core.HidTransport, oc.engine.TextRenderer, oc.core.SleepClock }
+{
+    let profiles = profiles_json(mut m, mut eng)
+    let active = eng.active_profile().to_owned()
+    let place = eng.active_location()
+    let out = Members.new()
+    out.put("layout", layout_json(m.layout))
+    out.put("kinds", kinds_json(m))
+    out.put("profiles", move profiles)
+    out.put("pages", pages_json(m.active_profile, active, .Some(place.clone())))
+    out.put("content", content_json(m, m.active_profile, active, place))
+    out.put("device_settings", device_settings_json(m.device_settings))
+    out.put("history", history_json(m, m.active_profile))
+    out.put("connection", connection_json(m))
+    out.done()
 }
