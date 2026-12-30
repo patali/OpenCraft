@@ -20,7 +20,6 @@ test "macos system host safe read-only queries and shell exit codes" {
         provide { SystemHost.Live } {
             // Must not panic or prompt.
             let _ = oc.actions.SystemHost.can_send_keys()
-            let _ = front_application()
 
             // Safe output device listing (succeeds on normal Mac, clean SysError on headless host).
             let devs_res = try { oc.actions.SystemHost.output_devices()? }
@@ -146,4 +145,13 @@ test "macOS builds the menu of the menu bar item from its rows" {
         let text = menu_outline(std.text.join(rows.to_vec(), "\n"))
         assert text == "● N4 Pro · connected (off)\n-\nProfile: Work\n  Home > profile 0\n  *Work > profile 1\n*Follow\nBrightness (off)\nQuit\n"
     }
+}
+
+test "the lines of the native queue give the front application and the signals" {
+    assert shell_event_of("front\t.") == .Some(.Front(.Shell))
+    assert shell_event_of("front\t") == .Some(.Front(.NoBundle))
+    assert shell_event_of("front\tcom.example.editor") == .Some(.Front(.Bundle("com.example.editor")))
+    assert shell_event_of("quit") == .Some(.Quit { signal: .None })
+    assert shell_event_of("quit\t15") == .Some(.Quit { signal: .Some(15) })
+    assert shell_event_of("second-start\t30") == .Some(.SecondStart)
 }

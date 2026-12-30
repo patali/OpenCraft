@@ -115,8 +115,29 @@ priv fn ViewState.wanted_app_paths(s: ViewState) -> Vec<str> {
     out
 }
 
+/// The name of the file of the application, without ".app".
+pub fn InstalledApp.file_stem(ap: InstalledApp) -> str {
+    let parts = ap.path.split("/")
+    let file = parts[parts.len() - 1u64]
+    if file.lower().ends_with(".app") { file[0u64..file.len() - 4u64].clone() } else { file.clone() }
+}
+
+priv fn without_last_slashes(text: str) -> str {
+    let end = text.len()
+    while end > 0u64 && text.byte(end - 1u64) == '/' { end -= 1u64 }
+    text[0u64..end].clone()
+}
+
+/// The first letter of a name, as a capital letter.
+pub fn first_letter(name: str) -> str {
+    if name.is_empty() { return "?" }
+    let end = 1u64
+    while name.floor_char_boundary(end) != end { end += 1u64 }
+    name[0u64..end].upper()
+}
+
 pub fn ViewState.app_matches(s: ViewState, ap: InstalledApp) -> bool {
-    text_matches(s.app_query, ap.name) || text_matches(s.app_query, ap.bundle_id)
+    text_matches(s.app_query, ap.name) || text_matches(s.app_query, ap.bundle_id) || text_matches(s.app_query, ap.file_stem())
 }
 
 pub fn ViewState.app_with_bundle(s: ViewState, bundle_id: str) -> Option<view InstalledApp> from { s } {
@@ -128,10 +149,16 @@ pub fn ViewState.app_with_bundle(s: ViewState, bundle_id: str) -> Option<view In
 
 /// The application that a path, a name or a bundle identifier in an action names.
 pub fn ViewState.app_of_text(s: ViewState, text: str) -> Option<view InstalledApp> from { s } {
-    if text.is_empty() { return .None }
+    let wanted = without_last_slashes(text.trim())
+    if wanted.is_empty() { return .None }
+    let path = oc.engine.expand_home_path(wanted, s.home)
+    let is_path = path.contains("/")
+    let name = if wanted.lower().ends_with(".app") { wanted[0u64..wanted.len() - 4u64].lower() } else { wanted.lower() }
     for i in 0u64..s.installed_apps.len() {
         let ap = s.installed_apps[i]
-        if ap.path == text || ap.bundle_id == text || ap.name == text { return .Some(s.installed_apps[i]) }
+        // Two copies of an application have one identifier, so a path gives only its own copy.
+        let is_it = if is_path { ap.path == path } else { ap.name.lower() == name || ap.bundle_id.lower() == name || ap.file_stem().lower() == name }
+        if is_it { return .Some(s.installed_apps[i]) }
     }
     .None
 }
@@ -150,7 +177,7 @@ pub fn draw_app_icon(mut v: ui.View<Msg>, s: ViewState, p: Palette, path: str, n
     let tile = v.style(ui.Style { bg: .Some(p.studio_tile.to_ui()), radius: RADIUS_SEGMENT })
     let txt = text_style(mut v, p.text_secondary.to_ui(), font_label())
     v.row("app", ui.Box { w: .Fixed { pt: WIDTH_APP_ICON }, h: .Fixed { pt: WIDTH_APP_ICON }, align: .Center, justify: .Center, style: tile }) { mut v =>
-        v.text("l", if name.is_empty() { "?" } else { shortened(name, 1u64).upper()[0u64..1u64] }, txt)
+        v.text("l", first_letter(name), txt)
     }
 }
 

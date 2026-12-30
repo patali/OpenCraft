@@ -5,6 +5,7 @@
 // lines with `oc_sys_shell_poll`, so no callback changes the state of the application.
 
 #import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <fcntl.h>
 #include <objc/runtime.h>
@@ -397,6 +398,14 @@ void oc_sys_app_menu(const uint8_t *undo, size_t undo_len, const uint8_t *redo, 
 
 // --- Notices of macOS and signals ---------------------------------------------
 
+// "front <bundle identifier>". "." is this application: a development build has no identifier. The
+// identifier is empty for an application that has none.
+static void push_front(NSRunningApplication *app) {
+    if (!app) return;
+    NSString *name = app.processIdentifier == getpid() ? @"." : app.bundleIdentifier ?: @"";
+    push_line([@"front\t" stringByAppendingString:name]);
+}
+
 @interface OCNotices : NSObject
 @end
 
@@ -413,6 +422,7 @@ void oc_sys_app_menu(const uint8_t *undo, size_t undo_len, const uint8_t *redo, 
         push_line(oc_sys_system_is_dark() ? @"appearance\tdark" : @"appearance\tlight");
     });
 }
+- (void)didActivate:(NSNotification *)n { push_front(n.userInfo[NSWorkspaceApplicationKey]); }
 - (void)appMenu:(NSMenuItem *)sender { push_line(sender.representedObject); }
 @end
 
@@ -426,6 +436,8 @@ static void observe_notices(void) {
     [ws addObserver:g_notices selector:@selector(didWake:) name:NSWorkspaceDidWakeNotification object:nil];
     [ws addObserver:g_notices selector:@selector(displaysSleep:) name:NSWorkspaceScreensDidSleepNotification object:nil];
     [ws addObserver:g_notices selector:@selector(displaysWake:) name:NSWorkspaceScreensDidWakeNotification object:nil];
+    [ws addObserver:g_notices selector:@selector(didActivate:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
+    push_front(NSWorkspace.sharedWorkspace.frontmostApplication);
     NSDistributedNotificationCenter *dc = NSDistributedNotificationCenter.defaultCenter;
     NSDictionary<NSString *, NSString *> *names = @{
         @"com.apple.screenIsLocked" : @"locked:",
@@ -443,13 +455,15 @@ static void observe_notices(void) {
 
 static void keep_process(int sig) { (void)sig; }
 
-static void forward_signals(void) {
+// Call before the lock file gets the number of this process: a second start then sends SIGUSR1, and
+// that signal stops a process with no handler.
+void oc_sys_forward_signals(void) {
     g_signals = [NSMutableArray array];
     struct { int sig; NSString *line; } map[] = {
-        { SIGTERM, @"quit" }, { SIGINT, @"quit" }, { SIGHUP, @"quit" }, { SIGUSR1, @"open" },
+        { SIGTERM, @"quit" }, { SIGINT, @"quit" }, { SIGHUP, @"quit" }, { SIGUSR1, @"second-start" },
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-        NSString *line = map[i].line;
+        NSString *line = [NSString stringWithFormat:@"%@\t%d", map[i].line, map[i].sig];
         // A handler, not SIG_IGN: a child process would inherit an ignored signal.
         signal(map[i].sig, keep_process);
         dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)map[i].sig, 0,
@@ -607,7 +621,6 @@ static void accept_drops(void) {
 void oc_sys_shell_start(void) {
     @autoreleasepool {
         observe_notices();
-        forward_signals();
         install_menu_bar();
         add_app_menu_items();
         accept_drops();
@@ -696,13 +709,23 @@ int64_t oc_sys_pasteboard_change(void) {
     }
 }
 
+static NSURL *copied_file(NSPasteboard *pb) {
+    return [pb readObjectsForClasses:@[ NSURL.class ]
+                             options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }].firstObject;
+}
+
+static BOOL is_application(NSString *path) {
+    BOOL dir = NO;
+    return [path.pathExtension.lowercaseString isEqualToString:@"app"] &&
+           [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&dir] && dir;
+}
+
 // Gives the path of a copied file, or writes copied image data to `temp` and gives `temp`.
 int64_t oc_sys_pasteboard_file(const uint8_t *temp, size_t temp_len, uint8_t *buf, size_t cap) {
     @autoreleasepool {
         NSPasteboard *pb = NSPasteboard.generalPasteboard;
-        NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[ NSURL.class ]
-                                                   options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }];
-        if (urls.count > 0) return write_text(urls[0].path, buf, cap);
+        NSURL *file = copied_file(pb);
+        if (file) return write_text(file.path, buf, cap);
         NSData *png = [pb dataForType:NSPasteboardTypePNG];
         if (!png) {
             NSData *tiff = [pb dataForType:NSPasteboardTypeTIFF];
@@ -716,10 +739,47 @@ int64_t oc_sys_pasteboard_file(const uint8_t *temp, size_t temp_len, uint8_t *bu
     }
 }
 
+// The kinds of image file. OpenCraft reads each kind itself, but not TIFF.
+enum { IMAGE_NONE = 0, IMAGE_READABLE = 1, IMAGE_TIFF = 2 };
+
+// The content gives the kind, not the name of the file.
+static int32_t image_kind(NSString *path) {
+    BOOL dir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&dir] || dir) return IMAGE_NONE;
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!src) return IMAGE_NONE;
+    NSString *type = (__bridge NSString *)CGImageSourceGetType(src);
+    int32_t kind = IMAGE_NONE;
+    if ([type isEqualToString:UTTypeTIFF.identifier]) kind = IMAGE_TIFF;
+    for (UTType *t in @[ UTTypePNG, UTTypeJPEG, UTTypeGIF, UTTypeBMP, UTTypeWebP ]) {
+        if ([type isEqualToString:t.identifier]) kind = IMAGE_READABLE;
+    }
+    CFRelease(src);
+    return kind;
+}
+
+int32_t oc_sys_image_kind(const uint8_t *path, size_t path_len) {
+    @autoreleasepool {
+        return image_kind(text_of(path, path_len));
+    }
+}
+
+int32_t oc_sys_image_to_png(const uint8_t *path, size_t path_len, const uint8_t *out, size_t out_len) {
+    @autoreleasepool {
+        NSData *data = [NSData dataWithContentsOfFile:text_of(path, path_len)];
+        NSBitmapImageRep *rep = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        return [png writeToFile:text_of(out, out_len) atomically:YES] ? 1 : 0;
+    }
+}
+
 int32_t oc_sys_pasteboard_has_file(void) {
     @autoreleasepool {
-        NSArray *types = @[ NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF ];
-        return [NSPasteboard.generalPasteboard availableTypeFromArray:types] != nil;
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        // The Finder puts the icon of a copied file beside its path, thus the file decides.
+        NSURL *file = copied_file(pb);
+        if (file) return is_application(file.path) || image_kind(file.path) != IMAGE_NONE;
+        return [pb availableTypeFromArray:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF ]] != nil;
     }
 }
 
@@ -749,16 +809,6 @@ void oc_sys_leave_front(void) {
     [NSApp hide:nil];
 }
 
-// The bundle identifier of the front application. "." is this application, and the result is 0
-// for an application with no identifier.
-int64_t oc_sys_front_application(uint8_t *buf, size_t cap) {
-    @autoreleasepool {
-        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (front.processIdentifier == getpid()) return write_text(@".", buf, cap);
-        return write_text(front.bundleIdentifier ?: @"", buf, cap);
-    }
-}
-
 // --- Applications and the Finder -------------------------------------------------
 
 int64_t oc_sys_application_copies(const uint8_t *bundle, size_t bundle_len, uint8_t *buf, size_t cap) {
@@ -776,9 +826,13 @@ int64_t oc_sys_application_info(const uint8_t *path, size_t path_len, uint8_t *b
     @autoreleasepool {
         NSString *p = text_of(path, path_len);
         NSBundle *b = [NSBundle bundleWithPath:p];
-        if (!b || ![p.pathExtension isEqualToString:@"app"]) return 0;
-        NSString *name = [NSFileManager.defaultManager displayNameAtPath:p];
-        if ([name.pathExtension isEqualToString:@"app"]) name = name.stringByDeletingPathExtension;
+        if (!b || !is_application(p)) return 0;
+        NSString *name = nil;
+        for (NSString *key in @[ @"CFBundleDisplayName", @"CFBundleName" ]) {
+            NSString *value = b.infoDictionary[key];
+            if (name.length == 0 && [value isKindOfClass:NSString.class]) name = value;
+        }
+        if (name.length == 0) name = p.lastPathComponent.stringByDeletingPathExtension;
         return write_text([NSString stringWithFormat:@"%@\t%@", name, b.bundleIdentifier ?: @""], buf, cap);
     }
 }
@@ -843,14 +897,15 @@ int32_t oc_sys_show_in_finder(const uint8_t *path, size_t path_len) {
     }
 }
 
-// "<version of macOS>\t<processor>", for example "27.2.0\tarm64".
+// "<version of macOS>\t<processor>", for example "27.2\tarm64".
 int64_t oc_sys_system_version(uint8_t *buf, size_t cap) {
     @autoreleasepool {
         NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
         struct utsname u;
         const char *machine = uname(&u) == 0 ? u.machine : "unknown";
-        return write_text([NSString stringWithFormat:@"%ld.%ld.%ld\t%s", (long)v.majorVersion, (long)v.minorVersion,
-                                                     (long)v.patchVersion, machine], buf, cap);
+        NSString *patch = v.patchVersion > 0 ? [NSString stringWithFormat:@".%ld", (long)v.patchVersion] : @"";
+        return write_text([NSString stringWithFormat:@"%ld.%ld%@\t%s", (long)v.majorVersion, (long)v.minorVersion,
+                                                     patch, machine], buf, cap);
     }
 }
 

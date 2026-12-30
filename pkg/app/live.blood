@@ -4,7 +4,6 @@ namespace oc.app
 
 /// Time between two runs of the action clock with no other work.
 priv const ACTION_CLOCK_NS: u64 = 250_000_000u64
-priv const FRONT_APPLICATION_NS: u64 = 1_000_000_000u64
 /// Side of the icon of an application that becomes the image of a key.
 priv const DROPPED_ICON_PX: u32 = 256u32
 
@@ -22,8 +21,7 @@ pub linear struct LiveApp {
     home: str,
     /// Copied image that has no file of its own.
     temp_png: str,
-    last_front: Option<oc.engine.FrontApplication>,
-    last_front_ns: u64,
+    temp_dir: str,
     last_clock_ns: u64,
     /// The window must show a change.
     dirty: bool,
@@ -52,8 +50,7 @@ fn LiveApp.new(
         assets_dir: assets_dir.clone(),
         home: home.clone(),
         temp_png: "${config_dir}/pasted-image.png",
-        last_front: .None,
-        last_front_ns: 0u64,
+        temp_dir: config_dir.clone(),
         last_clock_ns: 0u64,
         dirty: true,
         opens_window: false,
@@ -100,15 +97,6 @@ fn LiveApp.tick(mut a: LiveApp, now_ns: u64) needs {
     if has_news { a.dirty = true }
     a.take_shell_events()
     a.run_commands(now_ns)
-    if a.state.follow_front && now_ns >= a.last_front_ns + FRONT_APPLICATION_NS {
-        a.last_front_ns = now_ns
-        let front = oc.sys.front_application()
-        let is_new = match a.last_front { .Some(prev) => prev != front, .None => true }
-        if is_new {
-            a.last_front = .Some(front.clone())
-            let _keep = a.eng.command(.FrontApplication(move front))
-        }
-    }
     a.serve_programs(now_ns)
 }
 
@@ -117,10 +105,17 @@ fn LiveApp.show_engine_events(mut a: LiveApp, now_ns: u64) -> bool needs { std.s
     drain_engine_events(mut a.eng, mut a.mirror, mut a.state, now_ns)
 }
 
-fn LiveApp.take_shell_events(mut a: LiveApp) needs { oc.sys.Native } {
+fn LiveApp.take_shell_events(mut a: LiveApp) needs { std.sys.Stdio, oc.sys.Native, oc.actions.WallClock } {
     loop {
         let .Some(ev) = oc.sys.next_shell_event() else { return }
-        if ev is .Quit { a.quits = true }
+        match ev {
+            .Quit { signal } => {
+                if signal is .Some(n) { log("OpenCraft got signal ${n}, and quits.") }
+                a.quits = true
+            },
+            .SecondStart => log("OpenCraft got a signal from a second start, and opens its window."),
+            _ => {},
+        }
         if handle_shell_event(mut a.state, move ev, a.temp_png) { a.opens_window = true }
         a.dirty = true
     }
@@ -135,17 +130,60 @@ fn LiveApp.run_commands(mut a: LiveApp, now_ns: u64) needs {
     oc.core.SleepClock,
     oc.engine.TextRenderer,
     oc.actions.WallClock,
+    oc.sys.Native,
 } {
     if a.state.pending_commands.is_empty() { return }
     let queued = std.mem.replace(mut a.state.pending_commands, [])
     for cmd in move queued {
-        let _keep = a.eng.command(move cmd)
+        let made: Vec<str> = []
+        let _keep = a.eng.command(with_readable_images(move cmd, a.temp_dir, mut made))
+        remove_files(made)
     }
     // The engine has its own copy of the image now.
     if oc.engine.fs_exists(a.temp_png) {
         let _removed = try { std.sys.Fs.remove(a.temp_png)?; true } catch { std.sys.IoError { .. } => false }
     }
     if a.show_engine_events(now_ns) { a.dirty = true }
+}
+
+/// The image file that the engine can read: `path`, or a PNG copy of a TIFF image in `dir`. `made`
+/// gets each copy.
+priv fn readable_image(path: str, dir: str, mut made: Vec<str>) -> str needs { oc.sys.Native } {
+    if oc.sys.image_kind(path) != .Some(.Tiff) { return path.clone() }
+    let copy = "${dir}/converted-image-${made.len()}.png"
+    // The engine tells the user about an image that has an error.
+    if !oc.sys.image_to_png(path, copy) { return path.clone() }
+    made.push(copy.clone())
+    copy
+}
+
+/// The command with a PNG copy in place of each TIFF image.
+fn with_readable_images(move cmd: oc.engine.Command, dir: str, mut made: Vec<str>) -> oc.engine.Command needs { oc.sys.Native } {
+    match move cmd {
+        .SetImage { surface, path: .Some(path) } => .SetImage { surface, path: .Some(readable_image(path, dir, mut made)) },
+        .OnFace { surface, edit: .SetImage { path: .Some(path) } } => {
+            .OnFace { surface, edit: .SetImage { path: .Some(readable_image(path, dir, mut made)) } }
+        },
+        .SetBackground { page, background: .Some(.Image { path, fit }) } => {
+            .SetBackground { page, background: .Some(.Image { path: readable_image(path, dir, mut made), fit }) }
+        },
+        .Group { name, commands } => .Group { name, commands: all_with_readable_images(move commands, dir, mut made) },
+        .InProfile { profile, commands } => .InProfile { profile, commands: all_with_readable_images(move commands, dir, mut made) },
+        .AtPlace { place, commands } => .AtPlace { place, commands: all_with_readable_images(move commands, dir, mut made) },
+        other => other,
+    }
+}
+
+priv fn all_with_readable_images(move commands: Vec<oc.engine.Command>, dir: str, mut made: Vec<str>) -> Vec<oc.engine.Command> needs { oc.sys.Native } {
+    let out: Vec<oc.engine.Command> = []
+    for cmd in move commands { out.push(with_readable_images(move cmd, dir, mut made)) }
+    out
+}
+
+fn remove_files(paths: [str]) needs { std.sys.Fs } {
+    for path in paths {
+        let _removed = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
 }
 
 /// Start or stop the control socket, and serve one program that waits.
@@ -231,16 +269,18 @@ priv fn dropped_file(path: str, icon_png: str) -> Option<DroppedFile> needs { oc
         let icon: Option<str> = if oc.sys.write_file_icon(path, icon_png, DROPPED_ICON_PX) { .Some(icon_png.clone()) } else { .None }
         return .Some(.Application { path: path.clone(), name: info.0.clone(), bundle_id: info.1.clone(), icon })
     }
-    for ext in IMAGE_TYPES.split(",") {
-        if lower.ends_with(".${ext}") { return .Some(.Image { path: path.clone() }) }
-    }
+    if oc.sys.image_kind(path) is .Some(_) { return .Some(.Image { path: path.clone() }) }
     .None
 }
 
 /// Do one thing that came from outside of the window. True if the window must open.
 priv fn handle_shell_event(mut s: ViewState, move ev: oc.sys.ShellEvent, temp_png: str) -> bool needs { oc.sys.Native } {
     match move ev {
-        .Open => true,
+        .Open | .SecondStart => true,
+        .Front(front) => {
+            s.queue(.FrontApplication(move front))
+            false
+        },
         .Settings => {
             s.close_all_modals()
             s.modal = .Settings
@@ -335,7 +375,7 @@ priv fn handle_shell_event(mut s: ViewState, move ev: oc.sys.ShellEvent, temp_pn
             }
             false
         },
-        .Quit => false,
+        .Quit { .. } => false,
     }
 }
 

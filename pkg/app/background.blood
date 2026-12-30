@@ -74,15 +74,21 @@ pub fn log_line(at: oc.actions.LocalTime, text: str) -> str {
     "${at.year}-${two(at.month)}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}:${two(at.second)} ${one_line(text)}"
 }
 
-priv fn log(text: str) needs { std.sys.Stdio, oc.actions.WallClock } {
+fn log(text: str) needs { std.sys.Stdio, oc.actions.WallClock } {
     std.sys.Stdio.eprintln(log_line(oc.actions.WallClock.local_now(), text))
+}
+
+/// With the environment variable `OPENCRAFT_START_TRACE`, write the time of a step of the start, in
+/// milliseconds. See `docs/kb/footprint.md`.
+fn trace_start(step: str) needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if std.sys.Env.var("OPENCRAFT_START_TRACE") is .None { return }
+    let ns = std.sys.Clock.wall().ns
+    std.sys.Stdio.eprintln("start-trace ${step} ${ns / 1_000_000}")
 }
 
 /// Log the events that explain a fault. The log has no gesture of the user.
 priv fn log_event(ev: oc.engine.Event) needs { std.sys.Stdio, oc.actions.WallClock } {
     match ev {
-        .Connected => log(LOG_CONNECTED),
-        .Disconnected => log(LOG_DISCONNECTED),
         .Firmware(.Some(v)) => log("Firmware ${v}."),
         .Problem(text) | .Log(text) => log(text),
         _ => {},

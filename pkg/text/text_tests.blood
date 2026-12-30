@@ -67,3 +67,65 @@ test "coretext draws label with fallback and color emoji" {
         }
     }
 }
+
+/// First and last column, and first and last row, with a visible pixel.
+priv fn ink(img: image.Image) -> (u32, u32, u32, u32) {
+    let (left, right, top, bottom) = (img.w, 0u32, img.h, 0u32)
+    for y in 0u32..img.h {
+        for x in 0u32..img.w {
+            if img.pixels[(y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64 + 3u64] == 0u8 { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y)
+        }
+    }
+    (left, right, top, bottom)
+}
+
+test "a text that is too long ends with an ellipsis, and each line stays in the area" {
+    provide { Native } {
+        provide { TextRenderer.CoreText } {
+            let font = oc.engine.LabelFont.default_font()
+            let white = oc.engine.Color.white()
+            // The smallest size gives "Wo…" or a similar text: the cut text and a longer text have
+            // the same start, and their ends are the same dots.
+            let long = oc.engine.TextRenderer.draw_label("WWWWWWWWWWWWWWWW", font, white, .Middle, 60u32, 14u32)
+            let longer = oc.engine.TextRenderer.draw_label("WWWWWWWWWWWWWWWWWWWWWWWW", font, white, .Middle, 60u32, 14u32)
+            assert long.pixels == longer.pixels
+            let (left, right, top, bottom) = ink(long)
+            assert right - left > 40u32 && bottom - top < 12u32
+            // The dots are only at the bottom of the line.
+            let dots_have_no_top = for x in (right - 5u32)..=right {
+                if long.pixels[((top.to_u64() * 60u64) + x.to_u64()) * 4u64 + 3u64] > 0u8 { break false }
+            } else {
+                true
+            }
+            assert dots_have_no_top
+
+            let story = oc.engine.TextRenderer.draw_label("This label is much too long for a key face. This label is much too long for a key face.", font, white, .Middle, 80u32, 50u32)
+            let (_, _, story_top, story_bottom) = ink(story)
+            assert story_bottom - story_top > 30u32 && story_bottom < 50u32
+        }
+    }
+}
+
+test "a slanted text and an underline have their room" {
+    provide { Native } {
+        provide { TextRenderer.CoreText } {
+            let font = oc.engine.LabelFont { size: 40u8, bold: false, family: .Some("Menlo"), italic: false, underline: true }
+            for family in ["Menlo", "Monaco", "Geneva"] {
+                font.family = .Some(family.clone())
+                for italic in [false, true] {
+                    font.italic = italic
+                    let img = oc.engine.TextRenderer.draw_label("Hf", font, oc.engine.Color.white(), .Bottom, 112u32, 112u32)
+                    let (left, right, _, bottom) = ink(img)
+                    assert left > 0u32 && right < 111u32 && bottom < 112u32
+                    // The two sides are almost equal.
+                    let other = 111u32 - right
+                    assert (if left > other { left - other } else { other - left }) <= 8u32
+                }
+            }
+        }
+    }
+}

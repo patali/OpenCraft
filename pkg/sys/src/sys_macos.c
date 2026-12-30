@@ -975,12 +975,16 @@ int32_t oc_sys_getpid(void) {
 
 // Acquire an exclusive non-blocking flock on `path`, write our PID, and return the fd.
 // Returns -2 if held by another process (EWOULDBLOCK), or -1 on other error.
+// An error is -LOCK_ERROR_BASE - errno.
+enum { LOCK_ERROR_BASE = 1000 };
+
 int32_t oc_sys_lock_acquire(const uint8_t *path_ptr, size_t path_len) {
     char *path = dup_cstr(path_ptr, path_len);
-    if (!path) return -1;
+    if (!path) return -LOCK_ERROR_BASE - ENOMEM;
     int fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+    int open_err = errno;
     free(path);
-    if (fd < 0) return -1;
+    if (fd < 0) return -LOCK_ERROR_BASE - open_err;
     if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
         if (ftruncate(fd, 0) == 0) {
             char buf[32];
@@ -994,7 +998,7 @@ int32_t oc_sys_lock_acquire(const uint8_t *path_ptr, size_t path_len) {
     int err = errno;
     close(fd);
     if (err == EWOULDBLOCK || err == EAGAIN) return -2;
-    return -1;
+    return -LOCK_ERROR_BASE - err;
 }
 
 void oc_sys_lock_release(int32_t fd) {

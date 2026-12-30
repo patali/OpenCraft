@@ -607,7 +607,9 @@ priv fn apply_msg(mut s: ViewState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             s.dock_toggle_dirty = true
         },
         .ToggleStartAtLogin => {
-            if !s.login_read_only {
+            if s.login_read_only && !s.start_at_login {
+                s.push_problem(LOGIN_READ_ONLY.clone())
+            } else {
                 s.start_at_login = !s.start_at_login
                 s.login_toggle_dirty = true
             }

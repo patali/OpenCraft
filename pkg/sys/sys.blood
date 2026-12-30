@@ -33,7 +33,6 @@ pub extern service Native {
     fn start_shell_command(cmd: [u8]) -> i32 = "oc_sys_start_shell_command"
     fn shell_command_end(pid: i32, @ptr mut code_out: [i32]) -> i32 = "oc_sys_shell_command_end"
     fn application_copies(bundle_id: [u8], mut buf: [u8]) -> i64 = "oc_sys_application_copies"
-    fn front_application(mut buf: [u8]) -> i64 = "oc_sys_front_application"
     fn getpid() -> i32 = "oc_sys_getpid"
     fn lock_acquire(path: [u8]) -> i32 = "oc_sys_lock_acquire"
     fn lock_release(fd: i32) -> () = "oc_sys_lock_release"
@@ -44,6 +43,7 @@ pub extern service Native {
     fn set_dock_icon(visible: i32, keep_front: i32) -> () = "oc_sys_set_dock_icon"
     fn leave_front() -> () = "oc_sys_leave_front"
     fn discard_pages(mut buf: [u8]) -> () = "oc_sys_discard_pages"
+    fn forward_signals() -> () = "oc_sys_forward_signals"
     fn shell_start() -> () = "oc_sys_shell_start"
     fn shell_poll(mut buf: [u8]) -> i64 = "oc_sys_shell_poll"
     fn shell_stop() -> () = "oc_sys_shell_stop"
@@ -57,6 +57,8 @@ pub extern service Native {
     fn pasteboard_change() -> i64 = "oc_sys_pasteboard_change"
     fn pasteboard_file(temp: [u8], mut buf: [u8]) -> i64 = "oc_sys_pasteboard_file"
     fn pasteboard_has_file() -> i32 = "oc_sys_pasteboard_has_file"
+    fn image_kind(path: [u8]) -> i32 = "oc_sys_image_kind"
+    fn image_to_png(path: [u8], out: [u8]) -> i32 = "oc_sys_image_to_png"
     fn application_info(path: [u8], mut buf: [u8]) -> i64 = "oc_sys_application_info"
     fn file_icon_png(path: [u8], out: [u8], side: u32) -> i32 = "oc_sys_file_icon_png"
     fn file_icon_rgba(path: [u8], side: u32, mut buf: [u8]) -> i32 = "oc_sys_file_icon_rgba"
@@ -353,15 +355,6 @@ pub layer SystemHost.Live: oc.actions.SystemHost needs { Native } {
     }
 }
 
-/// The application that is in front.
-pub fn front_application() -> oc.engine.FrontApplication needs { Native } {
-    let id = native_text(512u64) { mut buf => Native.front_application(mut buf) }
-    match move id {
-        .Some(b) => if b == "." { .Shell } else { .Bundle(b) },
-        .None => .NoBundle,
-    }
-}
-
 /// Exclusive single-instance lock file descriptor owned linearly until `.release()`.
 pub linear struct ProcessLock {
     priv fd: i32,
@@ -371,6 +364,7 @@ pub linear struct ProcessLock {
 pub enum LockResult {
     Acquired { lock: ProcessLock },
     Held,
+    /// `code` is the `errno` of macOS.
     Failed { code: i32 },
 }
 
@@ -387,7 +381,7 @@ pub fn acquire_process_lock(path: str) -> LockResult needs { Native } {
     } else if fd == -2 {
         .Held
     } else {
-        .Failed { code: fd }
+        .Failed { code: -1000 - fd }
     }
 }
 
@@ -441,13 +435,17 @@ pub fn discard_buffer(move buf: Vec<u8>) needs { Native } {
 /// One thing that macOS or the user tells the shell outside of the window.
 @derive(Eq, Show)
 pub enum ShellEvent {
-    /// Show the window: the menu bar item, or a second start.
     Open,
+    /// A second start of OpenCraft asks for the window.
+    SecondStart,
     Settings,
     Permission,
     About,
     Wake,
-    Quit,
+    /// `signal` is the signal that asks for it, if there is one.
+    Quit { signal: Option<i64> },
+    /// A different application is in front.
+    Front(oc.engine.FrontApplication),
     Follow { on: bool },
     Profile { index: u64 },
     Page { index: u64 },
@@ -527,7 +525,9 @@ pub fn shell_event_of(line: str) -> Option<ShellEvent> {
         "permission" => .Some(.Permission),
         "about" => .Some(.About),
         "wake" => .Some(.Wake),
-        "quit" => .Some(.Quit),
+        "second-start" => .Some(.SecondStart),
+        "quit" => .Some(.Quit { signal: int_field(a) }),
+        "front" => .Some(.Front(match a { "." => .Shell, "" => .NoBundle, _ => .Bundle(a) })),
         "follow" => .Some(.Follow { on: a == "1" }),
         "profile" => .Some(.Profile { index: index_field(a)? }),
         "page" => .Some(.Page { index: index_field(a)? }),
@@ -554,7 +554,12 @@ pub fn shell_event_of(line: str) -> Option<ShellEvent> {
     }
 }
 
-/// Start the menu bar item, the notices of macOS, the signals, and the drops from the Finder. Call
+/// Turn the signals into events. Call it before `acquire_process_lock`.
+pub fn forward_signals() needs { Native } {
+    Native.forward_signals()
+}
+
+/// Start the menu bar item, the notices of macOS, and the drops from the Finder. Call
 /// it after the window exists.
 pub fn shell_start() needs { Native } {
     Native.shell_start()
@@ -630,7 +635,7 @@ pub fn pasteboard_file(temp_png: str) -> Option<str> needs { Native } {
     native_text(4096u64) { mut buf => Native.pasteboard_file(std.bytes.of_str(temp_png), mut buf) }
 }
 
-/// The pasteboard has a file or an image.
+/// The pasteboard has an image, an image file, or an application.
 pub fn pasteboard_has_file() -> bool needs { Native } { Native.pasteboard_has_file() != 0 }
 
 /// The icon that the Finder shows for a path, as RGBA texels of `side` by `side`.
@@ -638,6 +643,28 @@ pub fn file_icon(path: str, side: u32) -> Option<Vec<u8>> needs { Native } {
     let buf: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64() * 4u64, 0u8)
     if Native.file_icon_rgba(std.bytes.of_str(path), side, mut buf[..]) == 0 { return .None }
     .Some(move buf)
+}
+
+/// What the content of an image file is.
+@derive(Copy, Eq, Show)
+pub enum ImageKind {
+    /// PNG, JPEG, GIF, BMP or WebP.
+    Readable,
+    /// OpenCraft must convert it with `image_to_png` first.
+    Tiff,
+}
+
+/// The kind of the image file at `path`. `None` for a different file, and for a folder.
+pub fn image_kind(path: str) -> Option<ImageKind> needs { Native } {
+    match Native.image_kind(std.bytes.of_str(path)) {
+        1 => .Some(.Readable),
+        2 => .Some(.Tiff),
+        _ => .None,
+    }
+}
+
+pub fn image_to_png(path: str, out_png: str) -> bool needs { Native } {
+    Native.image_to_png(std.bytes.of_str(path), std.bytes.of_str(out_png)) != 0
 }
 
 /// The name and the bundle identifier of the application at `path`.
@@ -660,7 +687,7 @@ pub fn show_in_finder(path: str) -> bool needs { Native } {
     Native.show_in_finder(std.bytes.of_str(path)) != 0
 }
 
-/// The version of macOS and the processor, for example "27.2.0" and "arm64".
+/// The version of macOS and the processor, for example "27.2" and "arm64".
 pub fn system_version() -> (str, str) needs { Native } {
     let t = native_text(256u64) { mut buf => Native.system_version(mut buf) } ?? "unknown\tunknown"
     let f = t.split("\t")

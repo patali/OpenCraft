@@ -8,7 +8,7 @@ priv const PROCESS_NAME: str = "opencraft"
 /// Requests to the actions that can wait: a new profile sends one for each of its bindings.
 priv const REQUEST_LIMIT: u64 = 1024u64
 priv const PANEL_REQUEST: str = "panel"
-priv const IMAGE_TYPES: str = "png,jpg,jpeg,webp,gif,bmp"
+priv const IMAGE_TYPES: str = "png,jpg,jpeg,webp,gif,bmp,tiff"
 priv const APPLICATION_TYPE: str = "app"
 /// Time in which a message such as "Key 1 is copied" shows.
 priv const MESSAGE_TIME_NS: u64 = 4_000_000_000u64
@@ -52,17 +52,6 @@ pub fn start_of(args: [str]) -> StartKind {
         .Application
     } else {
         .Unknown(first.clone())
-    }
-}
-
-/// True when the `OPENCRAFT_NO_DEVICE` env var disables hardware access.
-pub fn is_no_device_env(val: Option<str>) -> bool {
-    match val {
-        .Some(v) => {
-            let trimmed = v.trim().lower()
-            !trimmed.is_empty() && trimmed != "0" && trimmed != "false" && trimmed != "no" && trimmed != "off"
-        },
-        .None => false,
     }
 }
 
@@ -453,6 +442,7 @@ priv fn run_gui_app(
     std.sys.Random,
     std.sys.Fs,
     std.sys.Env,
+    std.sys.Clock,
     std.sys.Stdio,
     std.sys.Unix,
     std.sys.Net,
@@ -471,9 +461,10 @@ priv fn run_gui_app(
     let lock_path = "${config_dir}/opencraft.lock"
     let mk_res: Option<()> = try { std.sys.Fs.make_dir_all(config_dir)? }
     let _ = mk_res
+    oc.sys.forward_signals()
     let lock_res = oc.sys.acquire_process_lock(lock_path)
-    let lock = match move lock_res {
-        .Acquired { lock } => move lock,
+    let lock: Option<oc.sys.ProcessLock> = match move lock_res {
+        .Acquired { lock } => .Some(move lock),
         .Held => {
             // A start at login must not open a window.
             let shown = !login && (match oc.sys.lock_holder_pid(lock_path, PROCESS_NAME) {
@@ -483,20 +474,30 @@ priv fn run_gui_app(
             err_line(if shown {
                 "OpenCraft is already running. It shows its window now."
             } else {
-                "OpenCraft is already running. To open its window, click the OpenCraft item in the menu bar."
+                "OpenCraft is already running. To open its window, click the OpenCraft item in the menu bar, and then Open OpenCraft."
             })
             return 0u8
         },
         .Failed { code } => {
-            err_line("OpenCraft cannot lock ${lock_path} (error ${code}).")
-            return 1u8
+            // The device layer opens the device for exclusive use, thus two processes cannot
+            // operate one device.
+            err_line("OpenCraft cannot lock ${lock_path}: error ${code}. It continues with no lock.")
+            .None
         },
     }
-    defer lock.release()
+    defer { if move lock is .Some(l) { l.release() } }
     start_log(config_dir)
+    if login {
+        log("OpenCraft --login: Accessibility permission: ${if oc.actions.SystemHost.can_send_keys() { "given" } else { "not given" }}")
+    }
 
     let (shell_cfg, cfg_prob) = load_shell_settings(config_dir)
     let show_win = opens_window(login, shell_cfg)
+    if login {
+        log("OpenCraft starts with --login. It opens no window.")
+    } else if !show_win {
+        log("OpenCraft opens no window: the option to show the window at start is off.")
+    }
     let sock_path = "${config_dir}/${oc.control.SOCKET_FILE_NAME}"
 
     let pdir = oc.engine.ProfilesDir.new(profiles_dir.clone())
@@ -522,13 +523,6 @@ priv fn run_gui_app(
     let agents_dir = login_agents_dir(home)
     let login_ro = match exe_path {
         .Some(ep) => oc.sys.on_read_only_volume(ep),
-        .None => true,
-    }
-    let login_enabled = match agents_dir {
-        .Some(ad) => match exe_path {
-            .Some(ep) => !login_ro && login_is_on(ad, ep),
-            .None => false,
-        },
         .None => false,
     }
 
@@ -539,6 +533,7 @@ priv fn run_gui_app(
     state.no_device_mode = no_device
     state.control_socket_path = sock_path.clone()
     state.profiles_dir = profiles_dir.clone()
+    state.home = home.clone()
     state.profiles_dir_text = with_tilde(profiles_dir, home)
     state.log_path = "${config_dir}/${LOG_FILE_NAME}"
     let notices = "${assets_dir}/../THIRD-PARTY-NOTICES.txt"
@@ -548,7 +543,7 @@ priv fn run_gui_app(
     let messages_shown = 0u64
     let message_until_ns = 0u64
     state.starters = load_starters(assets_dir)
-    state.start_at_login = login_enabled
+    state.start_at_login = login_state(agents_dir, exe_path)
     state.login_read_only = login_ro
     if is_first_start { state.modal = .FirstStart }
     if cfg_prob is .Some(prob) {
@@ -576,6 +571,7 @@ priv fn run_gui_app(
     let shown = show_win
     let hid_wake = sh.watch_fd(oc.hid.wake_fd())
     let watch_until_ns = 0u64
+    let (traced_device, traced_frame) = (false, false)
 
     let scene = ui.Scene.new<Msg>(WINDOW_WIDTH, WINDOW_HEIGHT)
     let hover = Hover {}
@@ -605,6 +601,10 @@ priv fn run_gui_app(
         app.state.view_size = scene.vp()
         app.tick(now_ns)
         if app.quits { break }
+        if app.state.connected && !traced_device {
+            traced_device = true
+            trace_start("device ready")
+        }
         let dirty = std.mem.replace(mut app.dirty, false)
 
         // Do what the menus of macOS chose, through the window.
@@ -642,19 +642,9 @@ priv fn run_gui_app(
         }
         if app.state.login_toggle_dirty {
             app.state.login_toggle_dirty = false
-            if agents_dir is .Some(ad) {
-                if exe_path is .Some(ep) {
-                    let lr = if app.state.start_at_login {
-                        login_turn_on(ad, ep)
-                    } else {
-                        login_turn_off(ad)
-                    }
-                    if move lr is .Err(msg) {
-                        app.state.push_problem(move msg)
-                        dirty = true
-                    }
-                }
-            }
+            if set_login_start(app.state.start_at_login, agents_dir, exe_path) is .Some(reason) { app.state.push_problem(reason) }
+            app.state.start_at_login = login_state(agents_dir, exe_path)
+            dirty = true
         }
         if !app.state.host_requests.is_empty() {
             do_host_requests(mut app.state, app.temp_png)
@@ -724,6 +714,10 @@ priv fn run_gui_app(
             if reveal_row(mut app.state, mut scene) { app.dirty = true }
             if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() || sh.needs_active_disarm(active) {
                 let _p = sh.present(mut scene, kind, active)
+                if !traced_frame {
+                    traced_frame = true
+                    trace_start("first frame")
+                }
             }
         }
 
@@ -960,6 +954,7 @@ priv fn run_cli_or_app() -> u8 needs {
     std.sys.Random,
     std.sys.Fs,
     std.sys.Env,
+    std.sys.Clock,
     std.sys.Stdio,
     std.sys.Unix,
     std.sys.Net,
@@ -975,6 +970,7 @@ priv fn run_cli_or_app() -> u8 needs {
     std.tasks.Tasks,
 } {
     let args = std.os.args()
+    trace_start("main")
 
     let home = env_home()
     let profiles_dir = resolve_profiles_dir(home)
@@ -1021,7 +1017,10 @@ priv fn run_cli_or_app() -> u8 needs {
         },
         .Application => {
             let login = login_start(args)
-            let no_device = is_no_device_env(std.sys.Env.var("OPENCRAFT_NO_DEVICE")) || has_flag(args, "--no-device")
+            for arg in args {
+                if arg != "--login" && arg != "--no-device" { err_line("OpenCraft ignores the argument \"${arg}\".") }
+            }
+            let no_device = std.sys.Env.var("OPENCRAFT_NO_DEVICE").is_some() || has_flag(args, "--no-device")
             if no_device {
                 provide { HidTransport.Disabled } {
                     run_gui_app(profiles_dir, config_dir, home, assets_dir, login, true)

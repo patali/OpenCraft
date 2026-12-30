@@ -3,17 +3,34 @@
 namespace oc.app
 
 priv const LOG_LINES_MAX: u64 = 100u64
+priv const LOG_BYTES_MAX: u64 = 16_384u64
 priv const REMOVED: str = "[Log details removed for privacy]"
 pub const LINK_USER_GUIDE: str = "https://github.com/shantanugoel/OpenCraft/blob/main/docs/user/README.md"
 pub const LINK_ISSUES: str = "https://github.com/shantanugoel/OpenCraft/issues"
 pub const LINK_ACCESSIBILITY: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
-priv const LOG_CONNECTED: str = "The device connected."
-priv const LOG_DISCONNECTED: str = "The device disconnected."
 priv const LOG_QUIT: str = "OpenCraft quits."
 
 /// Length of the local time at the start of a line, for example "2026-03-09 07:05:30 ".
 priv const LOG_TIME_LEN: u64 = 20u64
+
+/// True for a message with a fixed text, or with only a number in it.
+priv fn is_safe_message(text: str) -> bool {
+    let fixed = ["connected", "disconnected", "stop: no device is connected, sent nothing", LOG_QUIT.clone(), "OpenCraft ${APP_VERSION} starts."]
+    for f in fixed { if text == f { return true } }
+    let with_number = [("full draw done: ", " surfaces"), ("wake detected: the computer slept ", " s")]
+    for form in with_number {
+        if !text.starts_with(form.0) || !text.ends_with(form.1) || text.len() <= form.0.len() + form.1.len() { continue }
+        let number = text[form.0.len()..text.len() - form.1.len()].clone()
+        let is_number = for i in 0u64..number.len() {
+            if number.byte(i) < 48u8 || number.byte(i) > 57u8 { break false }
+        } else {
+            true
+        }
+        if is_number { return true }
+    }
+    false
+}
 
 /// True for a line that has only the time and a fixed message.
 priv fn is_safe_log_line(line: str) -> bool {
@@ -24,13 +41,20 @@ priv fn is_safe_log_line(line: str) -> bool {
         if !is_time { return false }
     }
     let text = line[LOG_TIME_LEN..line.len()].clone()
-    text == LOG_CONNECTED || text == LOG_DISCONNECTED || text == LOG_QUIT || text == "OpenCraft ${APP_VERSION} starts."
+    is_safe_message(text)
 }
 
 /// The last lines of a log, with no detail that can identify the user.
 pub fn private_log(log: str) -> str {
     let lines: Vec<str> = []
-    for line in log.split("\n") { if !line.is_empty() { lines.push(line.clone()) } }
+    let tail = log.clone()
+    if log.len() > LOG_BYTES_MAX {
+        // The first line of the tail is possibly not complete.
+        let start = log.floor_char_boundary(log.len() - LOG_BYTES_MAX)
+        let rest = log[start..log.len()]
+        tail = try { rest[rest.find("\n")?..rest.len()].clone() } catch { std.NotFound => "" }
+    }
+    for line in tail.split("\n") { if !line.is_empty() { lines.push(line.clone()) } }
     let first = if lines.len() > LOG_LINES_MAX { lines.len() - LOG_LINES_MAX } else { 0u64 }
     let out: Vec<str> = []
     for i in first..lines.len() { out.push(if is_safe_log_line(lines[i]) { lines[i].clone() } else { REMOVED.clone() }) }

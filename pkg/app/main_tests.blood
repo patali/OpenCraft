@@ -28,19 +28,7 @@ test "CLI argument classification avoids starting the app on help, version, or t
     assert help_text().contains("opencraft mcp")
 }
 
-test "OPENCRAFT_NO_DEVICE env parsing and HidTransport.Disabled block hardware access" {
-    assert !is_no_device_env(.None)
-    assert !is_no_device_env(.Some(""))
-    assert !is_no_device_env(.Some("0"))
-    assert !is_no_device_env(.Some("false"))
-    assert !is_no_device_env(.Some("FALSE"))
-    assert !is_no_device_env(.Some("no"))
-    assert !is_no_device_env(.Some("off"))
-    assert is_no_device_env(.Some("1"))
-    assert is_no_device_env(.Some("true"))
-    assert is_no_device_env(.Some("yes"))
-    assert is_no_device_env(.Some(" 1 "))
-
+test "the flag for no device and HidTransport.Disabled block hardware access" {
     assert has_flag(["--no-device"], "--no-device")
     assert !has_flag(["--login"], "--no-device")
 
@@ -124,5 +112,82 @@ test "the device and its settings operate while macOS runs its own loop" {
             app.finish()
             assert shown == 45u8
         }
+    }
+}
+
+test "an image gets its kind from its content, and a TIFF image becomes a PNG copy" {
+    provide { std.sys.Host, oc.sys.Native } {
+        let dir = std.r#test.TempDir.with_prefix("oc-app-image-")?
+        defer { let _ = try { dir.close()? } }
+        let picture = "${dir.path()}/picture-with-no-type"
+        std.sys.Fs.write(picture, image.png_encode(oc.core.solid_image(4u32, 4u32, [1u8, 2u8, 3u8]))?)?
+        let text = "${dir.path()}/notes.png"
+        std.sys.write_text(text, "not an image")?
+        assert oc.sys.image_kind(picture) == .Some(.Readable)
+        assert oc.sys.image_kind(text).is_none()
+        assert oc.sys.image_kind(dir.path()).is_none()
+        assert dropped_file(picture, "") is .Some(.Image { .. })
+        assert dropped_file(text, "").is_none()
+
+        let tiff = "${dir.path()}/picture.tiff"
+        std.sys.Fs.write(tiff, one_pixel_tiff())?
+        assert oc.sys.image_kind(tiff) == .Some(.Tiff)
+        let made: Vec<str> = []
+        let face = oc.core.SurfaceId.new(.KeyFace, 1u8)
+        let cmd = with_readable_images(.Group { name: "Set Image", commands: [
+            .SetImage { surface: face, path: .Some(tiff) },
+            .SetImage { surface: face, path: .Some(picture.clone()) },
+        ] }, dir.path(), mut made)
+        assert made.len() == 1u64
+        assert cmd is .Group { commands, .. } && commands[0] is .SetImage { path: .Some(first), .. } && first == made[0]
+            && commands[1] is .SetImage { path: .Some(second), .. } && second == picture
+        assert oc.sys.image_kind(made[0]) == .Some(.Readable)
+        remove_files(made)
+        assert oc.sys.image_kind(made[0]).is_none()
+    }
+}
+
+/// A TIFF file with one white pixel of 8 bits.
+priv fn one_pixel_tiff() -> Vec<u8> {
+    let out: Vec<u8> = [73u8, 73u8, 42u8, 0u8, 8u8, 0u8, 0u8, 0u8, 8u8, 0u8]
+    // Width, height, bits, compression, colours, place of the data, rows, and size of the data.
+    let tags: [(u8, u8, u8); 8] = [(0u8, 1u8, 1u8), (1u8, 1u8, 1u8), (2u8, 1u8, 8u8), (3u8, 1u8, 1u8), (6u8, 1u8, 1u8), (17u8, 1u8, 110u8), (22u8, 1u8, 1u8), (23u8, 1u8, 1u8)]
+    for tag in tags {
+        for b in [tag.0, tag.1, 3u8, 0u8, 1u8, 0u8, 0u8, 0u8, tag.2, 0u8, 0u8, 0u8] { out.push(b) }
+    }
+    for b in [0u8, 0u8, 0u8, 0u8, 255u8] { out.push(b) }
+    out
+}
+
+test "an action text names its application with a path, a name or an identifier" {
+    let s = ViewState.new()
+    s.home = "/Users/demo"
+    s.installed_apps = [
+        InstalledApp { name: "Editor", bundle_id: "com.example.Editor", path: "/Applications/Edit Pro.app" },
+        InstalledApp { name: "Editor", bundle_id: "com.example.Editor", path: "/Users/demo/Applications/Edit Pro.app" },
+        InstalledApp { name: "Écran", bundle_id: "", path: "/Applications/Écran.app" },
+    ]
+    for text in ["editor", "Editor.app", "COM.example.editor", "edit pro", " /Applications/Edit Pro.app/ "] {
+        assert s.app_of_text(text) is .Some(ap) && ap.path == "/Applications/Edit Pro.app"
+    }
+    assert s.app_of_text("~/Applications/Edit Pro.app") is .Some(own) && own.path == "/Users/demo/Applications/Edit Pro.app"
+    assert s.app_of_text("").is_none()
+    assert s.app_of_text("/Applications/Other.app").is_none()
+    assert first_letter("écran") == "É"
+    assert first_letter("") == "?"
+}
+
+test "the start at login tells why it cannot change" {
+    provide { std.sys.Host } {
+        assert set_login_start(true, .None, .Some("/Applications/a")) is .Some(why) && why.ends_with("its own executable.")
+        let dir = std.r#test.TempDir.with_prefix("oc-app-login-")?
+        defer { let _ = try { dir.close()? } }
+        let agents = "${dir.path()}/LaunchAgents"
+        std.sys.write_text(agents, "")?
+        assert set_login_start(true, .Some(agents.clone()), .Some("/Applications/a")) is .Some(why2) && why2.contains("${agents}/${LOGIN_PLIST_FILE}: ")
+        assert !login_state(.Some(agents.clone()), .Some("/Applications/a"))
+        std.sys.Fs.remove(agents)?
+        assert set_login_start(true, .Some(agents.clone()), .Some("/Applications/a")).is_none()
+        assert login_state(.Some(agents), .Some("/Applications/a"))
     }
 }

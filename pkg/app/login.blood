@@ -5,6 +5,26 @@ pub const LOGIN_PLIST_FILE: str = "opencraft.login.plist"
 pub const LOGIN_LABEL: str = "opencraft.login"
 pub const LOGIN_ARG: str = "--login"
 
+priv const NO_LOGIN_PLACE: str = "OpenCraft cannot change the start at login: it cannot find the home directory or its own executable."
+pub const LOGIN_READ_ONLY: str = "To start OpenCraft at login, move it to the Applications folder and start it from there. It runs now from a read-only location, for example the disk image."
+
+/// Make or remove the plist. The error is a text for the user.
+fn set_login_start(on: bool, agents_dir: Option<str>, executable: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let .Some(dir) = agents_dir else { return .Some(NO_LOGIN_PLACE.clone()) }
+    let .Some(exe) = executable else { return .Some(NO_LOGIN_PLACE.clone()) }
+    match if on { login_turn_on(dir, exe) } else { login_turn_off(dir) } {
+        .Ok(()) => .None,
+        .Err(reason) => .Some("OpenCraft cannot change the start at login in ${dir}/${LOGIN_PLIST_FILE}: ${reason}"),
+    }
+}
+
+/// The file tells if the start at login is on, also after an error.
+fn login_state(agents_dir: Option<str>, executable: Option<str>) -> bool needs { std.sys.Fs } {
+    let .Some(dir) = agents_dir else { return false }
+    let .Some(exe) = executable else { return false }
+    login_is_on(dir, exe)
+}
+
 /// Return `~/Library/LaunchAgents`, or `.None` when `home` is empty.
 pub fn login_agents_dir(home: str) -> Option<str> {
     if home.is_empty() {
@@ -40,15 +60,15 @@ pub fn login_is_on(agents_dir: str, executable: str) -> bool needs { std.sys.Fs 
 /// Atomically write the LaunchAgent plist for `executable` into `agents_dir`.
 pub fn login_turn_on(agents_dir: str, executable: str) -> Result<(), str> needs { std.sys.Fs } {
     let mk = try { std.sys.Fs.make_dir_all(agents_dir)? }
-    if mk is .Err(e) { return .Err("cannot create ${agents_dir}: ${e}") }
+    if mk is .Err(e) { return .Err(oc.engine.io_reason(e.kind)) }
     let tmp = "${agents_dir}/${LOGIN_PLIST_FILE}.tmp"
     let dest = "${agents_dir}/${LOGIN_PLIST_FILE}"
     let wr = try { std.sys.write_text(tmp, login_plist_content(executable))? }
-    if wr is .Err(e) { return .Err("cannot write ${tmp}: ${e}") }
+    if wr is .Err(e) { return .Err(oc.engine.io_reason(e.kind)) }
     let rn = try { std.sys.Fs.rename(tmp, dest)? }
     if rn is .Err(e) {
         let _rm = try { std.sys.Fs.remove(tmp)?; true } catch { std.sys.IoError { .. } => false }
-        return .Err("cannot rename ${tmp}: ${e}")
+        return .Err(oc.engine.io_reason(e.kind))
     }
     .Ok(())
 }
@@ -60,6 +80,6 @@ pub fn login_turn_off(agents_dir: str) -> Result<(), str> needs { std.sys.Fs } {
     let rm = try { std.sys.Fs.remove(dest)? }
     match move rm {
         .Ok(()) => .Ok(()),
-        .Err(e) => .Err("cannot remove ${dest}: ${e}"),
+        .Err(e) => .Err(oc.engine.io_reason(e.kind)),
     }
 }

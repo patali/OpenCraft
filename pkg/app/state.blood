@@ -314,6 +314,8 @@ pub struct ViewState {
     picker_cursor: u64 = 0u64,
     starters: Vec<StarterOption> = [],
     installed_apps: Vec<InstalledApp> = [],
+    /// Home folder, for a path with "~".
+    home: str = "",
     apps_loaded: bool = false,
     first_start_selected: u64 = 0u64,
     /// Ready profiles that the start adds, and their open list.

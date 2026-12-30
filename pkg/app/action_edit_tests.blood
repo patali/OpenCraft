@@ -345,11 +345,12 @@ test "a sheet goes back to the sheet that opened it" {
 
 test "the diagnostics have no free text of the log" {
     // All identities here are test data.
-    let log = "2026-03-09 07:05:30 The device connected.\n2026-03-09 07:05:31 The device connected. FAKE-SERIAL-1\nserial=FAKE-SERIAL-2\n2026-03-09 07:05:32 Cannot read /Users/sample-user/a\nThe device connected.\n"
+    let log = "2026-03-09 07:05:30 connected\n2026-03-09 07:05:31 connected FAKE-SERIAL-1\nserial=FAKE-SERIAL-2\n2026-03-09 07:05:32 Cannot read /Users/sample-user/a\nconnected\n2026-03-09 07:05:33 full draw done: 14 surfaces\n2026-03-09 07:05:34 full draw done: FAKE-SERIAL-3 surfaces\n"
     let clean = private_log(log)
     assert !clean.contains("FAKE-SERIAL") && !clean.contains("/Users/") && !clean.contains("sample-user")
-    assert clean.starts_with("2026-03-09 07:05:30 The device connected.")
-    assert clean.split("\n").len() == 5u64
+    assert clean.starts_with("2026-03-09 07:05:30 connected")
+    assert clean.contains("full draw done: 14 surfaces")
+    assert clean.split("\n").len() == 7u64
 
     let long: Vec<str> = []
     for i in 0u64..300u64 { long.push("line ${i}") }

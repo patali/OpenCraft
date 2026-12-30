@@ -17,7 +17,7 @@
 #define OC_TEXT_UNDERLINE_PART 0.2
 #define OC_TEXT_TALL 10000.0
 #define OC_TEXT_MIN_SIZE 10
-#define OC_TEXT_MAX_SIZE 96
+#define OC_TEXT_MAX_SIZE 80
 #define OC_TEXT_BAND_SPACE 3
 #define OC_TEXT_BAND_PART 0.4
 
@@ -119,23 +119,21 @@ static CTFontRef create_font_for_style(
         base = CTFontCreateWithName(CFSTR("Helvetica"), size, NULL);
     }
 
-    CTFontSymbolicTraits want = 0;
-    if (bold) want |= kCTFontTraitBold;
-    if (italic) want |= kCTFontTraitItalic;
-
-    if (want != 0) {
-        CTFontRef styled = CTFontCreateCopyWithSymbolicTraits(base, size, NULL, want, want);
-        if (styled) {
+    // The bold face first, and then its italic face. A family with a bold face and no italic face
+    // keeps its bold face, and the drawing slants it.
+    if (bold) {
+        CTFontRef heavy = CTFontCreateCopyWithSymbolicTraits(base, size, NULL, kCTFontTraitBold, kCTFontTraitBold);
+        if (heavy) {
             CFRelease(base);
-            base = styled;
-        } else if (bold && italic) {
-            CTFontRef bold_only = CTFontCreateCopyWithSymbolicTraits(base, size, NULL, kCTFontTraitBold, kCTFontTraitBold);
-            if (bold_only) {
-                CFRelease(base);
-                base = bold_only;
-            }
-            *needs_shear = 1;
-        } else if (italic) {
+            base = heavy;
+        }
+    }
+    if (italic) {
+        CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(base, size, NULL, kCTFontTraitItalic, kCTFontTraitItalic);
+        if (slanted) {
+            CFRelease(base);
+            base = slanted;
+        } else {
             *needs_shear = 1;
         }
     }
@@ -143,7 +141,7 @@ static CTFontRef create_font_for_style(
 }
 
 static size_t build_try_sizes(uint8_t requested, double *out, size_t max_out) {
-    static const uint8_t presets[] = { 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96 };
+    static const uint8_t presets[] = { 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80 };
     uint8_t s = requested;
     if (s < OC_TEXT_MIN_SIZE) s = OC_TEXT_MIN_SIZE;
     if (s > OC_TEXT_MAX_SIZE) s = OC_TEXT_MAX_SIZE;
@@ -192,28 +190,130 @@ static CFAttributedStringRef create_attr_string(
     return attr;
 }
 
-static CGSize measure_attr_height(CFAttributedStringRef attr, double width, double *out_line_count, CTFontRef font, int underline) {
-    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(attr);
-    if (!fs) {
-        if (out_line_count) *out_line_count = 0;
-        return CGSizeMake(0, 0);
-    }
-    CFRange fit = CFRangeMake(0, 0);
-    CGSize constraints = CGSizeMake(width > 0 ? width : 1.0, OC_TEXT_TALL);
-    CGSize sz = CTFramesetterSuggestFrameSizeWithConstraints(fs, CFRangeMake(0, 0), NULL, constraints, &fit);
-    if (underline && font) {
-        sz.height += CTFontGetSize(font) * OC_TEXT_UNDERLINE_PART;
-    }
-    if (out_line_count) {
-        CGPathRef path = CGPathCreateWithRect(CGRectMake(0, 0, constraints.width, OC_TEXT_TALL), NULL);
-        CTFrameRef frame = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL);
-        CFArrayRef lines = frame ? CTFrameGetLines(frame) : NULL;
-        *out_line_count = lines ? (double)CFArrayGetCount(lines) : 0.0;
-        if (frame) CFRelease(frame);
+// What a label looks like, with its base font at the first size.
+typedef struct {
+    CTFontRef base;
+    int shears;
+    int underline;
+    CGColorRef color;
+} oc_label_t;
+
+// The lines of a text at one font size, wrapped to a width. The lines belong to `frame`.
+typedef struct {
+    CTFrameRef frame;
+    CFIndex count;
+    double width;
+    double height;
+    // Room on the right for the slant of an italic with no face of its own.
+    double shear;
+} oc_layout_t;
+
+static void layout_release(oc_layout_t *l) {
+    if (l->frame) CFRelease(l->frame);
+    l->frame = NULL;
+}
+
+static oc_layout_t layout_text(CFStringRef text, const oc_label_t *label, double size, uint32_t width) {
+    oc_layout_t out = { NULL, 0, 0.0, 0.0, 0.0 };
+    // A copy of the font at a different size needs no new search for the family.
+    CTFontRef face = CTFontCreateCopyWithAttributes(label->base, size, NULL, NULL);
+    if (!face) return out;
+    out.shear = label->shears ? OC_TEXT_SLANT * CTFontGetAscent(face) : 0.0;
+    double limit = fmax((double)width - out.shear, 1.0);
+    CFAttributedStringRef attr = create_attr_string(text, face, label->color, label->underline);
+    CTFramesetterRef setter = attr ? CTFramesetterCreateWithAttributedString(attr) : NULL;
+    if (setter) {
+        CGPathRef path = CGPathCreateWithRect(CGRectMake(0, 0, limit, OC_TEXT_TALL), NULL);
+        out.frame = CTFramesetterCreateFrame(setter, CFRangeMake(0, 0), path, NULL);
         CGPathRelease(path);
+        CFRelease(setter);
     }
-    CFRelease(fs);
-    return sz;
+    if (attr) CFRelease(attr);
+    CFRelease(face);
+    if (!out.frame) return out;
+
+    CFArrayRef lines = CTFrameGetLines(out.frame);
+    out.count = CFArrayGetCount(lines);
+    double top = 0.0, bottom = 0.0;
+    for (CFIndex i = 0; i < out.count; i++) {
+        CGPoint origin;
+        double ascent = 0.0, descent = 0.0;
+        CTFrameGetLineOrigins(out.frame, CFRangeMake(i, 1), &origin);
+        double w = CTLineGetTypographicBounds(CFArrayGetValueAtIndex(lines, i), &ascent, &descent, NULL);
+        // The origins are from the bottom of the frame, and y goes up.
+        if (i == 0) top = origin.y + ascent;
+        bottom = origin.y - descent;
+        out.width = fmax(out.width, w);
+    }
+    out.width += out.shear;
+    // The underline draws below the descent.
+    out.height = top - bottom + (label->underline ? OC_TEXT_UNDERLINE_PART * size : 0.0);
+    return out;
+}
+
+static int layout_fits(const oc_layout_t *l, uint32_t width, uint32_t height) {
+    return l->width <= (double)width + 0.5 && l->height <= (double)height + 0.5;
+}
+
+static int is_space(UniChar c) {
+    return CFCharacterSetIsCharacterMember(CFCharacterSetGetPredefined(kCFCharacterSetWhitespaceAndNewline), c);
+}
+
+// The first `n` characters of the text and "…", with no space between them.
+static CFStringRef cut_text(CFStringRef text, CFIndex n) {
+    if (n > 0 && n < CFStringGetLength(text)) {
+        // Do not divide a sign that has more than one code.
+        n = CFStringGetRangeOfComposedCharactersAtIndex(text, n).location;
+    }
+    while (n > 0 && is_space(CFStringGetCharacterAtIndex(text, n - 1))) n--;
+    CFMutableStringRef out = CFStringCreateMutable(kCFAllocatorDefault, 0);
+    CFStringRef head = CFStringCreateWithSubstring(kCFAllocatorDefault, text, CFRangeMake(0, n));
+    CFStringAppend(out, head);
+    CFStringAppend(out, CFSTR("\u2026"));
+    CFRelease(head);
+    return out;
+}
+
+// The layout at the first size at which the text fits, or at the smallest size with the end of the
+// text cut.
+static oc_layout_t fit_text(CFStringRef text, const oc_label_t *label, uint8_t size, uint32_t width, uint32_t height) {
+    double sizes[32];
+    size_t count = build_try_sizes(size, sizes, 32);
+    for (size_t i = 0; i < count; i++) {
+        oc_layout_t l = layout_text(text, label, sizes[i], width);
+        if (l.frame && layout_fits(&l, width, height)) return l;
+        layout_release(&l);
+    }
+    double smallest = sizes[count - 1];
+    CFIndex low = 0, high = CFStringGetLength(text) - 1;
+    while (low < high) {
+        CFIndex middle = (low + high + 1) / 2;
+        CFStringRef cut = cut_text(text, middle);
+        oc_layout_t l = layout_text(cut, label, smallest, width);
+        CFRelease(cut);
+        if (l.frame && layout_fits(&l, width, height)) low = middle;
+        else high = middle - 1;
+        layout_release(&l);
+    }
+    CFStringRef cut = cut_text(text, low);
+    oc_layout_t l = layout_text(cut, label, smallest, width);
+    CFRelease(cut);
+    return l;
+}
+
+static oc_label_t make_label(const uint8_t *family, size_t family_len, uint8_t size, int bold, int italic,
+                             int underline, uint8_t r, uint8_t g, uint8_t b) {
+    CGFloat parts[4] = { r / 255.0, g / 255.0, b / 255.0, 1.0 };
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    oc_label_t label = { NULL, 0, underline, CGColorCreate(space, parts) };
+    CGColorSpaceRelease(space);
+    label.base = create_font_for_style((const char *)family, family_len, size, bold, italic, &label.shears);
+    return label;
+}
+
+static void label_release(oc_label_t *label) {
+    CGColorRelease(label->color);
+    CFRelease(label->base);
 }
 
 // Writes "name\tdisplay\n" lines into `out_buf`. Returns bytes written, or negative on error.
@@ -320,35 +420,19 @@ uint32_t oc_text_band_height(
     );
     if (!text) return 0;
 
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGFloat comps[4] = { 1.0, 1.0, 1.0, 1.0 };
-    CGColorRef color = CGColorCreate(cs, comps);
-
-    double sizes[32];
-    size_t n_sizes = build_try_sizes(size, sizes, 32);
-    double max_h = limit > 2 * OC_TEXT_BAND_SPACE ? (double)(limit - 2 * OC_TEXT_BAND_SPACE) : 0.0;
-    double best_h = max_h;
-
-    for (size_t i = 0; i < n_sizes; i++) {
-        int needs_shear = 0;
-        CTFontRef font = create_font_for_style((const char *)family_ptr, family_len, sizes[i], bold, italic, &needs_shear);
-        CFAttributedStringRef attr = create_attr_string(text, font, color, underline);
-        if (attr) {
-            CGSize sz = measure_attr_height(attr, (double)width, NULL, font, underline);
-            best_h = ceil(sz.height);
-            CFRelease(attr);
-            CFRelease(font);
-            if (sz.height <= max_h) break;
-        } else {
-            CFRelease(font);
-        }
+    uint32_t space = 2 * OC_TEXT_BAND_SPACE;
+    uint32_t room = limit > space ? limit - space : 0;
+    double text_height = room;
+    if (room > 0) {
+        oc_label_t label = make_label(family_ptr, family_len, size, bold, italic, underline, 255, 255, 255);
+        oc_layout_t l = fit_text(text, &label, size, width, room);
+        text_height = fmin(ceil(l.height), room);
+        layout_release(&l);
+        label_release(&label);
     }
-
-    CGColorRelease(color);
-    CGColorSpaceRelease(cs);
     CFRelease(text);
 
-    uint32_t total = (uint32_t)best_h + 2 * OC_TEXT_BAND_SPACE;
+    uint32_t total = (uint32_t)text_height + space;
     return total < limit ? total : limit;
 }
 
@@ -383,154 +467,39 @@ int32_t oc_text_draw_label(
     if (!text) return -1;
 
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGFloat comps[4] = { (CGFloat)r / 255.0, (CGFloat)g / 255.0, (CGFloat)b / 255.0, 1.0 };
-    CGColorRef color = CGColorCreate(cs, comps);
-
-    double sizes[32];
-    size_t n_sizes = build_try_sizes(size, sizes, 32);
-
-    CTFontRef chosen_font = NULL;
-    CFAttributedStringRef chosen_attr = NULL;
-    CGSize chosen_size = CGSizeMake(0, 0);
-    int chosen_shear = 0;
-
-    for (size_t i = 0; i < n_sizes; i++) {
-        int needs_shear = 0;
-        CTFontRef font = create_font_for_style((const char *)family_ptr, family_len, sizes[i], bold, italic, &needs_shear);
-        CFAttributedStringRef attr = create_attr_string(text, font, color, underline);
-        if (!attr) {
-            CFRelease(font);
-            continue;
-        }
-        CGSize sz = measure_attr_height(attr, (double)width, NULL, font, underline);
-        if (chosen_attr) CFRelease(chosen_attr);
-        if (chosen_font) CFRelease(chosen_font);
-        chosen_font = font;
-        chosen_attr = attr;
-        chosen_size = sz;
-        chosen_shear = needs_shear;
-        if (sz.height <= (double)height && sz.width <= (double)width + 0.5) {
-            break;
-        }
-    }
-
-    if (!chosen_attr || !chosen_font) {
-        if (chosen_attr) CFRelease(chosen_attr);
-        if (chosen_font) CFRelease(chosen_font);
-        CGColorRelease(color);
-        CGColorSpaceRelease(cs);
-        CFRelease(text);
-        return -1;
-    }
-
-    CGContextRef ctx = CGBitmapContextCreate(
-        out_rgba,
-        width,
-        height,
-        8,
-        (size_t)width * 4,
-        cs,
-        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
-    );
-    if (!ctx) {
-        CFRelease(chosen_attr);
-        CFRelease(chosen_font);
-        CGColorRelease(color);
-        CGColorSpaceRelease(cs);
-        CFRelease(text);
-        return -1;
-    }
-
-    CGContextSetShouldAntialias(ctx, true);
-    CGContextSetAllowsFontSmoothing(ctx, false);
-    CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
-
-    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(chosen_attr);
-    CGPathRef path = CGPathCreateWithRect(CGRectMake(0, 0, (double)width, OC_TEXT_TALL), NULL);
-    CTFrameRef frame = fs ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
-    CFArrayRef lines = frame ? CTFrameGetLines(frame) : NULL;
-    CFIndex line_count = lines ? CFArrayGetCount(lines) : 0;
-
-    if (line_count > 0) {
-        double ascent = CTFontGetAscent(chosen_font);
-        double descent = CTFontGetDescent(chosen_font);
-        double leading = CTFontGetLeading(chosen_font);
-        double line_h = ascent + descent + (leading > 0 ? leading : 0);
-        double total_h = chosen_size.height;
-        if (total_h < line_h) total_h = line_h;
-
-        double top_y;
-        if (align == 0) {
-            top_y = (double)height;
-        } else if (align == 2) {
-            top_y = total_h;
-            if (top_y > (double)height) top_y = (double)height;
-        } else {
-            top_y = ((double)height + total_h) * 0.5;
-            if (top_y > (double)height) top_y = (double)height;
-        }
-
-        double max_lines = floor((double)height / (line_h > 1.0 ? line_h : 1.0));
-        if (max_lines < 1.0) max_lines = 1.0;
-        CFIndex draw_count = line_count;
-        int truncate_last = 0;
-        if ((double)draw_count > max_lines) {
-            draw_count = (CFIndex)max_lines;
-            truncate_last = 1;
-        }
-
-        CGPoint *origins = (CGPoint *)calloc((size_t)line_count, sizeof(CGPoint));
-        if (origins) {
-            CTFrameGetLineOrigins(frame, CFRangeMake(0, line_count), origins);
-            double first_origin_y = origins[0].y;
-            for (CFIndex i = 0; i < draw_count; i++) {
-                CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, i);
-                CTLineRef draw_line = line;
-                CTLineRef owned_trunc = NULL;
-                if (truncate_last && i == draw_count - 1) {
-                    CFAttributedStringRef ell_attr = create_attr_string(CFSTR("…"), chosen_font, color, underline);
-                    if (ell_attr) {
-                        CTLineRef ell_token = CTLineCreateWithAttributedString(ell_attr);
-                        CFRelease(ell_attr);
-                        if (ell_token) {
-                            owned_trunc = CTLineCreateTruncatedLine(line, (double)width, kCTLineTruncationEnd, ell_token);
-                            CFRelease(ell_token);
-                            if (owned_trunc) draw_line = owned_trunc;
-                        }
-                    }
-                }
-                double lw = CTLineGetTypographicBounds(draw_line, NULL, NULL, NULL);
-                double pen_x = ((double)width - lw) * 0.5;
-                if (pen_x < 0.0) pen_x = 0.0;
-                double baseline_y = (top_y - ascent) - (first_origin_y - origins[i].y);
-
-                CGContextSaveGState(ctx);
-                if (chosen_shear) {
-                    CGAffineTransform tm = CGAffineTransformMake(1.0, 0.0, OC_TEXT_SLANT, 1.0, pen_x, baseline_y);
-                    CGContextSetTextMatrix(ctx, tm);
-                    CGContextSetTextPosition(ctx, 0.0, 0.0);
-                } else {
-                    CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
-                    CGContextSetTextPosition(ctx, pen_x, baseline_y);
-                }
-                CTLineDraw(draw_line, ctx);
-                CGContextRestoreGState(ctx);
-
-                if (owned_trunc) CFRelease(owned_trunc);
-            }
-            free(origins);
-        }
-    }
-
-    if (frame) CFRelease(frame);
-    CGPathRelease(path);
-    if (fs) CFRelease(fs);
-    CGContextRelease(ctx);
-    CFRelease(chosen_attr);
-    CFRelease(chosen_font);
-    CGColorRelease(color);
+    CGContextRef ctx = CGBitmapContextCreate(out_rgba, width, height, 8, (size_t)width * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(cs);
+    if (!ctx) {
+        CFRelease(text);
+        return -1;
+    }
+    CGContextSetShouldAntialias(ctx, true);
+    CGContextSetShouldSmoothFonts(ctx, false);
+
+    oc_label_t label = make_label(family_ptr, family_len, size, bold, italic, underline, r, g, b);
+    oc_layout_t l = fit_text(text, &label, size, width, height);
     CFRelease(text);
+    double space = fmax((double)height - l.height, 0.0);
+    double top = align == 0 ? 0.0 : align == 2 ? space : space / 2.0;
+    CGContextSetTextMatrix(ctx, CGAffineTransformMake(1.0, 0.0, l.shear > 0.0 ? OC_TEXT_SLANT : 0.0, 1.0, 0.0, 0.0));
+    CFArrayRef lines = l.frame ? CTFrameGetLines(l.frame) : NULL;
+    double block_top = 0.0;
+    for (CFIndex i = 0; i < l.count; i++) {
+        CTLineRef line = CFArrayGetValueAtIndex(lines, i);
+        CGPoint origin;
+        double ascent = 0.0;
+        CTFrameGetLineOrigins(l.frame, CFRangeMake(i, 1), &origin);
+        double w = CTLineGetTypographicBounds(line, &ascent, NULL, NULL);
+        if (i == 0) block_top = origin.y + ascent;
+        // Whole pixels give sharp text. The slanted line moves left by half of the room of its slant.
+        CGContextSetTextPosition(ctx, round(((double)width - w - l.shear) / 2.0),
+                                 round((double)height - top - (block_top - origin.y)));
+        CTLineDraw(line, ctx);
+    }
+    layout_release(&l);
+    label_release(&label);
+    CGContextRelease(ctx);
 
     // Unpremultiply alpha so the output is straight RGBA8 matching oc.engine's compositor.
     size_t px_count = (size_t)width * (size_t)height;
