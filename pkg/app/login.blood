@@ -14,6 +14,12 @@ pub fn login_agents_dir(home: str) -> Option<str> {
     }
 }
 
+/// The command that Windows runs at login for `executable`: its path in quotation marks, and
+/// the argument for a start at login.
+pub fn login_command(executable: str) -> str {
+    "\"${executable}\" ${LOGIN_ARG}"
+}
+
 priv fn xml_escape(s: str) -> str {
     let s1 = s.replace("&", "&amp;")
     let s2 = s1.replace("<", "&lt;")

@@ -11,5 +11,9 @@ Package {
             c_sources: ["src/text_macos.c"]
             frameworks: ["CoreText", "CoreGraphics", "CoreFoundation"]
         }
+        windows: Link {
+            c_sources: ["src/text_windows.c"]
+            libs: ["gdi32", "user32"]
+        }
     }
 }

@@ -49,7 +49,8 @@ pub fn is_application_target(target: str) -> bool {
     while t.ends_with("/") {
         t = t[0u64..t.len() - 1u64].clone()
     }
-    !t.contains("/") || t.ends_with(".app")
+    // `.exe` and `.lnk`: a program and a shortcut of Windows.
+    !t.contains("/") || t.ends_with(".app") || t.ends_with(".exe") || t.ends_with(".lnk")
 }
 
 /// Split shell-style arguments honoring quotes and backslash escapes.

@@ -523,6 +523,17 @@ pub fn DisplayHosts.open(streams: view std.sync.Mutex<oc.core.StreamDevices>, mu
     out
 }
 
+/// One host for each model of `streams` that has a display of its own, with no socket: only
+/// the engine talks to the displays.
+pub fn DisplayHosts.without_sockets(streams: view std.sync.Mutex<oc.core.StreamDevices>) -> DisplayHosts {
+    let out = DisplayHosts.none()
+    let displays = streams.with { s => s.displays() }
+    for pair in displays {
+        out.hosts.push_linear(DisplayHost.without_socket(pair.0, pair.1))
+    }
+    out
+}
+
 /// Close each socket and each connection, and remove the socket files.
 pub fn DisplayHosts.close(move d: DisplayHosts) needs { std.sys.Fs, std.sys.Net } {
     let DisplayHosts { hosts } = move d

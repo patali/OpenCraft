@@ -9,5 +9,9 @@ Package {
         macos: Link {
             c_sources: ["src/stream_macos.c"]
         }
+        windows: Link {
+            c_sources: ["src/stream_windows.c"]
+            libs: ["ws2_32", "setupapi", "cfgmgr32", "advapi32"]
+        }
     }
 }

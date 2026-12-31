@@ -170,6 +170,8 @@ test "share package round trip and home path hiding" {
     assert hide_home_path("/Users/demo/Docs/a.txt", "/Users/demo/") == "~/Docs/a.txt"
     assert hide_home_path("/Users/demo2/a.txt", "/Users/demo") == "/Users/demo2/a.txt"
     assert expand_home_path("~/Docs/a.txt", "/Users/demo/") == "/Users/demo/Docs/a.txt"
+    assert forward_slashes("C:\\Users\\demo\\AppData") == "C:/Users/demo/AppData"
+    assert expand_home_path("~/Docs/a.txt", forward_slashes("C:\\Users\\demo")) == "C:/Users/demo/Docs/a.txt"
 
     let p = Profile.empty("Shared")
     let sample_bytes: Vec<u8> = [0x89u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]

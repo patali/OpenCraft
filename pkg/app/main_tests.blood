@@ -94,6 +94,16 @@ test "the assets of a bundle are in its resources" {
     assert bundle_assets_dir("/work/target/release/opencraft") == .None
 }
 
+test "the assets of an installation on Windows are in the directory of the program file" {
+    assert exe_assets_dir("C:\\Users\\demo\\AppData\\Local\\Programs\\OpenCraft\\opencraft.exe") == .Some("C:/Users/demo/AppData/Local/Programs/OpenCraft/assets")
+    assert exe_assets_dir("/work/target/release/opencraft") == .Some("/work/target/release/assets")
+    assert exe_assets_dir("opencraft") == .None
+}
+
+test "the command for a start at login on Windows has the path in quotation marks" {
+    assert login_command("C:\\Program Files\\OpenCraft\\opencraft.exe") == "\"C:\\Program Files\\OpenCraft\\opencraft.exe\" --login"
+}
+
 test "bundled assets load all 4 starter profiles and 6 ready profiles" {
     provide { std.sys.Host } {
         let dir = find_assets_dir(.None)

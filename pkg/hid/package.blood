@@ -10,5 +10,9 @@ Package {
             c_sources: ["src/hid_macos.c"]
             frameworks: ["IOKit", "CoreFoundation"]
         }
+        windows: Link {
+            c_sources: ["src/hid_windows.c"]
+            libs: ["hid", "setupapi"]
+        }
     }
 }

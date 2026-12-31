@@ -112,7 +112,7 @@ pub fn read_str_list(kind: str, settings: [(str, oc.engine.Value)], key: str) ->
 }
 
 pub fn expand_home_setting(path: str) -> str needs { std.sys.Env } {
-    match std.sys.Env.var("HOME") {
+    match oc.engine.home_dir() {
         .Some(home) => oc.engine.expand_home_path(path, home),
         .None => path.clone(),
     }

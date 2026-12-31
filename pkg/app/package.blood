@@ -18,4 +18,16 @@ Package {
         Dep { name: "toml", source: .Blood }
         Dep { name: "fuzzy", source: .Blood }
     ]
+    // The properties and the icon of the program file on Windows.
+    windows: Windows {
+        icon: "windows/OpenCraft.ico"
+        product: "OpenCraft"
+        description: "OpenCraft"
+    }
+    // On Windows the program is a window application: it opens no console window.
+    ffi: Ffi {
+        windows: Link {
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
 }

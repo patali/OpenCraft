@@ -1,0 +1,138 @@
+name: Windows
+
+# The build for Windows is experimental. This workflow does not run for a pull request or for
+# main: start it by hand, or push the branch `windows`.
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Check, test, build, installer
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Blood needs a checkout with LF line ends and with no links.
+      - name: Git line ends
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The installer compares the archive with the checksums of the release.
+      - name: Install Blood
+        run: |
+          $line = Select-String -Path workspace.blood -Pattern '^\s*toolchain: "(.*)"$'
+          $version = $line.Matches[0].Groups[1].Value
+          $script = Join-Path $env:RUNNER_TEMP "install.ps1"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/raw/v$version/tools/install/install.ps1" -OutFile $script
+          $root = Join-Path $env:RUNNER_TEMP "blood"
+          & $script -Version $version -InstallRoot $root -NoPathUpdate
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $root "bin")
+
+      - name: Tools
+        run: |
+          blood --version
+          clang --version
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Fetch the packages
+        run: blood pkg fetch
+
+      - name: Check
+        run: |
+          blood check pkg/app
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          blood check pkg/probe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build
+        run: |
+          New-Item -ItemType Directory -Force -Path target\windows\stage | Out-Null
+          blood build pkg/app --release -o target\windows\stage\opencraft.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          blood build pkg/probe --release -o target\windows\opencraft-probe.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # The tests of the packages. Some tests use functions that only macOS has: the result
+      # shows which ones. The step does not stop the installer.
+      - name: Test
+        continue-on-error: true
+        run: |
+          blood test
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # The program is a window application: it has no console. Start-Process waits for it
+      # and gives its exit code.
+      - name: Start the program with no device
+        run: |
+          $exe = (Resolve-Path target\windows\stage\opencraft.exe).Path
+          $env:OPENCRAFT_ASSETS_DIR = (Resolve-Path assets).Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru `
+              -RedirectStandardOutput version.txt -RedirectStandardError version-err.txt
+          Get-Content version.txt, version-err.txt
+          if ($p.ExitCode -ne 0) { Write-Error "opencraft --version: exit code $($p.ExitCode)"; exit 1 }
+
+      # A runner has no display adapter: Direct3D uses the software adapter, if the toolkit
+      # accepts it. The picture is an artifact.
+      - name: Draw the window to a file
+        continue-on-error: true
+        run: |
+          $exe = (Resolve-Path target\windows\stage\opencraft.exe).Path
+          $env:OPENCRAFT_ASSETS_DIR = (Resolve-Path assets).Path
+          $png = Join-Path (Get-Location) "target\windows\window.png"
+          $p = Start-Process -FilePath $exe -ArgumentList "--headless-render", "`"$png`"" -Wait -PassThru `
+              -RedirectStandardOutput render.txt -RedirectStandardError render-err.txt
+          Get-Content render.txt, render-err.txt
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $png)) { Write-Error "no picture: exit code $($p.ExitCode)"; exit 1 }
+
+      - name: Installer
+        run: scripts\package-windows.ps1 -SkipBuild
+
+      - name: Install and uninstall with no questions
+        run: |
+          $setup = (Get-ChildItem target\windows\OpenCraft-*-setup.exe | Select-Object -First 1).FullName
+          $dir = Join-Path $env:LOCALAPPDATA "Programs\OpenCraft"
+          Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+          foreach ($file in @("opencraft.exe", "uninstall.exe", "assets\lucide.tsv", "assets\skill.md", "assets\starters\empty.toml")) {
+            if (-not (Test-Path (Join-Path $dir $file))) { Write-Error "the installation has no $file"; exit 1 }
+          }
+          if (-not (Test-Path (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\OpenCraft.lnk"))) {
+            Write-Error "the Start menu has no shortcut"; exit 1
+          }
+          $p = Start-Process -FilePath (Join-Path $dir "opencraft.exe") -ArgumentList "--version" -Wait -PassThru `
+              -RedirectStandardOutput installed.txt
+          Get-Content installed.txt
+          if ($p.ExitCode -ne 0) { Write-Error "the installed program: exit code $($p.ExitCode)"; exit 1 }
+          # The uninstaller copies itself and returns immediately. `_?=` makes it stay.
+          Start-Process -FilePath (Join-Path $dir "uninstall.exe") -ArgumentList "/S", "_?=$dir" -Wait
+          if (Test-Path (Join-Path $dir "opencraft.exe")) { Write-Error "the uninstaller left opencraft.exe"; exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opencraft-windows
+          if-no-files-found: warn
+          path: |
+            target/windows/OpenCraft-*-setup.exe
+            target/windows/OpenCraft-*-setup.exe.sha256
+            target/windows/opencraft-probe.exe
+            target/windows/window.png

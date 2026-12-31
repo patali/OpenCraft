@@ -21,5 +21,9 @@ Package {
                 "CoreFoundation",
             ]
         }
+        windows: Link {
+            c_sources: ["src/sys_windows.c"]
+            libs: ["user32", "gdi32", "shell32", "ole32", "comdlg32", "winmm", "powrprof", "version", "advapi32"]
+        }
     }
 }

@@ -1099,6 +1099,14 @@ int32_t oc_sys_on_read_only_volume(const uint8_t *path_ptr, size_t path_len) {
     return (int32_t)ro;
 }
 
+// The start at login of Windows. On macOS the application writes a LaunchAgent file itself.
+int32_t oc_sys_start_at_login(int32_t mode, const uint8_t *cmd_ptr, size_t cmd_len) {
+    (void)mode;
+    (void)cmd_ptr;
+    (void)cmd_len;
+    return OC_SYS_ERR_NOT_SUPPORTED;
+}
+
 void oc_sys_set_dock_visible(int32_t visible) {
     void *pool = objc_autoreleasePoolPush();
     id app = shared_nsapp();

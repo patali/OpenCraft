@@ -109,6 +109,16 @@ test "all 4 starter profiles and 6 ready profiles use only valid registered kind
     }
 }
 
+test "an application target is a name, a bundle, or a program or a shortcut of Windows" {
+    assert is_application_target("Safari")
+    assert is_application_target("/Applications/Safari.app/")
+    assert !is_application_target("/Users/demo/notes.txt")
+    assert is_application_target("C:\\Program Files\\App\\app.exe")
+    assert is_application_target("C:/Program Files/App/app.exe")
+    assert is_application_target("C:/Users/demo/Start Menu/Programs/App.lnk")
+    assert !is_application_target("C:/Users/demo/notes.txt")
+}
+
 test "open, key (with accessibility denied), audio, and sound actions" {
     let sys_mu = std.sync.Mutex.new(FakeSystemState.new())
     defer drop_sys_mu(move sys_mu)

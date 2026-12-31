@@ -101,12 +101,16 @@ pub fn help_text() -> str {
 }
 
 priv fn env_home() -> str needs { std.sys.Env } {
-    std.sys.Env.var("HOME") ?? ""
+    oc.engine.home_dir() ?? ""
 }
 
 priv fn resolve_profiles_dir(home: str) -> str needs { std.sys.Env } {
     if std.sys.Env.var("OPENCRAFT_PROFILES_DIR") is .Some(dir) {
-        return dir
+        // The directory of the shell files is the part before the last `/`.
+        return if std.os.target() is .Windows { oc.engine.forward_slashes(dir) } else { dir }
+    }
+    if std.os.target() is .Windows {
+        return oc.engine.default_profiles_dir() ?? "profiles"
     }
     if !home.is_empty() {
         return "${home}/Library/Application Support/OpenCraft/profiles"
@@ -500,12 +504,21 @@ priv fn run_gui_app(
     defer std.sync.Channel.release(move live_ch)
     let live_port = oc.engine.HandlerPort.new(oc.programs.LiveKeys.kinds(), live_ch.sink())
     let live_start: Vec<oc.engine.Message> = []
-    let live = oc.programs.LiveKeys.open(oc.programs.live_keys_socket_path(), mut live_start)
+    // Windows has no Unix sockets in this version: no program can connect there.
+    let live = if std.os.target() is .Windows {
+        oc.programs.LiveKeys.without_socket()
+    } else {
+        oc.programs.LiveKeys.open(oc.programs.live_keys_socket_path(), mut live_start)
+    }
     defer live.close()
     // The displays that a device draws by itself, with their sockets for other programs. A
     // user with no such device has none.
     let display_problems: Vec<str> = []
-    let displays = oc.programs.DisplayHosts.open(streams, mut display_problems)
+    let displays = if std.os.target() is .Windows {
+        oc.programs.DisplayHosts.without_sockets(streams)
+    } else {
+        oc.programs.DisplayHosts.open(streams, mut display_problems)
+    }
     defer displays.close()
     for text in move display_problems {
         live_start.push(.Problem(move text))
@@ -531,12 +544,21 @@ priv fn run_gui_app(
         .Some(ep) => oc.sys.on_read_only_volume(ep),
         .None => true,
     }
-    let login_enabled = match agents_dir {
-        .Some(ad) => match exe_path {
-            .Some(ep) => !login_ro && login_is_on(ad, ep),
+    // Windows keeps the start at login in the registry, not in a file of `agents_dir`.
+    let on_windows = std.os.target() is .Windows
+    let login_enabled = if on_windows {
+        match exe_path {
+            .Some(ep) => oc.sys.start_at_login_is_on(login_command(ep)),
             .None => false,
-        },
-        .None => false,
+        }
+    } else {
+        match agents_dir {
+            .Some(ad) => match exe_path {
+                .Some(ep) => !login_ro && login_is_on(ad, ep),
+                .None => false,
+            },
+            .None => false,
+        }
     }
 
     let state = ViewState.new()
@@ -704,7 +726,10 @@ priv fn run_gui_app(
         // 5. Handle control socket toggle + non-blocking accept.
         if state.control_toggle_dirty {
             state.control_toggle_dirty = false
-            if state.shell.allow_control && listener is .None {
+            if state.shell.allow_control && on_windows {
+                state.push_problem("OpenCraft for Windows has no control socket: `opencraft ctl` and the tools for an agent are not available.")
+                dirty = true
+            } else if state.shell.allow_control && listener is .None {
                 let lres = try { oc.control.listen_control_socket(sock_path)? }
                 if move lres is .Ok(fd) {
                     let _nb = try { std.sys.Net.set_nonblocking(fd, true)? }
@@ -721,7 +746,7 @@ priv fn run_gui_app(
             state.starters.clear()
         }
         if state.modal == .ApplicationPicker && !state.apps_loaded {
-            state.installed_apps = scan_installed_apps(home)
+            state.installed_apps = if std.os.target() is .Windows { scan_start_menu_apps() } else { scan_installed_apps(home) }
             state.apps_loaded = true
             dirty = true
         }
@@ -760,7 +785,14 @@ priv fn run_gui_app(
         }
         if state.login_toggle_dirty {
             state.login_toggle_dirty = false
-            if agents_dir is .Some(ad) {
+            if on_windows {
+                if exe_path is .Some(ep) {
+                    if !oc.sys.start_at_login_set(login_command(ep), state.start_at_login) {
+                        state.push_problem("Cannot change the start at login in the registry of Windows.")
+                        dirty = true
+                    }
+                }
+            } else if agents_dir is .Some(ad) {
                 if exe_path is .Some(ep) {
                     let lr = if state.start_at_login {
                         login_turn_on(ad, ep)
@@ -909,6 +941,7 @@ priv fn flag_value(args: [str], flag: str) -> Option<str> {
 /// Render one Retina 2x offscreen Metal frame to a PNG file using `HidTransport.Disabled`.
 priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 needs {
     std.sys.Fs,
+    std.sys.Env,
     std.sys.Stdio,
     oc.core.HidTransport,
     oc.core.SleepClock,
@@ -940,7 +973,9 @@ priv fn run_headless_render(args: [str], out_path: str, assets_dir: str) -> u8 n
     // Use an isolated temporary profiles directory per theme so Scheme A and Scheme B render authentically.
     let theme_part = if mode == .Light { "-light" } else { "" }
     let model_part = if is_first_model { "" } else { "-${default_model.model}" }
-    let tmp_profiles = "/tmp/opencraft-headless-profiles${model_part}${theme_part}"
+    // Windows has no `/tmp`.
+    let tmp_root = if std.os.target() is .Windows { oc.engine.forward_slashes(std.sys.temp_dir()) } else { "/tmp" }
+    let tmp_profiles = "${tmp_root}/opencraft-headless-profiles${model_part}${theme_part}"
     let _mk: Option<()> = try { std.sys.Fs.make_dir_all(tmp_profiles)? }
     let pdir = oc.engine.ProfilesDir.new(tmp_profiles)
     let had_profiles = pdir.has_profiles()

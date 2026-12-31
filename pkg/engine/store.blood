@@ -36,8 +36,13 @@ pub const FILM_EXTENSION: str = "film"
 priv const FILM_MAGIC: [u8; 8] = [79u8, 67u8, 70u8, 73u8, 76u8, 77u8, 49u8, 10u8]
 pub const BACKGROUND_LIMIT: u32 = 2u32
 
-/// Default profiles directory on macOS (`~/Library/Application Support/OpenCraft/profiles`).
+/// Default profiles directory: `~/Library/Application Support/OpenCraft/profiles` on macOS,
+/// and `%APPDATA%/OpenCraft/profiles` on Windows.
 pub fn default_profiles_dir() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let .Some(root) = std.sys.Env.var_non_empty("APPDATA") else { return .None }
+        return .Some(std.path.join(forward_slashes(root), "OpenCraft/profiles"))
+    }
     let .Some(home) = std.sys.Env.var("HOME") else { return .None }
     if home.is_empty() { return .None }
     .Some(std.path.join(home, "Library/Application Support/OpenCraft/profiles"))

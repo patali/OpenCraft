@@ -29,6 +29,26 @@ pub fn hide_home_path(path: str, home_raw: str) -> str {
     path.clone()
 }
 
+/// `path` with `/` in the place of each `\\`. OpenCraft joins the parts of a path with `/`, and
+/// Windows accepts the two characters.
+pub fn forward_slashes(path: str) -> str {
+    path.replace("\\", "/")
+}
+
+/// The directory of the user: `HOME`, or on Windows `USERPROFILE` with `/` between its parts.
+pub fn home_dir() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        if std.sys.Env.var_non_empty("USERPROFILE") is .Some(dir) {
+            return .Some(forward_slashes(dir))
+        }
+        return match std.sys.Env.var("HOME") {
+            .Some(dir) => .Some(forward_slashes(dir)),
+            .None => .None,
+        }
+    }
+    std.sys.Env.var("HOME")
+}
+
 /// Expand leading `~` or `~/` using `home_raw`.
 pub fn expand_home_path(path: str, home_raw: str) -> str {
     let home = home_raw.clone()

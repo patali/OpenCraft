@@ -9,13 +9,31 @@ pub fn bundle_assets_dir(executable: str) -> Option<str> {
     .Some("${parts[0u64]}/Resources/assets")
 }
 
-/// Locate the `assets` directory: `OPENCRAFT_ASSETS_DIR`, the application bundle, or the checkout.
+/// Directory `assets` in the directory of `executable`. The installation on Windows has the
+/// assets there. `.None`: the path has no directory.
+pub fn exe_assets_dir(executable: str) -> Option<str> {
+    let exe = oc.engine.forward_slashes(executable)
+    let pos = exe.len()
+    while pos > 0u64 {
+        if exe.byte(pos - 1u64) == 47u8 {
+            return .Some("${exe[0u64..(pos - 1u64)]}/assets")
+        }
+        pos -= 1u64
+    }
+    .None
+}
+
+/// Locate the `assets` directory: `OPENCRAFT_ASSETS_DIR`, the application bundle, the directory
+/// of the program file, or the checkout.
 pub fn find_assets_dir(executable: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("OPENCRAFT_ASSETS_DIR") is .Some(dir) {
         if oc.engine.fs_exists(dir) { return dir }
     }
     if executable is .Some(exe) {
         if bundle_assets_dir(exe) is .Some(dir) {
+            if oc.engine.fs_exists("${dir}/lucide.tsv") { return dir }
+        }
+        if exe_assets_dir(exe) is .Some(dir) {
             if oc.engine.fs_exists("${dir}/lucide.tsv") { return dir }
         }
     }
@@ -109,6 +127,46 @@ pub fn scan_installed_apps(home: str) -> Vec<InstalledApp> needs { std.sys.Fs } 
     scan_apps_dir("/System/Applications", mut out)
     if !home.is_empty() {
         scan_apps_dir("${home}/Applications", mut out)
+    }
+    out
+}
+
+/// The shortcuts of the directory `dir` of the Start menu and of the directories in it, to the
+/// depth `depth`. The name of a shortcut is the name of its application.
+priv fn scan_start_menu_dir(dir: str, depth: u64, mut out: Vec<InstalledApp>) needs { std.sys.Fs } {
+    if !oc.engine.fs_exists(dir) { return }
+    let entries_opt: Option<Vec<std.sys.DirEntry>> = try { std.sys.Fs.list(dir)? }
+    let .Some(entries) = move entries_opt else { return }
+    for entry in entries {
+        let path = "${dir}/${entry.name}"
+        if entry.kind == .Dir {
+            if depth > 0u64 { scan_start_menu_dir(path, depth - 1u64, mut out) }
+            continue
+        }
+        if !entry.name.ends_with(".lnk") { continue }
+        let name = entry.name[0u64..(entry.name.len() - 4u64)].clone()
+        // An installer puts shortcuts there that are not applications.
+        if name.starts_with("Uninstall") { continue }
+        let dup = for existing in out {
+            if existing.name == name { break true }
+        } else {
+            false
+        }
+        if !dup {
+            out.push(InstalledApp { name, bundle_id: "", path })
+        }
+    }
+}
+
+/// The applications of the Start menu of Windows for the Application picker: those of the user
+/// and those of all users.
+pub fn scan_start_menu_apps() -> Vec<InstalledApp> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<InstalledApp> = []
+    let roots: [str; 2] = ["APPDATA", "ProgramData"]
+    for root in roots {
+        if std.sys.Env.var_non_empty(root) is .Some(dir) {
+            scan_start_menu_dir("${oc.engine.forward_slashes(dir)}/Microsoft/Windows/Start Menu/Programs", 3u64, mut out)
+        }
     }
     out
 }
