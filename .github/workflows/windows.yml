@@ -72,13 +72,38 @@ jobs:
           blood build pkg/probe --release -o target\windows\opencraft-probe.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      # The tests of the packages. Some tests use functions that only macOS has: the result
-      # shows which ones. The step does not stop the installer.
+      # assets\skill.md is a link in the repository, and this checkout has no links: the file
+      # has the path of its target as its text. The tests read the skill there.
+      - name: Skill file for the tests
+        run: Copy-Item skills\opencraft\SKILL.md assets\skill.md -Force
+
+      # The tests of the packages. Some tests cannot pass on Windows:
+      # packaging\windows\tests-not-on-windows.txt lists them. A failure of a different test
+      # stops the job.
       - name: Test
-        continue-on-error: true
         run: |
-          blood test
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $lines = @(blood test 2>&1 | ForEach-Object { "$_" })
+          $lines | Write-Host
+          if (-not ($lines | Select-String -Pattern 'passed=\d+ failed=\d+')) {
+            Write-Error "blood test gave no result"; exit 1
+          }
+          $failed = @($lines | Select-String -Pattern '^(.+) \(depth \d+, \w+\) native$' |
+              ForEach-Object { $_.Matches[0].Groups[1].Value })
+          $known = @(Get-Content packaging\windows\tests-not-on-windows.txt |
+              Where-Object { $_ -and -not $_.StartsWith('#') })
+          $new = @($failed | Where-Object { $known -notcontains $_ })
+          $fixed = @($known | Where-Object { $failed -notcontains $_ })
+          Write-Host "$($failed.Count) tests failed; $($known.Count) are in the list."
+          if ($fixed.Count -gt 0) {
+            Write-Host "These tests of the list passed: remove them from the list."
+            $fixed | Write-Host
+          }
+          if ($new.Count -gt 0) {
+            Write-Host "These tests failed and are not in the list:"
+            $new | Write-Host
+            exit 1
+          }
+          exit 0
 
       # The program is a window application: it has no console. Start-Process waits for it
       # and gives its exit code.

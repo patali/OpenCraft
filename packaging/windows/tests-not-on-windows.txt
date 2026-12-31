@@ -1,0 +1,29 @@
+# The tests that do not pass on Windows. The workflow "Windows" accepts a failure of these
+# tests only. One name on each line, as `blood test` prints it. docs/WINDOWS.md has the causes.
+#
+# Unix sockets (Blood has none on Windows):
+oc.control.unix socket pair end-to-end hello, read, and framing
+oc.programs.a display host with a file that is not a socket at its path has no socket
+oc.programs.a face before the binding shows when the binding appears
+oc.programs.a face line is the feedback of each visible binding with the name
+oc.programs.a gesture with no program or no name is a problem
+oc.programs.a program gets the names and the gestures
+oc.programs.a program that breaks a rule is dropped
+oc.programs.a program that breaks a rule loses its faces
+oc.programs.other programs talk to the display through the socket
+oc.programs.programs connect, send lines, get lines, and go away
+oc.programs.the engine and the display of a pad: the facts go to the pad, and its choices are commands
+oc.programs.the engine, the handler, and a program: a face is on the surface, and a gesture is a line
+oc.programs.the face of a program goes away with the program
+oc.programs.the handler keeps a limited number of faces
+oc.programs.the path of the socket is the variable or a file in the temporary directory
+oc.programs.the socket file: an old socket is replaced, another file stays, and close removes only its own file
+oc.programs.the socket is for the user only, and a file that is not a socket is a problem
+#
+# A pseudo-terminal as a serial port, and the device files of a POSIX system:
+oc.stream.a path that is no serial port does not open
+oc.stream.a serial port that goes away is a disconnection
+oc.stream.bytes move in the two directions of a serial port with no change
+#
+# An emoji with colours (the text comes from GDI):
+oc.text.coretext draws label with fallback and color emoji

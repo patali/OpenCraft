@@ -410,9 +410,20 @@ pub fn build_params_json(spec: CommandSpec, flags: [(str, str)]) -> Result<str, 
     .Ok(w.finish())
 }
 
+/// True for an absolute path: `/...`, and on Windows also `C:\...`, `C:/...` and `\\server\...`.
+pub fn is_absolute_dir(dir: str) -> bool {
+    if dir.starts_with("/") { return true }
+    if !(std.os.target() is .Windows) { return false }
+    if dir.starts_with("\\\\") { return true }
+    if dir.len() < 3u64 { return false }
+    let drive = dir.byte(0u64)
+    let letter = (drive >= 65u8 && drive <= 90u8) || (drive >= 97u8 && drive <= 122u8)
+    letter && dir.byte(1u64) == 58u8 && (dir.byte(2u64) == 47u8 || dir.byte(2u64) == 92u8)
+}
+
 /// Write `skill_text` to `<dir>/opencraft/SKILL.md`.
 pub fn install_skill(dir: str, skill_text: str) -> Result<str, str> needs { std.sys.Fs } {
-    if !dir.starts_with("/") {
+    if !is_absolute_dir(dir) {
         return .Err("directory must be an absolute path: ${dir}")
     }
     let folder = std.path.join(dir, "opencraft")

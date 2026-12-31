@@ -138,4 +138,7 @@ OpenCraft sets the DTR line and does not set the RTS line. The comment in
   `opencraft --version` shows its text only when the output goes to a file or to a pipe.
 - **Starter profiles.** The starter profiles and the ready-made profiles are those for
   macOS.
-- **Tests.** The tests that use a pseudo-terminal as a serial port do not run on Windows.
+- **Tests.** Some tests cannot pass on Windows: those that use a Unix socket, a
+  pseudo-terminal as a serial port, or a device file of a POSIX system, and the test for an
+  emoji with colours. `packaging/windows/tests-not-on-windows.txt` lists them. The workflow
+  **Windows** stops for a failure of each other test.

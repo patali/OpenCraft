@@ -111,6 +111,7 @@ test "ctl CLI parsing, help, skill install, and MCP protocol offline" {
         let (c_s, out_s, _) = run_ctl(["skill"], missing_sock, skill)
         assert c_s == EXIT_DONE && out_s.contains("opencraft")
 
+        assert is_absolute_dir("/tmp/skills") && !is_absolute_dir("skills") && !is_absolute_dir("")
         let (c_i, out_i, _) = run_ctl(["skill", "--install", td.path()], missing_sock, skill)
         assert c_i == EXIT_DONE
         let installed = std.path.join(std.path.join(td.path(), "opencraft"), "SKILL.md")
